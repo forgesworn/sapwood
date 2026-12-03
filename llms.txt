@@ -5,6 +5,8 @@
 > USB with the Web Serial API, or manage remotely over authenticated Nostr
 > relays once the device is online.
 
+Needs: A browser with Web Serial, or Node.js 20+ for the CLI, and a Heartwood ESP32 signing device. USB for setup; Nostr relays only for remote management. No money.
+
 Sapwood is for anyone running a Heartwood signer who wants a UI for
 identities, connected apps, WiFi, firmware and backups without a server or
 cloud account in the loop. Local USB management uses the Web Serial API

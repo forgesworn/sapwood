@@ -18,6 +18,8 @@
 
 **Shape your signer** -- browser-based local and remote management UI for the [Heartwood](https://github.com/forgesworn/heartwood-esp32) ESP32 signing device.
 
+**Needs:** A browser with Web Serial, or Node.js 20+ for the CLI, and a Heartwood ESP32 signing device. USB for setup; Nostr relays only for remote management. No money.
+
 Bootstrap Heartwood over USB, then leave it online in WiFi-standalone mode and manage it from Sapwood on your phone through Nostr relays. The device can sign unattended only inside exact client method/event-kind policies installed by its authenticated operator.
 
 ## Features
