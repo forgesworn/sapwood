@@ -71,6 +71,7 @@
   // from FIRMWARE_INFO. Turns "it keeps rebooting" from an anecdote into data —
   // a planned restart reads differently from a crash.
   let usbHealth = $state<{
+    board?: string
     version?: string
     uptime_s?: number; last_reset?: string; crashed_during?: string
     max_sign_bytes?: number; max_sign_bytes_object?: number
@@ -116,13 +117,21 @@
   const runningVersion = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
     : usbHealth?.version ?? null)
+  const firmwareBoard = $derived(device.mode === 'relay'
+    ? device.relayStatus?.board ?? null
+    : usbHealth?.board ?? null)
   $effect(() => {
     const running = runningVersion
+    const board = firmwareBoard
     if (!device.connected || !running) {
       updateInfo = null
       return
     }
-    void checkForUpdate(running).then((check) => { updateInfo = check })
+    let active = true
+    void checkForUpdate(running, board).then((check) => {
+      if (active) updateInfo = check
+    })
+    return () => { active = false }
   })
 
   const health = $derived(device.mode === 'relay'

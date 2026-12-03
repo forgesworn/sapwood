@@ -150,7 +150,7 @@ export interface FlasherBackend {
 export interface FirmwareManifest {
   version?: string
   builtAt?: string
-  boards?: Record<string, { app?: string; sha256?: string; bytes?: number; ota?: boolean; signature?: string }>
+  boards?: Record<string, { version?: string; app?: string; sha256?: string; bytes?: number; ota?: boolean; signature?: string }>
 }
 
 /** Absolute path to the served firmware manifest. */
