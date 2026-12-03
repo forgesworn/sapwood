@@ -33,6 +33,8 @@
   import type { ConnectSlot } from '../lib/types.js'
   import { identityKey } from '../lib/identity-key.js'
   import { isUpgrade } from '../lib/version.js'
+  import { bundledFirmwareVersion } from '../lib/update-check.js'
+  import type { FirmwareManifest } from '../lib/flasher.js'
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
   interface Props {
@@ -183,17 +185,17 @@
   // Over USB we can ask the board what it runs and compare with the firmware
   // bundled into this app. One quiet line when they differ; the update itself
   // lives in Advanced › Device.
-  let fwUsbRunning = $state<string | null>(null)
-  let fwLatest = $state<string | null>(null)
+  let fwUsbInfo = $state<{ version: string; board: string } | null>(null)
+  let fwManifest = $state<FirmwareManifest | null>(null)
   $effect(() => {
     if (!(device.connected && (device.mode === 'serial' || device.mode === 'relay') && hasIdentity)) return
     void (async () => {
       try {
         const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-        if (res.ok) fwLatest = (await res.json()).version ?? null
+        if (res.ok) fwManifest = await res.json()
       } catch { /* not bundled / offline — no nudge */ }
       if (device.mode === 'serial') {
-        try { fwUsbRunning = (await getFirmwareVersion())?.version ?? null }
+        try { fwUsbInfo = await getFirmwareVersion() }
         catch { /* older firmware doesn't answer — no nudge */ }
       }
     })()
@@ -201,7 +203,11 @@
   // Over WiFi the running version rides get_status (firmware ≥0.13.2).
   const fwRunning = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
-    : fwUsbRunning)
+    : fwUsbInfo?.version ?? null)
+  const fwBoard = $derived(device.mode === 'relay'
+    ? device.relayStatus?.board ?? null
+    : fwUsbInfo?.board ?? null)
+  const fwLatest = $derived(fwManifest ? bundledFirmwareVersion(fwManifest, fwBoard) : null)
   // Only nudge for a genuine upgrade. A plain `!==` fires in either direction,
   // so a signer running firmware NEWER than the bundled manifest — a locally
   // built image, or a manifest lagging a release — was told to install the

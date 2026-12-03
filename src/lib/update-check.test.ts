@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { checkForUpdate } from './update-check'
+import { checkForUpdate, firmwareBoardKey } from './update-check'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -26,5 +26,36 @@ describe('checkForUpdate', () => {
     expect(await checkForUpdate('0.14.0')).toBeNull()
     vi.stubGlobal('fetch', vi.fn(async () => new Response('not json', { status: 200 })))
     expect(await checkForUpdate('0.14.0')).toBeNull()
+  })
+
+  it('uses the release available for the connected board in a mixed bundle', async () => {
+    const manifest = {
+      version: '0.18.0-beta.41',
+      boards: {
+        tdisplay: { version: '0.18.0-beta.41', ota: false },
+        c6: { version: '0.18.0-beta.41', ota: false },
+        'heltec-v4': { version: '0.18.0-beta.39', ota: true },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(manifest))))
+
+    expect(await checkForUpdate('0.18.0-beta.40', 'tdisplay'))
+      .toMatchObject({ latest: '0.18.0-beta.41', upgrade: true })
+    expect(await checkForUpdate('0.18.0-beta.39', 'heltec-v4'))
+      .toMatchObject({ latest: '0.18.0-beta.39', upgrade: false })
+    expect(await checkForUpdate('0.18.0-beta.40', 'esp32c6'))
+      .toMatchObject({ latest: '0.18.0-beta.41', upgrade: true })
+    expect(await checkForUpdate('0.18.0-beta.39', 'heltec-v3')).toBeNull()
+    expect(firmwareBoardKey(manifest, 'heltec-v3')).toBeNull()
+    expect(firmwareBoardKey(manifest, null)).toBe('heltec-v4')
+  })
+
+  it('supports manifests that specify a single version for every board', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      version: '0.18.0-beta.36',
+      boards: { tdisplay: { ota: false } },
+    }))))
+    expect(await checkForUpdate('0.18.0-beta.35', 'tdisplay'))
+      .toMatchObject({ latest: '0.18.0-beta.36', upgrade: true })
   })
 })

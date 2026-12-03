@@ -58,6 +58,42 @@ test('lands on the guided Home and reveals the Advanced cockpit', async ({ page 
   await expect(heroButton(page)).toBeVisible()
 })
 
+for (const { board, bundled, upgrade } of [
+  { board: 'esp32c6', bundled: '0.18.0-beta.41', upgrade: true },
+  { board: 'heltec-v4', bundled: '0.18.0-beta.39', upgrade: false },
+]) {
+  test(`shows the bundled firmware for ${board}`, async ({ page }) => {
+    await enableAdminTestSeam(page)
+    await page.route('**/firmware/version.json', (route) => route.fulfill({
+      json: {
+        version: '0.18.0-beta.41',
+        boards: {
+          c6: { version: '0.18.0-beta.41', ota: false },
+          'heltec-v4': { version: '0.18.0-beta.39', ota: true },
+        },
+      },
+    }))
+    await page.goto('/#/')
+    await page.evaluate(({ master, board }) => {
+      (window as unknown as { __sapwoodConnect: (o: unknown) => void }).__sapwoodConnect({
+        masters: [master], slots: [], mode: 'relay',
+        relayStatus: { board, version: '0.18.0-beta.39', master_count: 1, mode: 'wifi-standalone' },
+      })
+    }, { master: MASTER, board })
+
+    const nudge = page.getByText(/Firmware v.+ is available/)
+    if (upgrade) await expect(nudge).toContainText(bundled)
+    else await expect(nudge).toHaveCount(0)
+
+    await advancedToggle(page).click()
+    await page.getByRole('button', { name: 'Device', exact: true }).click()
+    await page.getByText('Firmware', { exact: true }).click()
+    const firmware = page.getByRole('region', { name: 'Update firmware' })
+    await expect(firmware.getByRole('row', { name: /Bundled with this app/ })).toContainText(bundled)
+    await expect(firmware.getByText('Your signer is up to date.')).toHaveCount(upgrade ? 0 : 1)
+  })
+}
+
 test('connect-an-app flow opens and gates on a name', async ({ page }) => {
   await enableAdminTestSeam(page)
   await page.goto('/#/')
