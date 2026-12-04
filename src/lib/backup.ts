@@ -627,7 +627,7 @@ export function exportRefusalMessage(payload: Uint8Array, streams?: boolean): st
 }
 
 /** How to restore. */
-export interface ImportOptions {
+export interface ImportOptions extends TransferOptions {
   /** False sends the backup without its bridge secret, so the signer keeps
    *  its current USB pairing and skips the "Replace bridge secret?" prompt.
    *  Default true. */

@@ -132,7 +132,6 @@ function board(streams: boolean, handler: (type: number, payload: Uint8Array, n:
 }
 
 const fixtureBegin = (): Reply => ({ type: FrameType.BACKUP_STREAM_BEGIN, payload: hex(fixture.export.begin) })
-const fixtureSession = () => hex(fixture.export.begin).slice(1, 9)
 const chunkFor = (from: number): Reply | null => {
   const c = fixture.export.chunks.map((h) => hex(h)).find((b) => (b[8]! << 8 | b[9]!) === from)
   return c ? { type: FrameType.BACKUP_CHUNK, payload: c } : null
