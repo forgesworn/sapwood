@@ -57,7 +57,8 @@ import {
   DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, parseMaxClientSlots, relayListRefusal, relayPage,
   slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
-import { LABEL_TOO_LONG, assertLabelFits, clampLabel, isLabelTooLongReason } from './slot-label.js'
+import { assertLabelFits, clampLabel } from './slot-label.js'
+import { SlotCreateError } from './slot-create-error.js'
 import { markPairingBackupStale } from './pairing-backup.js'
 import { permissionChanges, permissionSlotUnchanged, upgradeBlockedReason, type PresetPermissionReview } from './client-permission-upgrade.js'
 
@@ -3788,27 +3789,7 @@ export async function relayDeriveIdentity(
   return info
 }
 
-/** A refused CONNSLOT_CREATE, carrying the signer's own reason. The firmware
- *  answers a full table with `slots full`; older builds send a bare NACK, so an
- *  empty reason is treated as possibly-full too. */
-export class SlotCreateError extends Error {
-  readonly reason: string
-  constructor(reason: string) {
-    super(
-      isLabelTooLongReason(reason) ? LABEL_TOO_LONG
-        : reason ? `The signer refused the connection: ${reason}.` : 'The signer refused the connection.',
-    )
-    this.name = 'SlotCreateError'
-    this.reason = reason
-  }
-  /** True when the refusal is (or may be) a full slot table. The signer's own
-   *  `slots full` is the answer; only a bare NACK needs the count to settle it.
-   *  `storage_full` is a full flash, not a full table. */
-  get full(): boolean {
-    return this.reason === '' || /\b(slots|table) full\b/i.test(this.reason)
-  }
-
-}
+export { SlotCreateError }
 
 /** Read the connection slots for a master and WAIT for the answer.
  *  `refreshSlots` fires CONNSLOT_LIST and lets the frame handler catch up

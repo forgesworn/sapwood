@@ -2,6 +2,8 @@
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { HttpTransport } from './http.js'
+import { SlotCreateError } from './slot-create-error.js'
+import { slotListRefusal } from './frame.js'
 
 // Mock fetch globally.
 const mockFetch = vi.fn()
@@ -210,6 +212,91 @@ describe('HttpTransport', () => {
       // 423 is caught by the internal wrapper and returns a synthetic {} response,
       // which is then treated as !res.ok -> NACK.
       expect([0x06, 0x15]).toContain(frame.type)
+    })
+
+    describe('board refusals through heartwoodd', () => {
+      const refused = (reason: string) => jsonResponse({ error: reason }, 422)
+      const older = () => jsonResponse({ error: 'ESP32 sent NACK' }, 500)
+      const reasonOf = (frame: { payload: Uint8Array }) => new TextDecoder().decode(frame.payload)
+
+      // The outer transport probed as a plain bridge; these calls are heartwoodd's.
+      beforeEach(async () => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ tier: 'main', mode: 'device-decrypts' }))
+        transport = new HttpTransport()
+        await transport.connect('pi:3100')
+        mockFetch.mockClear()
+      })
+
+      it('updateSlot: a 422 carries the reason in a NACK, an older 500 stays a bare NACK, success is ACK', async () => {
+        mockFetch.mockResolvedValueOnce(refused('label too long: at most 64 bytes'))
+        const a = await transport.updateSlot(0, 1, { label: 'x' })
+        expect(a.type).toBe(0x15)
+        expect(reasonOf(a)).toBe('label too long: at most 64 bytes')
+        mockFetch.mockResolvedValueOnce(older())
+        const b = await transport.updateSlot(0, 1, { label: 'x' })
+        expect(b.type).toBe(0x15)
+        expect(b.payload.length).toBe(0)
+        mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
+        expect((await transport.updateSlot(0, 1, { label: 'x' })).type).toBe(0x06)
+      })
+
+      it('revokeSlot: a 422 carries the reason, an older 500 stays bare, success is ACK', async () => {
+        mockFetch.mockResolvedValueOnce(refused('approval on screen'))
+        const a = await transport.revokeSlot(0, 1)
+        expect(a.type).toBe(0x15)
+        expect(reasonOf(a)).toBe('approval on screen')
+        mockFetch.mockResolvedValueOnce(older())
+        expect((await transport.revokeSlot(0, 1)).payload.length).toBe(0)
+        mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
+        expect((await transport.revokeSlot(0, 1)).type).toBe(0x06)
+      })
+
+      it('factoryReset: a 422 carries the reason, an older 500 stays bare, success is ACK', async () => {
+        mockFetch.mockResolvedValueOnce(refused('declined'))
+        expect(reasonOf(await transport.factoryReset())).toBe('declined')
+        mockFetch.mockResolvedValueOnce(older())
+        expect((await transport.factoryReset()).payload.length).toBe(0)
+        mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
+        expect((await transport.factoryReset()).type).toBe(0x06)
+      })
+
+      it('createSlot: a 422 throws the SlotCreateError USB throws; an older 500 throws as before; success returns', async () => {
+        mockFetch.mockResolvedValueOnce(refused('slots full'))
+        const full = await transport.createSlot(0, 'app').catch((e: unknown) => e)
+        expect(full).toBeInstanceOf(SlotCreateError)
+        expect((full as SlotCreateError).full).toBe(true)
+        mockFetch.mockResolvedValueOnce(refused('label too long: at most 64 bytes'))
+        const long = await transport.createSlot(0, 'app').catch((e: unknown) => e)
+        expect(long).toBeInstanceOf(SlotCreateError)
+        expect((long as Error).message).toMatch(/64 bytes/)
+        mockFetch.mockResolvedValueOnce(older())
+        const bare = await transport.createSlot(0, 'app').catch((e: unknown) => e)
+        expect(bare).not.toBeInstanceOf(SlotCreateError)
+        expect((bare as Error).message).toBe('ESP32 sent NACK')
+        mockFetch.mockResolvedValueOnce(jsonResponse({ slot_index: 2, secret: 'ab' }))
+        expect((await transport.createSlot(0, 'app')).slot_index).toBe(2)
+      })
+
+      it('fetchSlots: a 422 raises the same words as USB, an older 500 behaves as before, success emits the list', async () => {
+        const events: Array<{ kind: string; message?: string; frame?: { type: number } }> = []
+        transport.on((e) => events.push(e as never))
+        mockFetch.mockResolvedValueOnce(refused('slot list too large'))
+        await transport.fetchSlots(0)
+        expect(events).toEqual([{ kind: 'error', message: slotListRefusal(new TextEncoder().encode('slot list too large')) }])
+        expect(events[0]!.message).toMatch(/too large to send over USB/)
+        events.length = 0
+        mockFetch.mockResolvedValueOnce(refused('bad slot list cursor'))
+        await transport.fetchSlots(0)
+        expect(events[0]!.message).toMatch(/did not understand/)
+        events.length = 0
+        mockFetch.mockResolvedValueOnce(older())
+        await transport.fetchSlots(0)
+        expect(events.map((e) => e.kind)).toEqual(['frame']) // as today: the body is handed on as a 0x43 frame
+        events.length = 0
+        mockFetch.mockResolvedValueOnce(jsonResponse([]))
+        await transport.fetchSlots(0)
+        expect(events.map((e) => e.frame?.type)).toEqual([0x43])
+      })
     })
 
     it('otaUpload sends binary body', async () => {
