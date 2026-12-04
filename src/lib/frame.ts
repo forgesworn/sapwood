@@ -510,9 +510,11 @@ export function buildBackupExportRequest(): Uint8Array {
  * BACKUP_EXPORT_REQUEST with `[0x01]`: asks a board that lists `backup_stream_v1`
  * for a record stream (BACKUP_STREAM_BEGIN, 0x68) instead of one frame. Only sent
  * to a board that listed the capability; other firmware gets the empty request.
+ * `version` 2 (`[0x02]`) asks for the stream that also carries the persona
+ * registry, and is only sent to a board that lists `backup_personas_v1`.
  */
-export function buildBackupExportStreamRequest(): Uint8Array {
-  return buildFrame(FrameType.BACKUP_EXPORT_REQUEST, new Uint8Array([1]))
+export function buildBackupExportStreamRequest(version = 1): Uint8Array {
+  return buildFrame(FrameType.BACKUP_EXPORT_REQUEST, new Uint8Array([version]))
 }
 
 /**

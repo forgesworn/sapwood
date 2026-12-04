@@ -6,21 +6,36 @@
 //
 // A stream is whole records, each `[tag u8][len u16 BE][JSON]`: H (header), then
 // per identity an M and its S pairings, then I (note inventory) if there is one.
+// Stream version 2 (board capability `backup_personas_v1`) adds the persona
+// registry: each M gains "personas": p and is followed by its p P records
+// (purpose, index, name?, pubkey) before its S pairings, and H may carry
+// "personas_unreadable". Version 1 is untouched and is what a board without
+// the capability gets, byte for byte. Built against the working tree of
+// heartwood-esp32's feat/persona-registry-backup (common/src/backup_stream.rs).
 // The SHA-256 in a manifest covers every record's header and JSON in order and
 // is checked over the bytes as received, before any is parsed.
 
 import { sha256 } from '@noble/hashes/sha2.js'
-import type { BackupPayload } from './backup.js'
+import type { BackupPayload, BackupPersona } from './backup.js'
 
 export const BACKUP_STREAM_CAPABILITY = 'backup_stream_v1'
+export const BACKUP_PERSONAS_CAPABILITY = 'backup_personas_v1'
 export const STREAM_VERSION = 1
+/** Stream version 1 plus the persona registry. */
+export const STREAM_VERSION_PERSONAS = 2
+/** The most personas a backup carries in all: the largest board's registry. */
+export const MAX_BACKUP_PERSONAS = 64
+/** The most a persona's record holds, header included. */
+export const MAX_PERSONA_RECORD = 1_536
+const MAX_PURPOSE_BYTES = 128
+const MAX_NAME_BYTES = 64
 export const END_OF_STREAM = 0xffff
 /** The most the board takes in one import chunk. */
 export const IMPORT_BUDGET = 3072
 export const SESSION_LEN = 8
 /** The largest record the board accepts (its frame limit less 12). */
 export const MAX_RECORD_JSON = 32_756
-export const TAG = { HEADER: 0x48, MASTER: 0x4d, SLOT: 0x53, INVENTORY: 0x49 } as const
+export const TAG = { HEADER: 0x48, MASTER: 0x4d, SLOT: 0x53, INVENTORY: 0x49, PERSONA: 0x50 } as const
 
 export interface Manifest {
   records: number
@@ -46,23 +61,63 @@ function concat(parts: Uint8Array[]): Uint8Array {
 
 const view = (p: Uint8Array) => new DataView(p.buffer, p.byteOffset, p.byteLength)
 
-/** Whether a FIRMWARE_INFO JSON reply lists the stream. */
-export function boardStreams(infoJson: string): boolean {
+function listsCapability(infoJson: string, capability: string): boolean {
   try {
     const caps = (JSON.parse(infoJson) as { capabilities?: unknown }).capabilities
-    return Array.isArray(caps) && caps.includes(BACKUP_STREAM_CAPABILITY)
+    return Array.isArray(caps) && caps.includes(capability)
   } catch {
     return false
   }
 }
 
+/** Whether a FIRMWARE_INFO JSON reply lists the stream. */
+export function boardStreams(infoJson: string): boolean {
+  return listsCapability(infoJson, BACKUP_STREAM_CAPABILITY)
+}
+
+/** Whether a FIRMWARE_INFO JSON reply lists the persona registry in the stream
+ *  (stream version 2). Only meaningful beside {@link boardStreams}. */
+export function boardCarriesPersonas(infoJson: string): boolean {
+  return listsCapability(infoJson, BACKUP_PERSONAS_CAPABILITY)
+}
+
+const byteLength = (s: string) => encoder.encode(s).length
+
+/**
+ * Whether `value` is a persona entry a registry can take, by the firmware's
+ * own rules (BackupPersona::well_formed): a purpose of 1 to 128 bytes with no
+ * NUL or `|` and not blank, an index that fits a u32, a label of 1 to 64 bytes
+ * or none, and a pubkey of 64 lowercase hex digits.
+ */
+export function isWellFormedPersona(value: unknown): value is BackupPersona {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const p = value as Record<string, unknown>
+  if (typeof p.purpose !== 'string' || typeof p.pubkey !== 'string') return false
+  const purposeBytes = byteLength(p.purpose)
+  if (purposeBytes === 0 || purposeBytes > MAX_PURPOSE_BYTES || p.purpose.includes('\0') || p.purpose.includes('|') || p.purpose.trim() === '') return false
+  if (typeof p.index !== 'number' || !Number.isInteger(p.index) || p.index < 0 || p.index > 0xffff_ffff) return false
+  if (p.name !== undefined && p.name !== null) {
+    if (typeof p.name !== 'string') return false
+    const nameBytes = byteLength(p.name)
+    if (nameBytes === 0 || nameBytes > MAX_NAME_BYTES) return false
+  }
+  return /^[0-9a-f]{64}$/.test(p.pubkey)
+}
+
+/** A persona in the order the firmware writes its fields. */
+export function canonicalPersona(p: BackupPersona): BackupPersona {
+  const out: BackupPersona = { purpose: p.purpose, index: p.index, pubkey: p.pubkey }
+  return typeof p.name === 'string' ? { purpose: p.purpose, index: p.index, name: p.name, pubkey: p.pubkey } : out
+}
+
 /** BACKUP_STREAM_BEGIN (0x68), or null for a version or length this reader does not know. */
-export function decodeExportBegin(p: Uint8Array): { session: Uint8Array; manifest: Manifest; budget: number } | null {
-  if (p.length !== 49 || p[0] !== STREAM_VERSION) return null
+export function decodeExportBegin(p: Uint8Array): { version: number; session: Uint8Array; manifest: Manifest; budget: number } | null {
+  if (p.length !== 49 || (p[0] !== STREAM_VERSION && p[0] !== STREAM_VERSION_PERSONAS)) return null
   const v = view(p)
   const records = v.getUint16(9)
   if (records === 0 || records === END_OF_STREAM) return null
   return {
+    version: p[0]!,
     session: p.slice(1, 9),
     manifest: { records, bytes: v.getUint32(11), sha256: p.slice(15, 47) },
     budget: v.getUint16(47),
@@ -110,15 +165,28 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
   if (records.length !== manifest.records) throw new Error('the stream does not match its manifest')
   type Json = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
   let payload: Json | null = null
+  let v2 = false
   let mastersLeft = 0
   let slotsLeft = 0
+  let personasLeft = 0
+  let personasTotal = 0
   let inventorySeen = false
   for (const { tag, body } of records) {
     if (inventorySeen) throw new Error('a record after the inventory')
-    const json = JSON.parse(decoder.decode(body)) as Json
+    // A persona record that does not read is that identity's personas
+    // unreadable, never a reason to lose its pairings (the digest has already
+    // vouched for the bytes); every other record must parse.
+    let json: Json
+    try {
+      json = JSON.parse(decoder.decode(body)) as Json
+    } catch (e) {
+      if (tag !== TAG.PERSONA) throw e
+      json = null as unknown as Json
+    }
     if (tag === TAG.HEADER) {
       if (payload) throw new Error('a second header')
-      if (json.v !== STREAM_VERSION) throw new Error('header version')
+      if (json.v !== STREAM_VERSION && json.v !== STREAM_VERSION_PERSONAS) throw new Error('header version')
+      v2 = json.v === STREAM_VERSION_PERSONAS
       mastersLeft = json.masters
       payload = {
         created_at: json.created_at ?? 0,
@@ -127,31 +195,50 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
         bridge_secret: json.bridge_secret,
       }
       if (json.note_inventory_unreadable) payload.note_inventory_unreadable = json.note_inventory_unreadable
+      if (v2 && Number.isSafeInteger(json.personas_unreadable) && json.personas_unreadable > 0) {
+        payload.persona_registry_unreadable = json.personas_unreadable
+      }
     } else if (tag === TAG.MASTER) {
-      if (!payload || slotsLeft !== 0 || mastersLeft === 0) throw new Error('a master out of place')
+      if (!payload || slotsLeft !== 0 || personasLeft !== 0 || mastersLeft === 0) throw new Error('a master out of place')
       mastersLeft -= 1
       slotsLeft = json.slots
-      payload.masters.push({
+      const master: Json = {
         slot: json.slot,
         label: json.label,
         mode: json.mode,
         derivation_version: json.derivation_version,
         pubkey: json.pubkey,
         connection_slots: [],
-      })
+      }
+      if (v2) {
+        if (!Number.isSafeInteger(json.personas) || json.personas < 0) throw new Error('a master without its persona count')
+        personasLeft = json.personas
+        personasTotal += personasLeft
+        if (personasTotal > MAX_BACKUP_PERSONAS) throw new Error('too many personas')
+        master.personas = []
+      }
+      payload.masters.push(master)
+    } else if (tag === TAG.PERSONA) {
+      if (!v2 || !payload || personasLeft === 0) throw new Error('a persona out of place')
+      personasLeft -= 1
+      const master = payload.masters.at(-1)
+      if (master.personas !== null) {
+        if (isWellFormedPersona(json)) master.personas.push(canonicalPersona(json))
+        else master.personas = null
+      }
     } else if (tag === TAG.SLOT) {
-      if (!payload || slotsLeft === 0) throw new Error('a slot out of place')
+      if (!payload || slotsLeft === 0 || personasLeft !== 0) throw new Error('a slot out of place')
       payload.masters.at(-1).connection_slots.push(json)
       slotsLeft -= 1
     } else if (tag === TAG.INVENTORY) {
-      if (!payload || slotsLeft !== 0 || mastersLeft !== 0) throw new Error('an inventory before the last pairing')
+      if (!payload || slotsLeft !== 0 || personasLeft !== 0 || mastersLeft !== 0) throw new Error('an inventory before the last pairing')
       payload.note_inventory = json
       inventorySeen = true
     } else {
       throw new Error(`unknown record 0x${tag.toString(16)}`)
     }
   }
-  if (!payload || slotsLeft !== 0 || mastersLeft !== 0) throw new Error('the stream ends before its last pairing')
+  if (!payload || slotsLeft !== 0 || personasLeft !== 0 || mastersLeft !== 0) throw new Error('the stream ends before its last pairing')
   return payload
 }
 
@@ -172,47 +259,96 @@ function record(tag: number, value: unknown, masterSlot: number, slotIndex: numb
   return concat([head, body])
 }
 
+/** Why a persona cannot be put in the stream the board is sent. */
+export class PersonaStreamError extends Error {
+  constructor(readonly reason: 'too-many' | 'too-large' | 'duplicate') {
+    super(reason === 'too-many'
+      ? 'a backup holds more personas than any signer takes'
+      : reason === 'too-large'
+        ? 'a persona is too large to send'
+        : 'a persona appears twice or is an identity\u2019s own key')
+    this.name = 'PersonaStreamError'
+  }
+}
+
+/** A master's readable personas: the list when it is one, else none. */
+export const personasOf = (m: { personas?: BackupPersona[] | null }): BackupPersona[] =>
+  Array.isArray(m.personas) ? m.personas : []
+
 /**
- * The record stream a host sends to restore a v1 `payload`, and its manifest.
- * Field order follows the firmware's own writer, so the bytes match
- * `backup_stream::import_stream`'s.
+ * The record stream a host sends to restore `payload`, its manifest and, for
+ * version 2, how many `P` records it holds (BEGIN declares that). Version 1
+ * (the default) never writes a persona, so it is byte for byte what a board
+ * without `backup_personas_v1` has always been sent. Field order follows the
+ * firmware's own writer, so the bytes match `backup_stream::import_stream_for`.
+ * Version 2 writes each identity's readable personas after its `M` (an
+ * unreadable list as none) and throws {@link PersonaStreamError} for what the
+ * board would refuse as malformed, so the owner can be offered the restore
+ * without them.
  */
-export function importStream(payload: BackupPayload): { stream: Uint8Array; manifest: Manifest } {
+export function importStream(payload: BackupPayload, version: number = STREAM_VERSION): { stream: Uint8Array; manifest: Manifest; personas: number } {
+  const v2 = version === STREAM_VERSION_PERSONAS
   const header: Record<string, unknown> = {
-    v: STREAM_VERSION,
+    v: version,
     created_at: payload.created_at ?? 0,
     device_id: payload.device_id ?? '',
     bridge_secret: payload.bridge_secret ?? '',
     masters: payload.masters.length,
   }
   if (payload.note_inventory_unreadable) header.note_inventory_unreadable = payload.note_inventory_unreadable
+  if (v2 && payload.persona_registry_unreadable) header.personas_unreadable = payload.persona_registry_unreadable
+  let personas = 0
+  if (v2) {
+    const keys = new Set<string>()
+    for (const m of payload.masters) keys.add(m.pubkey.toLowerCase())
+    for (const m of payload.masters) {
+      for (const p of personasOf(m)) {
+        personas += 1
+        if (personas > MAX_BACKUP_PERSONAS) throw new PersonaStreamError('too-many')
+        if (keys.has(p.pubkey)) throw new PersonaStreamError('duplicate')
+        keys.add(p.pubkey)
+      }
+    }
+  }
   const parts: Uint8Array[] = [record(TAG.HEADER, header, 0, null)]
   for (const m of payload.masters) {
+    const carried = v2 ? personasOf(m) : []
     parts.push(record(TAG.MASTER, {
       slot: m.slot,
       label: m.label,
       mode: m.mode,
       derivation_version: m.derivation_version,
       pubkey: m.pubkey,
+      ...(v2 ? { personas: carried.length } : {}),
       slots: m.connection_slots.length,
     }, m.slot, null))
+    for (const p of carried) {
+      const body = encoder.encode(JSON.stringify(canonicalPersona(p)))
+      if (3 + body.length > MAX_PERSONA_RECORD) throw new PersonaStreamError('too-large')
+      parts.push(record(TAG.PERSONA, canonicalPersona(p), m.slot, null))
+    }
     for (const s of m.connection_slots) parts.push(record(TAG.SLOT, s, m.slot, s.slot_index))
   }
   if (payload.note_inventory !== undefined && payload.note_inventory !== null) {
     parts.push(record(TAG.INVENTORY, payload.note_inventory, 0, null))
   }
   const stream = concat(parts)
-  return { stream, manifest: { records: parts.length, bytes: stream.length, sha256: sha256(stream) } }
+  return { stream, manifest: { records: parts.length, bytes: stream.length, sha256: sha256(stream) }, personas }
 }
 
-/** `[ver][records u16][bytes u32][sha256 32]`, 39 bytes. */
-export function encodeImportBegin(manifest: Manifest): Uint8Array {
-  const out = new Uint8Array(39)
-  out[0] = STREAM_VERSION
+/**
+ * BEGIN: `[ver][records u16][bytes u32][sha256 32]`, 39 bytes. With `personas`
+ * (version 2) the version byte is 2 and `[personas u16]`, how many `P` records
+ * the stream holds, follows: 41 bytes.
+ */
+export function encodeImportBegin(manifest: Manifest, personas?: number): Uint8Array {
+  const out = new Uint8Array(personas === undefined ? 39 : 41)
+  out[0] = personas === undefined ? STREAM_VERSION : STREAM_VERSION_PERSONAS
   const v = view(out)
   v.setUint16(1, manifest.records)
   v.setUint32(3, manifest.bytes)
   out.set(manifest.sha256, 7)
+  if (personas !== undefined) v.setUint16(39, personas)
   return out
 }
 
