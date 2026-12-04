@@ -131,8 +131,11 @@ removes none. The signer re-derives each one from the identity it belongs to and
 refuses the whole restore if one does not match, for example because the identity
 is locked or was set up again a different way. Nothing is changed, and Sapwood
 offers to restore the app pairings without the personas. If the signer has no
-room for the personas, nothing is changed either, and you need to make room on the
-signer first. A signer on older firmware cannot restore personas: Sapwood warns you,
+room for the personas (for example the backup came from a signer that held more),
+nothing is changed either, and Sapwood offers the same restore without them. Apps
+paired to those personas will not answer until the personas exist on this signer,
+so remove personas you no longer need on the signer and restore again if you want
+them too. A signer on older firmware cannot restore personas: Sapwood warns you,
 and restores the pairings alone only after you confirm. Update the signer's
 firmware first if you want the personas back.
 

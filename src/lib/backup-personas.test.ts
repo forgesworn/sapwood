@@ -426,9 +426,10 @@ describe('refusal 13, no room for the personas', () => {
     expect((err as Error).message).toMatch(/no room for the personas/)
     expect((err as Error).message).toMatch(/more personas than this one holds/)
     expect((err as Error).message).toMatch(/Nothing was changed/)
-    // As heartwoodd has it, a full signer is not the file's fault: no cue to restore without.
-    expect((err as PersonaRestoreError).canRestoreWithout).toBe(false)
-    expect((err as Error).message).not.toMatch(/without the personas/)
+    // A backup from a bigger signer must still restore its pairings.
+    expect((err as PersonaRestoreError).canRestoreWithout).toBe(true)
+    expect((err as Error).message).toMatch(/restore the app pairings without the personas/)
+    expect((err as Error).message).toMatch(/will not answer until the personas exist on this signer/)
     expect(importRefusalMessage(new Uint8Array([0, 13]))).toBe((err as Error).message)
   })
 

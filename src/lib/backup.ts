@@ -633,7 +633,7 @@ export function matchBackup(
 // --- refusal reasons ---
 
 const PERSONA_MISMATCH = 'The signer could not check the personas in this backup against its identity, so it restored nothing. The identity may be locked (unlock it and try again), it may have been set up again a different way, or the backup may not be for it. Nothing was changed. You can restore the app pairings without the personas.'
-const PERSONA_ROOM = 'The signer has no room for the personas in this backup. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. Remove personas the signer no longer needs, then try again.'
+const PERSONA_ROOM = 'The signer has no room for the personas in this backup. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. You can restore the app pairings without the personas; apps paired to those personas will not answer until the personas exist on this signer. Or remove personas the signer no longer needs, then try again.'
 
 /**
  * Why the signer refused a restore: the byte after 0x00 in
@@ -739,8 +739,7 @@ export type PersonaIssue =
   | 'unsupported'
   /** Refusal 12: a persona does not re-derive to its pubkey. */
   | 'mismatch'
-  /** Refusal 13: the signer has no room for them. Restoring without them is
-   *  not offered: the cure is room on the signer. */
+  /** Refusal 13: the signer has no room for them. */
   | 'room'
   /** Sapwood cannot send them: more than any signer holds, a record too long, or a key twice. */
   | 'unsendable'
@@ -751,10 +750,11 @@ export class PersonaRestoreError extends BackupError {
     this.name = 'PersonaRestoreError'
   }
 
-  /** Whether restoring without the personas is the way on. Not for refusal 13:
-   *  the signer being full is not the file's fault (heartwoodd's rule too). */
+  /** Whether restoring without the personas is the way on. Always: a backup
+   *  from a bigger signer must still be able to restore its pairings. Kept as
+   *  a getter so the screen and the CLI follow one rule. */
   get canRestoreWithout(): boolean {
-    return this.issue !== 'room'
+    return true
   }
 }
 
