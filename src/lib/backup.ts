@@ -19,10 +19,32 @@ import { argon2id } from '@noble/hashes/argon2.js'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import {
   FrameType,
+  MAX_PAYLOAD,
   buildBackupExportRequest,
+  buildBackupExportStreamRequest,
   buildBackupImportRequest,
+  buildFirmwareInfo,
+  buildFrame,
   type FrameTypeValue,
 } from './frame.js'
+import {
+  IMPORT_BUDGET,
+  RecordTooLargeError,
+  assembleExport,
+  boardStreams,
+  bytesEqual,
+  chunkRanges,
+  decodeExportBegin,
+  decodeExportChunk,
+  decodeImportAck,
+  encodeChunkRequest,
+  encodeImportBegin,
+  encodeImportChunk,
+  importStream,
+  splitRecords,
+  END_OF_STREAM,
+  type Manifest,
+} from './backup-stream.js'
 import type { ConnectSlot } from './types.js'
 
 /** A master's metadata and connection slots, mirroring heartwood_common's
@@ -283,19 +305,215 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
 
 // --- device round-trip ---
 
+/** Options shared by {@link exportBackup} and {@link importBackup}. */
+export interface TransferOptions {
+  /** Whether the board lists `backup_stream_v1`. Read from FIRMWARE_INFO when
+   *  not given, so a caller that already knows can skip the read. */
+  streams?: boolean
+  /** Waits between retries. Tests pass a no-op. */
+  sleep?: (ms: number) => Promise<void>
+  /** Called as a streamed transfer moves: parts done of parts in all. */
+  onProgress?: (done: number, total: number) => void
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+// How long each streamed step waits, and how often one is tried again. Every
+// loop below is bounded by these and by the totals the board declared.
+const STEP_TIMEOUT_MS = 10_000
+const COMMIT_TIMEOUT_MS = 90_000
+const INFO_TIMEOUT_MS = 4_000
+const LOW_MEMORY_RETRIES = 3
+const LOW_MEMORY_PAUSE_MS = 500
+/** Fresh exports asked for after "backup changed". Each is a new button hold. */
+const EXPORT_RESTARTS = 2
+/** Fresh imports begun after the board lost the session. */
+const IMPORT_RESTARTS = 2
+/** COMMIT sent again after "approval on screen": 10 x 2 s stays inside the board's 30 s idle end. */
+const COMMIT_RETRIES = 10
+const COMMIT_PAUSE_MS = 2_000
+/** The most any one record can hold on the board (its frame limit less 12). */
+const MAX_RECORD_BYTES = 3 + 32_756
+/** Records the board can declare: 8 masters of up to 32 pairings, with their headers. */
+const MAX_DECLARED_RECORDS = 1_024
+
+export interface BoardBackupInfo {
+  streams: boolean
+  maxClientSlots: number | null
+}
+
 /**
- * Read the full backup from the device. Sends BACKUP_EXPORT_REQUEST and waits
- * for the owner to confirm on the button; resolves with the plaintext payload,
- * or throws {@link BackupError} if the signer declines or nothing comes back.
+ * Read FIRMWARE_INFO for what a backup needs: whether the board streams, and
+ * its pairing limit. A NACK or an answer without the list means a board that
+ * does not stream. A read that fails outright is an error, never a guess:
+ * sending the one-frame import to a board that streams would be wrong.
  */
-export async function exportBackup(t: BackupTransport): Promise<BackupPayload> {
+export async function readBackupInfo(t: BackupTransport): Promise<BoardBackupInfo> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await t.sendAndReceive(
+        buildFirmwareInfo(),
+        [FrameType.FIRMWARE_INFO_RESPONSE, FrameType.NACK],
+        INFO_TIMEOUT_MS,
+      )
+      if (resp.type !== FrameType.FIRMWARE_INFO_RESPONSE) return { streams: false, maxClientSlots: null }
+      const text = decoder.decode(resp.payload)
+      let cap: unknown
+      try { cap = (JSON.parse(text) as { max_client_slots?: unknown }).max_client_slots } catch { /* not JSON: no capability */ }
+      return {
+        streams: boardStreams(text),
+        maxClientSlots: typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0 ? cap : null,
+      }
+    } catch (e) {
+      lastError = e
+    }
+  }
+  throw new BackupError(`The signer did not say which backup method it supports${lastError instanceof Error && lastError.message ? ` (${lastError.message})` : ''}. Reconnect it and try again.`)
+}
+
+const nackText = (payload: Uint8Array) => decoder.decode(payload).trim()
+
+/** Sends one streamed step; a NACK becomes a BackupError with owner-facing words. */
+async function step(
+  t: BackupTransport,
+  frame: Uint8Array,
+  expected: FrameTypeValue[],
+  timeoutMs: number,
+  action: 'export' | 'restore',
+): Promise<{ type: number; payload: Uint8Array }> {
+  const resp = await t.sendAndReceive(frame, [...expected, FrameType.NACK], timeoutMs)
+  if (resp.type === FrameType.NACK) throw new NackError(nackText(resp.payload), action)
+  return resp
+}
+
+/** A board NACK, kept with its reason so the caller can decide to retry. */
+class NackError extends BackupError {
+  constructor(readonly reason: string, action: 'export' | 'restore') {
+    super(nackRefusalMessage(new TextEncoder().encode(reason), action, true)
+      || `The signer refused the ${action}.`)
+  }
+}
+
+/** Marks an export the board says changed underneath us. */
+class ChangedError extends BackupError {}
+
+async function exportStreamed(
+  t: BackupTransport,
+  first: { type: number; payload: Uint8Array },
+  sleep: (ms: number) => Promise<void>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<Record<string, unknown>> {
+  const begin = decodeExportBegin(first.payload)
+  if (!begin) throw new BackupError('The signer sent a backup this version of Sapwood cannot read. Update Sapwood, then try again.')
+  const { session, manifest } = begin
+  if (manifest.records > MAX_DECLARED_RECORDS || manifest.bytes < manifest.records * 3 || manifest.bytes > manifest.records * MAX_RECORD_BYTES) {
+    throw new BackupError('The signer described a backup that cannot be right, so Sapwood stopped. Nothing was saved.')
+  }
+  const kept: Uint8Array[] = []
+  let have = 0
+  let from = 0
+  let chunks = 0
+  while (from !== END_OF_STREAM) {
+    // The cursor must move forward, so a board cannot keep us here.
+    if (chunks++ > manifest.records) throw new BackupError('The signer kept sending the backup without finishing it. Nothing was saved.')
+    let resp: { type: number; payload: Uint8Array } | null = null
+    for (let tries = 0; resp === null; tries++) {
+      try {
+        resp = await step(t, buildFrame(FrameType.BACKUP_CHUNK_REQUEST, encodeChunkRequest(session, from)), [FrameType.BACKUP_CHUNK], STEP_TIMEOUT_MS, 'export')
+      } catch (e) {
+        if (e instanceof NackError && /^backup changed/i.test(e.reason)) throw new ChangedError(e.message)
+        if (e instanceof NackError && /^low memory/i.test(e.reason) && tries < LOW_MEMORY_RETRIES) {
+          await sleep(LOW_MEMORY_PAUSE_MS)
+          continue
+        }
+        throw e
+      }
+    }
+    const chunk = decodeExportChunk(resp.payload)
+    if (!chunk) throw new BackupError('The signer sent a part of the backup that could not be read. Nothing was saved.')
+    if (!bytesEqual(chunk.session, session) || chunk.from !== from) {
+      throw new BackupError('The signer sent a part of the backup out of turn. Nothing was saved. Try the export again.')
+    }
+    if (chunk.next !== END_OF_STREAM && (chunk.next <= from || chunk.next > manifest.records)) {
+      throw new BackupError('The signer sent a part of the backup out of order. Nothing was saved. Try the export again.')
+    }
+    if (have + chunk.records.length > manifest.bytes) {
+      throw new BackupError('The signer sent more backup data than it said it would. Nothing was saved.')
+    }
+    let count: number
+    try { count = splitRecords(chunk.records).length } catch { count = -1 }
+    if (count !== (chunk.next === END_OF_STREAM ? manifest.records : chunk.next) - from) {
+      throw new BackupError('The signer sent a part of the backup that does not add up. Nothing was saved. Try the export again.')
+    }
+    kept.push(chunk.records)
+    have += chunk.records.length
+    from = chunk.next
+    onProgress?.(chunks, manifest.records)
+  }
+  // Close the session. The stream is already whole, so a board that has
+  // ended it itself is not a failure.
+  try {
+    await t.sendAndReceive(
+      buildFrame(FrameType.BACKUP_CHUNK_REQUEST, encodeChunkRequest(session, END_OF_STREAM)),
+      [FrameType.ACK, FrameType.NACK],
+      STEP_TIMEOUT_MS,
+    )
+  } catch { /* nothing left to protect */ }
+  const stream = new Uint8Array(have)
+  let at = 0
+  for (const part of kept) { stream.set(part, at); at += part.length }
+  // The manifest first, then the parse: nothing is read from a stream that is
+  // not the one the board declared.
+  try {
+    return assembleExport(stream, manifest)
+  } catch {
+    throw new BackupError('The backup did not arrive whole or intact, so Sapwood discarded it. Nothing was saved. Try the export again.')
+  }
+}
+
+/**
+ * Read the full backup from the device. A board that lists `backup_stream_v1`
+ * is asked for a record stream (0x50 with `[0x01]`, then 0x69 chunk requests),
+ * checked against its manifest and rebuilt as the v1 payload; any other board
+ * gets the empty 0x50 and answers one frame, exactly as before. Either way the
+ * owner confirms on the button. Resolves with the plaintext payload, or throws
+ * {@link BackupError}. A partial backup is never returned.
+ */
+export async function exportBackup(t: BackupTransport, options: TransferOptions = {}): Promise<BackupPayload> {
+  const streams = options.streams ?? (await readBackupInfo(t)).streams
+  if (!streams) return exportOneFrame(t)
+  const sleep = options.sleep ?? defaultSleep
+  for (let attempt = 0; ; attempt++) {
+    const first = await t.sendAndReceive(
+      buildBackupExportStreamRequest(),
+      [FrameType.BACKUP_STREAM_BEGIN, FrameType.BACKUP_EXPORT_RESPONSE, FrameType.NACK],
+      BUTTON_TIMEOUT_MS,
+    )
+    if (first.type === FrameType.NACK) throw new BackupError(exportRefusalMessage(first.payload, true))
+    if (first.type === FrameType.BACKUP_EXPORT_RESPONSE) return parseBackupPayload(first.payload)
+    try {
+      const assembled = await exportStreamed(t, first, sleep, options.onProgress)
+      return parseBackupPayload(encoder.encode(JSON.stringify(assembled)))
+    } catch (e) {
+      // Each restart is a new card and a new hold on the board.
+      if (e instanceof ChangedError && attempt < EXPORT_RESTARTS) continue
+      if (e instanceof ChangedError) {
+        throw new BackupError('The signer\u2019s pairings kept changing during the export. Leave the signer alone while it exports, then try again.')
+      }
+      throw e
+    }
+  }
+}
+
+async function exportOneFrame(t: BackupTransport): Promise<BackupPayload> {
   const resp = await t.sendAndReceive(
     buildBackupExportRequest(),
     [FrameType.BACKUP_EXPORT_RESPONSE, FrameType.NACK],
     BUTTON_TIMEOUT_MS,
   )
   if (resp.type !== FrameType.BACKUP_EXPORT_RESPONSE) {
-    throw new BackupError(exportRefusalMessage(resp.payload))
+    throw new BackupError(exportRefusalMessage(resp.payload, false))
   }
   return parseBackupPayload(resp.payload)
 }
@@ -356,8 +574,10 @@ const IMPORT_REFUSALS: Record<number, string> = {
   5: 'This backup lists the same identity twice, so the signer refused it. Nothing was changed.',
   6: 'None of the backup’s identities are on this signer. Re-provision them first, then import.',
   7: 'The restore was declined on the signer, or its prompt timed out. Nothing was changed.',
-  8: 'The signer ran out of storage writing the pairings and put everything back as it was. Remove app pairings or identities it no longer needs, then import again.',
+  8: 'The signer could not save the pairings and put everything back as it was. Nothing was changed. Try the restore again; if it keeps failing, restart the signer first.',
   9: 'The signer could not store the pairings, and could not confirm the old ones were put back. Restart it, check its app pairings, and import again.',
+  10: 'The backup did not reach the signer whole, so it refused it. Nothing was changed. Try the restore again.',
+  11: 'The signer is short of memory to hold this restore. Nothing was changed. Close any other work on the signer, restart it if it keeps happening, then try again.',
 }
 
 /** The owner-facing reason for a refused BACKUP_IMPORT_RESPONSE payload. */
@@ -373,24 +593,36 @@ export function importRefusalMessage(payload: Uint8Array, maxClientSlots?: numbe
 
 const NOT_PAIRED = 'This browser is not paired to the signer over USB, so it refused. Reconnect and try again.'
 
-/** A NACK's reason text, mapped to what the owner should do. */
-function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore'): string {
+/** A NACK's reason text, mapped to what the owner should do. `streams` is
+ *  whether the board streams backups: true or false once known, undefined when not. */
+function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', streams?: boolean): string {
   const reason = decoder.decode(payload).trim()
   if (/bridge auth required/i.test(reason)) return NOT_PAIRED
   if (/approval on screen/i.test(reason)) return `The signer is showing another approval. Answer it on the signer, then try the ${action} again.`
-  if (/backup too large/i.test(reason)) {
-    return 'The signer\'s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
+  if (/backup (pairing|identity) too large/i.test(reason)) {
+    // The firmware names the identity and slot; pass them on as it wrote them.
+    return `The signer cannot send one of its app pairings or identities because its name or label is too long (${reason.replace(/^backup /i, '')}). Shorten it on the signer, then try again.`
   }
+  if (/backup too large/i.test(reason)) {
+    return streams === false
+      ? 'The signer\u2019s backup is too big to send in one go over USB. Update the signer\u2019s firmware, which can send it in parts, then try again.'
+      : 'The signer\u2019s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
+  }
+  if (/backup session unknown/i.test(reason)) return `The signer stopped waiting for the ${action}, or lost its place. Nothing was changed. Try the ${action} again.`
+  if (/backup changed/i.test(reason)) return 'The signer\u2019s pairings changed during the export. Try the export again.'
+  if (/bad backup cursor/i.test(reason)) return `The signer and Sapwood lost their place in the ${action}. Nothing was changed. Try again.`
+  if (/low memory/i.test(reason)) return `The signer is short of memory for the ${action}. Nothing was changed. Try again in a moment.`
+  if (/export failed on the board/i.test(reason)) return 'The signer could not finish reading its pairings for the export. Try again; if it keeps failing, restart the signer.'
   if (/declined/i.test(reason)) return `The ${action} was declined on the signer, or its prompt timed out. Nothing was changed.`
   if (reason) return `The signer refused the ${action}: ${reason}.`
   return ''
 }
 
 /** The owner-facing reason for a NACKed BACKUP_EXPORT_REQUEST. */
-export function exportRefusalMessage(payload: Uint8Array): string {
+export function exportRefusalMessage(payload: Uint8Array, streams?: boolean): string {
   // Firmware before reason texts NACKed empty both for "not paired" and for
   // "declined", so the old two-way message is the fallback.
-  return nackRefusalMessage(payload, 'export')
+  return nackRefusalMessage(payload, 'export', streams)
     || 'The signer refused the export. If it showed a prompt, confirm it with the button; if it showed nothing, this browser is not paired to it over USB (the export needs an authenticated bridge session).'
 }
 
@@ -438,19 +670,123 @@ export async function importBackup(
     masters: matched,
     bridge_secret: options.keepBridgeSecret === false ? '' : withoutInventory.bridge_secret,
   }
-  const resp = await t.sendAndReceive(
-    buildBackupImportRequest(JSON.stringify(filtered)),
-    [FrameType.BACKUP_IMPORT_RESPONSE, FrameType.NACK],
-    BUTTON_TIMEOUT_MS,
-  )
-  if (resp.type === FrameType.NACK) {
-    throw new BackupError(nackRefusalMessage(resp.payload, 'restore'))
-  }
-  if (resp.payload[0] !== 0x01) {
-    throw new BackupError(importRefusalMessage(resp.payload, options.maxClientSlots))
+  const info = options.streams === undefined ? await readBackupInfo(t) : null
+  const streams = options.streams ?? info?.streams ?? false
+  const maxClientSlots = options.maxClientSlots ?? info?.maxClientSlots ?? null
+  if (streams) {
+    await importStreamed(t, filtered, { ...options, maxClientSlots })
+  } else {
+    const json = encoder.encode(JSON.stringify(filtered))
+    if (json.length > MAX_PAYLOAD) {
+      throw new BackupError('This backup is too big for the signer\'s firmware to restore in one go. Update the signer\'s firmware, then try again. Nothing was sent.')
+    }
+    const resp = await t.sendAndReceive(
+      buildBackupImportRequest(JSON.stringify(filtered)),
+      [FrameType.BACKUP_IMPORT_RESPONSE, FrameType.NACK],
+      BUTTON_TIMEOUT_MS,
+    )
+    if (resp.type === FrameType.NACK) {
+      throw new BackupError(nackRefusalMessage(resp.payload, 'restore', false))
+    }
+    if (resp.payload[0] !== 0x01) {
+      throw new BackupError(importRefusalMessage(resp.payload, maxClientSlots))
+    }
   }
   const restored = matched.reduce((total, master) => total + master.connection_slots.length, 0)
   return { restored, masters: report }
+}
+
+/** Raised inside {@link importStreamed} when the board has lost the session. */
+class SessionGoneError extends BackupError {}
+
+/** One import attempt: BEGIN, every chunk, COMMIT. Resolves on a restore, throws otherwise. */
+async function importAttempt(
+  t: BackupTransport,
+  stream: Uint8Array,
+  manifest: Manifest,
+  options: ImportOptions,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  const answer = (payload: Uint8Array): void => {
+    if (payload[0] !== 0x01) throw new BackupError(importRefusalMessage(payload, options.maxClientSlots))
+  }
+  const guard = async (frame: Uint8Array, expected: FrameTypeValue[], timeoutMs: number) => {
+    try {
+      return await step(t, frame, expected, timeoutMs, 'restore')
+    } catch (e) {
+      if (e instanceof NackError && /^backup session unknown/i.test(e.reason)) throw new SessionGoneError(e.message)
+      throw e
+    }
+  }
+  const reply = await guard(
+    buildFrame(FrameType.BACKUP_IMPORT_BEGIN, encodeImportBegin(manifest)),
+    [FrameType.BACKUP_IMPORT_ACK, FrameType.BACKUP_IMPORT_RESPONSE],
+    STEP_TIMEOUT_MS,
+  )
+  if (reply.type === FrameType.BACKUP_IMPORT_RESPONSE) return answer(reply.payload)
+  const ack = decodeImportAck(reply.payload)
+  if (!ack) throw new BackupError('The signer answered the restore in a way Sapwood cannot read. Nothing was changed.')
+  const budget = Math.min(Math.max(ack.budget, 1), IMPORT_BUDGET)
+  const ranges = chunkRanges(stream, budget)
+  let next = ack.next
+  let sends = 0
+  // Chunks go back to back: the board's session has an idle end and a lifetime.
+  while (next < manifest.records) {
+    const range = ranges.find((r) => r.from === next)
+    if (!range) throw new BackupError('The signer asked to resume in the middle of a part. Nothing was changed. Try the restore again.')
+    if (++sends > 2 * ranges.length) throw new BackupError('The restore is not getting anywhere. Nothing was changed. Try again.')
+    const resp = await guard(
+      buildFrame(FrameType.BACKUP_IMPORT_CHUNK, encodeImportChunk(ack.session, range.from, stream.subarray(range.start, range.end))),
+      [FrameType.BACKUP_IMPORT_ACK, FrameType.BACKUP_IMPORT_RESPONSE],
+      STEP_TIMEOUT_MS,
+    )
+    if (resp.type === FrameType.BACKUP_IMPORT_RESPONSE) return answer(resp.payload)
+    const acked = decodeImportAck(resp.payload)
+    if (!acked || !bytesEqual(acked.session, ack.session)) {
+      throw new BackupError('The signer answered the restore out of turn. Nothing was changed. Try again.')
+    }
+    next = acked.next
+    options.onProgress?.(Math.min(next, manifest.records), manifest.records)
+  }
+  for (let tries = 0; ; tries++) {
+    try {
+      const resp = await guard(
+        buildFrame(FrameType.BACKUP_IMPORT_COMMIT, ack.session),
+        [FrameType.BACKUP_IMPORT_RESPONSE],
+        COMMIT_TIMEOUT_MS,
+      )
+      return answer(resp.payload)
+    } catch (e) {
+      // A card of the board's own is up: its staging stays for now, so ask again.
+      if (e instanceof NackError && /^approval on screen/i.test(e.reason) && tries < COMMIT_RETRIES) {
+        await sleep(COMMIT_PAUSE_MS)
+        continue
+      }
+      throw e
+    }
+  }
+}
+
+async function importStreamed(t: BackupTransport, filtered: BackupPayload, options: ImportOptions): Promise<void> {
+  let built: { stream: Uint8Array; manifest: Manifest }
+  try {
+    built = importStream(filtered)
+  } catch (e) {
+    if (e instanceof RecordTooLargeError) {
+      throw new BackupError(`The backup holds ${e.slotIndex === null ? 'an identity' : 'an app pairing'} the signer cannot take because its label is too long (identity ${e.masterSlot}${e.slotIndex === null ? '' : `, slot ${e.slotIndex}`}). Nothing was sent.`)
+    }
+    throw e
+  }
+  const sleep = options.sleep ?? defaultSleep
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await importAttempt(t, built.stream, built.manifest, options, sleep)
+    } catch (e) {
+      // The board dropped the session (idle end or its lifetime): start again from BEGIN.
+      if (e instanceof SessionGoneError && attempt < IMPORT_RESTARTS) continue
+      throw e
+    }
+  }
 }
 
 // --- encrypted envelope ---

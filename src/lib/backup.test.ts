@@ -66,7 +66,12 @@ function fakeTransport(reply: { type: number; payload: Uint8Array }): BackupTran
   return {
     seen,
     async sendAndReceive(frame) {
-      seen.push(parseFrame(frame))
+      const parsed = parseFrame(frame)
+      // A board from before the stream: the capability read finds nothing.
+      if (parsed.type === FrameType.FIRMWARE_INFO) {
+        return { type: FrameType.FIRMWARE_INFO_RESPONSE, payload: enc.encode('{"version":"0.18.0","board":"t"}') }
+      }
+      seen.push(parsed)
       return reply
     },
   }
@@ -136,7 +141,7 @@ describe('importBackup', () => {
   it('says why the signer refused, from the reason byte', async () => {
     const full = fakeTransport({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: new Uint8Array([0x00, 8]) })
     await expect(importBackup(full, PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
-      .rejects.toThrow(/ran out of storage/)
+      .rejects.toThrow(/could not save the pairings/)
     const declined = fakeTransport({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: new Uint8Array([0x00, 7]) })
     await expect(importBackup(declined, PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
       .rejects.toThrow(/declined on the signer/)
