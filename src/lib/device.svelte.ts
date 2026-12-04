@@ -3978,7 +3978,7 @@ export async function ensureSapwoodPairing(): Promise<string> {
   // A lost localStorage record does not un-pair the device: the signer still
   // holds a slot bound to this browser's client key, and the binding is by
   // pubkey, not by the (once-only) secret. Adopt it rather than minting a
-  // second slot — there are only 16 per identity, and a full table is exactly
+  // second slot — an identity holds a limited number, and a full table is exactly
   // what turns "remove this persona" into a create failure.
   const existing = (await serialFetchSlots(device.selectedSlot)).find(
     (slot) => slot.current_pubkey === client,
@@ -4533,7 +4533,8 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
       } else if (ctx.mode === 'relay') {
         const transport = ctx.transport
         if (!transport) throw new Error('Relay transport missing')
-        if (relaySupportsPagedList()) {
+        if ((await relayCapabilities()).includes(LIST_CLIENTS_PAGED_CAPABILITY)) {
+          assertContext()
           const clients = await walkSlotPages(async (from) => {
             let page: unknown
             try {

@@ -3991,6 +3991,46 @@ describe('paged app list', () => {
     expect(device.maxClientSlots).toBe(16)
   })
 
+  it('USB: after a real connect the cap is unknown, then read from FIRMWARE_INFO, then the list is paged', async () => {
+    device.maxClientSlots = 16 // a previous session's value must not survive a new connection
+    const order: number[] = []
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array, expected: number[]) => {
+      const frame = parseFrame(bytes)
+      order.push(frame.type)
+      if (expected.includes(FrameType.FIRMWARE_INFO_RESPONSE)) {
+        return { type: FrameType.FIRMWARE_INFO_RESPONSE, payload: enc({ version: '0.99.0', board: 'v4', max_client_slots: 32 }) }
+      }
+      if (expected.includes(FrameType.CONNSLOT_LIST_RESP)) {
+        return { type: FrameType.CONNSLOT_LIST_RESP, payload: enc({ clients: usbSlots([0, 1]), next: null }) }
+      }
+      return ACK
+    })
+    for (const fn of serialMock.listeners) fn({ kind: 'connected', port: 'usb' })
+    expect(device.maxClientSlots).toBeNull()
+    device.selectedSlot = 1
+    await refreshSlots()
+    const afterConnect = order.filter((t) => t === FrameType.FIRMWARE_INFO || t === FrameType.CONNSLOT_LIST)
+    expect(afterConnect).toEqual([FrameType.FIRMWARE_INFO, FrameType.CONNSLOT_LIST])
+    expect(device.maxClientSlots).toBe(32)
+    expect(device.slots).toHaveLength(2)
+    const listFrame = serialMock.sendAndReceive.mock.calls.map((c) => parseFrame(c[0] as Uint8Array)).find((f) => f.type === FrameType.CONNSLOT_LIST)!
+    expect([...listFrame.payload]).toEqual([1, 0])
+  })
+
+  it('USB: when FIRMWARE_INFO cannot be read, the list falls back to [master] and is not retried', async () => {
+    serialMock.write.mockResolvedValue(undefined)
+    serialMock.write.mockClear()
+    serialMock.sendAndReceive.mockImplementation(async () => ({ type: FrameType.NACK, payload: new Uint8Array() }))
+    for (const fn of serialMock.listeners) fn({ kind: 'connected', port: 'usb' })
+    device.selectedSlot = 6
+    await refreshSlots()
+    await refreshSlots()
+    expect(device.maxClientSlots).toBeNull()
+    const infoReads = serialMock.sendAndReceive.mock.calls.filter((c) => parseFrame(c[0] as Uint8Array).type === FrameType.FIRMWARE_INFO)
+    expect(infoReads).toHaveLength(1)
+    expect(serialMock.write.mock.calls.map((c) => [...parseFrame(c[0] as Uint8Array).payload])).toEqual([[6], [6]])
+  })
+
   it('USB: a board that fills 32 slots is reported full with its own number', async () => {
     device.mode = 'serial'
     device.connected = true

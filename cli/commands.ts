@@ -119,10 +119,15 @@ async function fetchMasters(t: CommandTransport, o: CommandOptions): Promise<Mas
   return JSON.parse(decoder.decode(resp.payload)) as MasterInfo[]
 }
 
-async function fetchApps(t: CommandTransport, slot: number, o: CommandOptions): Promise<ConnectSlot[]> {
+async function fetchApps(
+  t: CommandTransport,
+  slot: number,
+  o: CommandOptions,
+  limit: number | undefined,
+): Promise<ConnectSlot[]> {
   // A signer that pages its list (a limit above 16) is walked; any other gets
-  // the `[slot]` request it always did and answers a bare array.
-  const limit = parseMaxClientSlots((await fetchFirmwareInfo(t))?.max_client_slots)
+  // the `[slot]` request it always did and answers a bare array. The caller
+  // reads the limit once per command.
   const ask = async (from?: number) => {
     const resp = await t.sendAndReceive(
       buildConnSlotList(slot, from),
@@ -213,7 +218,7 @@ export async function cmdDevice(t: CommandTransport, o: CommandOptions): Promise
       apps = (apps ?? 0) + m.apps
     } else {
       try {
-        apps = (apps ?? 0) + (await fetchApps(t, m.slot, o)).length
+        apps = (apps ?? 0) + (await fetchApps(t, m.slot, o, parseMaxClientSlots(info?.max_client_slots))).length
       } catch {
         apps = null
         break
@@ -345,11 +350,12 @@ export async function cmdApps(
   if (identities.length === 0) {
     return { data: [], lines: ['The signer holds no identities. Provision one first.'] }
   }
+  const limit = parseMaxClientSlots((await fetchFirmwareInfo(t))?.max_client_slots)
 
   const data: Array<{ identity: string; slot: number; apps: ConnectSlot[] }> = []
   const rows: string[][] = [['IDENTITY', 'SLOT', 'APP', 'METHODS', 'KINDS', 'AUTO', 'PAIRED']]
   for (const m of identities) {
-    const apps = await fetchApps(t, m.slot, o)
+    const apps = await fetchApps(t, m.slot, o, limit)
     data.push({ identity: m.label, slot: m.slot, apps })
     for (const app of apps) {
       rows.push([
