@@ -38,6 +38,13 @@ export function labelCounter(label: string): string {
 export const LABEL_TOO_LONG = `Names can be up to ${SLOT_LABEL_MAX_BYTES} bytes. Some characters, such as accents, other scripts and emoji, take more than one.`
 
 /** Throw when a label is over the cap (call after trimming). */
+/** True when a signer refused a label for its length. The firmware answers
+ *  `label too long: at most 64 bytes` (heartwood-esp32 `SLOT_LABEL_TOO_LONG`);
+ *  older heartwoodd answered `label too long (max 255 bytes)`. */
+export function isLabelTooLongReason(reason: string): boolean {
+  return reason.trim().toLowerCase().startsWith('label too long')
+}
+
 export function assertLabelFits(label: string): void {
   if (!labelFits(label)) throw new Error(LABEL_TOO_LONG)
 }

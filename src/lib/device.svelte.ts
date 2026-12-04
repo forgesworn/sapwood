@@ -57,7 +57,7 @@ import {
   DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, parseMaxClientSlots, relayListRefusal, relayPage,
   slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
-import { LABEL_TOO_LONG, assertLabelFits, clampLabel } from './slot-label.js'
+import { LABEL_TOO_LONG, assertLabelFits, clampLabel, isLabelTooLongReason } from './slot-label.js'
 import { markPairingBackupStale } from './pairing-backup.js'
 import { permissionChanges, permissionSlotUnchanged, upgradeBlockedReason, type PresetPermissionReview } from './client-permission-upgrade.js'
 
@@ -3795,7 +3795,7 @@ export class SlotCreateError extends Error {
   readonly reason: string
   constructor(reason: string) {
     super(
-      /label/i.test(reason) && /(long|large|bytes|64)/i.test(reason) ? LABEL_TOO_LONG
+      isLabelTooLongReason(reason) ? LABEL_TOO_LONG
         : reason ? `The signer refused the connection: ${reason}.` : 'The signer refused the connection.',
     )
     this.name = 'SlotCreateError'

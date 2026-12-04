@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  LABEL_TOO_LONG, SLOT_LABEL_MAX_BYTES, assertLabelFits, clampLabel, labelByteLength, labelCounter, labelFits,
+  LABEL_TOO_LONG, SLOT_LABEL_MAX_BYTES, assertLabelFits, clampLabel, isLabelTooLongReason, labelByteLength, labelCounter, labelFits,
 } from './slot-label.js'
 
 describe('slot label bytes', () => {
@@ -40,5 +40,17 @@ describe('slot label bytes', () => {
     expect(() => assertLabelFits('a'.repeat(64))).not.toThrow()
     expect(() => assertLabelFits('a'.repeat(65))).toThrow(LABEL_TOO_LONG)
     expect(LABEL_TOO_LONG).toMatch(/64 bytes/)
+  })
+})
+
+describe('signer label refusals', () => {
+  it('recognises the firmware and older heartwoodd wording', () => {
+    expect(isLabelTooLongReason('label too long: at most 64 bytes')).toBe(true)
+    expect(isLabelTooLongReason('label too long (max 255 bytes)')).toBe(true)
+  })
+  it('does not mistake other refusals for a long label', () => {
+    expect(isLabelTooLongReason('slots full')).toBe(false)
+    expect(isLabelTooLongReason('storage_full: not enough storage left for another pairing')).toBe(false)
+    expect(isLabelTooLongReason('bad label')).toBe(false)
   })
 })
