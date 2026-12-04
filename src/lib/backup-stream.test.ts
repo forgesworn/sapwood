@@ -258,7 +258,7 @@ describe('streamed export', () => {
 
   it('words each new NACK reason', async () => {
     const cases: Array<[string, RegExp]> = [
-      ['backup session unknown', /stopped waiting/],
+      ['backup session unknown', /waited or took too long/],
       ['bad backup cursor', /lost their place/],
       ['export failed on the board', /could not finish reading/],
       ['backup pairing too large: identity 1 slot 4', /identity 1 slot 4/],
@@ -347,7 +347,7 @@ describe('streamed import', () => {
     await expect(importBackup(b.t, filtered(), MASTERS, { sleep: noWait })).rejects.toThrow(/not getting anywhere/)
   })
 
-  it('sends COMMIT again after "approval on screen", and no more than ten times', async () => {
+  it('sends COMMIT again after "approval on screen", every 2 s for 90 s at most', async () => {
     let refused = 2
     const b = importBoard({
       tweak: (type, _p, _n, base) => {
@@ -359,8 +359,12 @@ describe('streamed import', () => {
     expect(b.seen.filter((s) => s.type === FrameType.BACKUP_IMPORT_COMMIT)).toHaveLength(3)
 
     const stuck = importBoard({ tweak: (type, _p, _n, base) => type === FrameType.BACKUP_IMPORT_COMMIT ? nack('approval on screen') : base ?? undefined })
-    await expect(importBackup(stuck.t, filtered(), MASTERS, { sleep: noWait })).rejects.toThrow(/another approval/)
-    expect(stuck.seen.filter((s) => s.type === FrameType.BACKUP_IMPORT_COMMIT)).toHaveLength(11)
+    const waits: number[] = []
+    await expect(importBackup(stuck.t, filtered(), MASTERS, { sleep: async (ms) => { waits.push(ms) } })).rejects.toThrow(/another approval/)
+    expect(stuck.seen.filter((s) => s.type === FrameType.BACKUP_IMPORT_COMMIT)).toHaveLength(46)
+    expect(waits).toHaveLength(45)
+    expect(waits.every((ms) => ms === 2_000)).toBe(true)
+    expect(waits.reduce((a, b) => a + b, 0)).toBe(90_000)
   })
 
   it('begins again when the board has lost the session, a bounded number of times', async () => {
@@ -375,7 +379,7 @@ describe('streamed import', () => {
     expect(b.seen.filter((s) => s.type === FrameType.BACKUP_IMPORT_BEGIN)).toHaveLength(2)
 
     const gone = importBoard({ tweak: (type, _p, _n, base) => type === FrameType.BACKUP_IMPORT_COMMIT ? nack('backup session unknown') : base ?? undefined })
-    await expect(importBackup(gone.t, filtered(), MASTERS, { sleep: noWait })).rejects.toThrow(/stopped waiting/)
+    await expect(importBackup(gone.t, filtered(), MASTERS, { sleep: noWait })).rejects.toThrow(/waited or took too long/)
     expect(gone.seen.filter((s) => s.type === FrameType.BACKUP_IMPORT_BEGIN)).toHaveLength(3)
   })
 
@@ -396,6 +400,12 @@ describe('streamed import', () => {
   it('words the NACKs', async () => {
     const b = importBoard({ tweak: (type, _p, _n, base) => type === FrameType.BACKUP_IMPORT_BEGIN ? nack('bridge auth required') : base ?? undefined })
     await expect(importBackup(b.t, filtered(), MASTERS, { sleep: noWait })).rejects.toThrow(/not paired/)
+  })
+
+  it('words code 2 for a file whose only pairing data is a bridge secret', async () => {
+    const b = importBoard({ tweak: (type, _p, _n, base) => type === FrameType.BACKUP_IMPORT_COMMIT ? done(0, 2) : base ?? undefined })
+    const err = await importBackup(b.t, filtered(), MASTERS, { sleep: noWait }).catch((e: Error) => e)
+    expect((err as Error).message).toBe('This backup holds no app pairings to restore.')
   })
 
   it('refuses a record too big for the board before sending anything', async () => {

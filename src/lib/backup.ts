@@ -329,9 +329,10 @@ const LOW_MEMORY_PAUSE_MS = 500
 const EXPORT_RESTARTS = 2
 /** Fresh imports begun after the board lost the session. */
 const IMPORT_RESTARTS = 2
-/** COMMIT sent again after "approval on screen": 10 x 2 s stays inside the board's 30 s idle end. */
-const COMMIT_RETRIES = 10
+/** COMMIT sent again after "approval on screen", every 2 s for up to 90 s. The
+ *  board keeps the staging meanwhile, within its 3-minute cap from BEGIN. */
 const COMMIT_PAUSE_MS = 2_000
+const COMMIT_RETRIES = 90_000 / COMMIT_PAUSE_MS
 /** The most any one record can hold on the board (its frame limit less 12). */
 const MAX_RECORD_BYTES = 3 + 32_756
 /** Records the board can declare: 8 masters of up to 32 pairings, with their headers. */
@@ -608,7 +609,7 @@ function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', s
       ? 'The signer\u2019s backup is too big to send in one go over USB. Update the signer\u2019s firmware, which can send it in parts, then try again.'
       : 'The signer\u2019s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
   }
-  if (/backup session unknown/i.test(reason)) return `The signer stopped waiting for the ${action}, or lost its place. Nothing was changed. Try the ${action} again.`
+  if (/backup session unknown/i.test(reason)) return `The signer ended the ${action} because it waited or took too long (it allows a few minutes in all). Nothing was changed. Try the ${action} again.`
   if (/backup changed/i.test(reason)) return 'The signer\u2019s pairings changed during the export. Try the export again.'
   if (/bad backup cursor/i.test(reason)) return `The signer and Sapwood lost their place in the ${action}. Nothing was changed. Try again.`
   if (/low memory/i.test(reason)) return `The signer is short of memory for the ${action}. Nothing was changed. Try again in a moment.`
