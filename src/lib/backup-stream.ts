@@ -84,6 +84,14 @@ export function boardCarriesPersonas(infoJson: string): boolean {
 }
 
 const byteLength = (s: string) => encoder.encode(s).length
+// Rust's char::is_whitespace (the board's `trim`), not JavaScript's trim(), which differs at U+0085 and U+180E.
+const ONLY_WHITESPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/u
+
+/** A purpose the board's `validate_purpose` accepts within the registry's 128 bytes. */
+export function validPurpose(purpose: unknown): purpose is string {
+  return typeof purpose === 'string' && purpose.length > 0 && byteLength(purpose) <= MAX_PURPOSE_BYTES
+    && !purpose.includes('\0') && !purpose.includes('|') && !ONLY_WHITESPACE.test(purpose)
+}
 
 /**
  * Whether `value` is a persona entry a registry can take, by the firmware's
@@ -94,9 +102,7 @@ const byteLength = (s: string) => encoder.encode(s).length
 export function isWellFormedPersona(value: unknown): value is BackupPersona {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const p = value as Record<string, unknown>
-  if (typeof p.purpose !== 'string' || typeof p.pubkey !== 'string') return false
-  const purposeBytes = byteLength(p.purpose)
-  if (purposeBytes === 0 || purposeBytes > MAX_PURPOSE_BYTES || p.purpose.includes('\0') || p.purpose.includes('|') || p.purpose.trim() === '') return false
+  if (!validPurpose(p.purpose) || typeof p.pubkey !== 'string') return false
   if (typeof p.index !== 'number' || !Number.isInteger(p.index) || p.index < 0 || p.index > 0xffff_ffff) return false
   if (p.name !== undefined && p.name !== null) {
     if (typeof p.name !== 'string') return false

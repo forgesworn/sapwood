@@ -84,7 +84,7 @@
       backupStatus = pairingBackupStatus(backupScope)
       exportMsg = `Saved ${payload.masters.length} identities and ${plural(slots, 'app slot')}${personaLists ? `, with ${plural(personas, 'persona')}` : ''}${notes ? `, plus a non-spendable inventory of ${notes} note${notes === 1 ? '' : 's'}` : ''}.`
       if (registryUnreadable > 0) {
-        exportMsg += ` ${plural(registryUnreadable, 'persona')} on the signer could not be read and ${registryUnreadable === 1 ? 'is' : 'are'} not in this backup.`
+        exportMsg += ` ${plural(registryUnreadable, 'persona entry', 'persona entries')} on the signer could not be saved. This is usually not damage: entries registered by older firmware, before it checked purposes, cannot be restored by any backup. Everything else was saved.`
       } else if (!personaLists && device.masters.some((m) => m.persona)) {
         exportMsg += ' Personas are not in this file: the signer\u2019s firmware does not save them yet. Update it, then export again.'
       }
@@ -306,8 +306,9 @@
       </div>
       {#if registryUnreadable > 0}
         <p class="hint-sm persona-warning" role="status">
-          {plural(registryUnreadable, 'persona')} on the signer could not be read when it made this backup and
-          {registryUnreadable === 1 ? 'is' : 'are'} not in it.
+          {plural(registryUnreadable, 'persona entry', 'persona entries')} on the signer could not be saved when it made this
+          backup. This is usually not damage: entries registered by older firmware cannot be restored by any backup.
+          Everything else in the file is complete.
         </p>
       {/if}
       {#if personaListsUnreadable > 0}

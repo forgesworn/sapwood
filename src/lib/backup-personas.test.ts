@@ -397,7 +397,7 @@ describe('refusal 12, a persona that does not re-derive', () => {
     // A locked identity answers 12 too, so the words cover it.
     expect((err as Error).message).toMatch(/locked \(unlock it and try again\)/)
     expect((err as Error).message).toMatch(/Nothing was changed/)
-    expect((err as Error).message).toMatch(/without the personas/)
+    expect((err as Error).message).toMatch(/without the personas, but that asks you to confirm on the signer again/)
   })
 
   it('sends the version 1 stream, without a persona record, when retried without personas', async () => {
@@ -530,6 +530,25 @@ describe('reading a backup file’s personas', () => {
     // An unreadable list written out as null reads back as absent.
     const again = parseBackupPayload(enc.encode(JSON.stringify(parseBackupPayload(fileWith('x')))))
     expect('personas' in again.masters[0]!).toBe(false)
+  })
+})
+
+describe('persona entries are judged as the shared fixture says', () => {
+  it('takes and refuses exactly what the firmware and its JavaScript twin do', () => {
+    const cases = JSON.parse(readFileSync(path.join(fixturesDir, 'persona-entry-cases.json'), 'utf8')) as {
+      cases: Array<{ why: string; entry: Record<string, unknown>; ok: boolean; pubkey_fill?: [string, number] }>
+    }
+    expect(cases.cases.length).toBeGreaterThan(30)
+    for (const { why, entry, ok, pubkey_fill: fill } of cases.cases) {
+      const e = fill ? { ...entry, pubkey: fill[0].repeat(fill[1]) } : entry
+      expect(isWellFormedPersona(e), why).toBe(ok)
+    }
+  })
+
+  it('reads a null name as no label and writes none', () => {
+    const entry = { purpose: 'nostr:persona:work', index: 2, name: null, pubkey: key(0xcd) }
+    const got = parseBackupPayload(enc.encode(JSON.stringify({ ...base, masters: [{ ...base.masters[0]!, personas: [entry] }, base.masters[1]!] })))
+    expect(JSON.stringify(got.masters[0]!.personas)).toBe(`[{"purpose":"nostr:persona:work","index":2,"pubkey":"${key(0xcd)}"}]`)
   })
 })
 

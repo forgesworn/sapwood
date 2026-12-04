@@ -632,7 +632,7 @@ export function matchBackup(
 
 // --- refusal reasons ---
 
-const PERSONA_MISMATCH = 'The signer could not check the personas in this backup against its identity, so it restored nothing. The identity may be locked (unlock it and try again), it may have been set up again a different way, or the backup may not be for it. Nothing was changed. You can restore the app pairings without the personas.'
+const PERSONA_MISMATCH = 'The signer could not check the personas in this backup against its identity, so it restored nothing. The identity may be locked (unlock it and try again), it may have been set up again a different way, or the backup may not be for it. Nothing was changed. You can restore the app pairings without the personas, but that asks you to confirm on the signer again.'
 const PERSONA_ROOM = 'The signer has no room for the personas in this backup. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. You can restore the app pairings without the personas; apps paired to those personas will not answer until the personas exist on this signer. Or remove personas the signer no longer needs, then try again.'
 
 /**
