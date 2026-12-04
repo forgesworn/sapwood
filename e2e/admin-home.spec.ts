@@ -102,6 +102,11 @@ test('connect-an-app flow opens and gates on a name', async ({ page }) => {
   await heroButton(page).click()
   await expect(page.getByText('What are you connecting?')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  await expect(page.getByText('0 of 64 bytes')).toBeVisible()
+  // The name is held to 64 bytes, not 64 characters: 40 two-byte letters stop at 32.
+  await page.getByPlaceholder('e.g. Damus on my phone').fill('é'.repeat(40))
+  await expect(page.getByPlaceholder('e.g. Damus on my phone')).toHaveValue('é'.repeat(32))
+  await expect(page.getByText('64 of 64 bytes')).toBeVisible()
   await page.getByPlaceholder('e.g. Damus on my phone').fill('Damus on my phone')
   await expect(page.getByRole('button', { name: 'Continue' })).toBeEnabled()
   await page.getByRole('button', { name: 'Continue' }).click()
