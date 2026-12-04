@@ -76,6 +76,14 @@ export const FrameType = {
   BACKUP_EXPORT_RESPONSE: 0x51,
   BACKUP_IMPORT_REQUEST:  0x52,
   BACKUP_IMPORT_RESPONSE: 0x53,
+  // Streamed backup (heartwood-esp32 backup_stream_v1): whole records, not one frame.
+  BACKUP_STREAM_BEGIN:    0x68,
+  BACKUP_CHUNK_REQUEST:   0x69,
+  BACKUP_CHUNK:           0x6a,
+  BACKUP_IMPORT_BEGIN:    0x6b,
+  BACKUP_IMPORT_ACK:      0x6c,
+  BACKUP_IMPORT_CHUNK:    0x6d,
+  BACKUP_IMPORT_COMMIT:   0x6e,
   // Bearer-note locker (USB tier only; WiFi-standalone NACKs these and serves
   // the locker as heartwood_note_* NIP-46 extensions instead). NOTE_CMD carries
   // one lnurl-vault-protocol JSON command; NOTE_RESP the matching JSON reply —
@@ -496,6 +504,15 @@ export function buildConnSlotUri(masterSlot: number, slotIndex: number, relays: 
  */
 export function buildBackupExportRequest(): Uint8Array {
   return buildFrame(FrameType.BACKUP_EXPORT_REQUEST)
+}
+
+/**
+ * BACKUP_EXPORT_REQUEST with `[0x01]`: asks a board that lists `backup_stream_v1`
+ * for a record stream (BACKUP_STREAM_BEGIN, 0x68) instead of one frame. Only sent
+ * to a board that listed the capability; other firmware gets the empty request.
+ */
+export function buildBackupExportStreamRequest(): Uint8Array {
+  return buildFrame(FrameType.BACKUP_EXPORT_REQUEST, new Uint8Array([1]))
 }
 
 /**
