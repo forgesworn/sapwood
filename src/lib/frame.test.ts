@@ -23,6 +23,7 @@ import {
   buildVaultSet,
   buildVaultUnlock,
   slotListRefusal,
+  buildConnSlotList,
 } from './frame.js'
 
 describe('crc32', () => {
@@ -379,7 +380,25 @@ describe('vault frames', () => {
   })
 })
 
+describe('buildConnSlotList', () => {
+  it('sends [master] exactly when no cursor is given (older firmware)', () => {
+    const frame = parseFrame(buildConnSlotList(3))
+    expect([...frame.payload]).toEqual([3])
+  })
+
+  it('sends [master, from] for a page', () => {
+    expect([...parseFrame(buildConnSlotList(3, 0)).payload]).toEqual([3, 0])
+    expect([...parseFrame(buildConnSlotList(1, 17)).payload]).toEqual([1, 17])
+  })
+})
+
 describe('slotListRefusal', () => {
+  it('names the cursor and request refusals', () => {
+    const nack = (reason: string) => new TextEncoder().encode(reason)
+    expect(slotListRefusal(nack('bad slot list cursor'))).toMatch(/did not understand.*request/)
+    expect(slotListRefusal(nack('bad slot list request'))).toMatch(/did not understand.*request/)
+  })
+
   const nack = (reason: string) => new TextEncoder().encode(reason)
 
   it('names the two reasons the firmware gives', () => {

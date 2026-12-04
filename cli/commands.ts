@@ -34,6 +34,7 @@ import {
 } from '../src/lib/operator-key.js'
 import { nip19 } from 'nostr-tools'
 import type { DeviceMaster } from '../src/lib/backup.js'
+import { parseMaxClientSlots, usbPage, usbPagingApplies, walkSlotPages } from '../src/lib/slot-pages.js'
 
 /** The backup and restore guide, printed so CLI users can find the full story. */
 export const BACKUP_GUIDE_URL =
@@ -87,6 +88,8 @@ interface FirmwareInfo {
   free_heap?: number
   /** Largest contiguous free block: what a big signature actually needs. */
   largest_block?: number
+  /** Pairings one identity can hold; absent means 16. Above 16 the list is paged. */
+  max_client_slots?: number
 }
 
 async function fetchFirmwareInfo(t: CommandTransport): Promise<FirmwareInfo | null> {
@@ -117,15 +120,33 @@ async function fetchMasters(t: CommandTransport, o: CommandOptions): Promise<Mas
 }
 
 async function fetchApps(t: CommandTransport, slot: number, o: CommandOptions): Promise<ConnectSlot[]> {
-  const resp = await t.sendAndReceive(
-    buildConnSlotList(slot),
-    [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
-    o.timeoutMs,
-  )
-  if (resp.type !== FrameType.CONNSLOT_LIST_RESP) {
-    throw new CommandError(nackReason(resp) || `The signer rejected the app list for identity slot ${slot}.`)
+  // A signer that pages its list (a limit above 16) is walked; any other gets
+  // the `[slot]` request it always did and answers a bare array.
+  const limit = parseMaxClientSlots((await fetchFirmwareInfo(t))?.max_client_slots)
+  const ask = async (from?: number) => {
+    const resp = await t.sendAndReceive(
+      buildConnSlotList(slot, from),
+      [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
+      o.timeoutMs,
+    )
+    if (resp.type !== FrameType.CONNSLOT_LIST_RESP) {
+      throw new CommandError(nackReason(resp) || `The signer rejected the app list for identity slot ${slot}.`)
+    }
+    try {
+      return usbPage(resp.payload)
+    } catch (error) {
+      throw new CommandError(error instanceof Error ? error.message : 'Malformed slot list')
+    }
   }
-  return JSON.parse(decoder.decode(resp.payload)) as ConnectSlot[]
+  try {
+    if (usbPagingApplies(limit)) return await walkSlotPages((from) => ask(from), limit) as ConnectSlot[]
+    const page = await ask()
+    if (!Array.isArray(page.clients) || 'next' in page) throw new CommandError('Malformed slot list')
+    return page.clients as ConnectSlot[]
+  } catch (error) {
+    if (error instanceof CommandError) throw error
+    throw new CommandError(error instanceof Error ? error.message : 'Could not read the app list.')
+  }
 }
 
 /** Resolve which master slot a command targets; `flag` names the picker option. */

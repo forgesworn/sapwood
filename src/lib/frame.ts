@@ -431,14 +431,21 @@ export function buildConnSlotCreate(masterSlot: number, label: string): Uint8Arr
   return buildFrame(FrameType.CONNSLOT_CREATE, payload)
 }
 
-/** CONNSLOT_LIST: payload [master_slot]. No auth required (secrets redacted). */
-export function buildConnSlotList(masterSlot: number): Uint8Array {
-  return buildFrame(FrameType.CONNSLOT_LIST, new Uint8Array([masterSlot]))
+/** CONNSLOT_LIST: payload [master_slot], or [master_slot, from] to ask for one
+ *  page. No auth required (secrets redacted). Firmware before paging reads only
+ *  the first byte and answers the whole list, so `from` is sent only to a board
+ *  that said it pages (`max_client_slots` above 16). */
+export function buildConnSlotList(masterSlot: number, from?: number): Uint8Array {
+  return buildFrame(
+    FrameType.CONNSLOT_LIST,
+    new Uint8Array(from === undefined ? [masterSlot] : [masterSlot, from]),
+  )
 }
 
 /** Why the signer refused CONNSLOT_LIST, in words for the owner, from its NACK
  *  payload. Newer firmware names the reason (`slot list too large`, `low
- *  memory`); older builds send a bare NACK. */
+ *  memory`, `bad slot list cursor`, `bad slot list request`); older builds send
+ *  a bare NACK. */
 export function slotListRefusal(payload: Uint8Array): string {
   const reason = new TextDecoder().decode(payload).trim()
   if (/too large/i.test(reason)) {
@@ -446,6 +453,9 @@ export function slotListRefusal(payload: Uint8Array): string {
   }
   if (/low memory/i.test(reason)) {
     return 'The signer is low on memory, so it could not list its connections. Wait a moment and try again.'
+  }
+  if (/bad slot list (cursor|request)/i.test(reason)) {
+    return 'The signer did not understand Sapwood\'s request for its connection list. Update Sapwood, then try again.'
   }
   return reason
     ? `The signer would not list its connections: ${reason}.`

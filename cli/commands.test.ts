@@ -232,6 +232,29 @@ describe('cmdApps', () => {
     expect(asked[0]!.payload[0]).toBe(1)
   })
 
+  it('pages the list on a signer whose limit is above 16, and asks old firmware for [slot] only', async () => {
+    const info = (extra: object) => jsonFrame(FrameType.FIRMWARE_INFO_RESPONSE, { version: '1.0.0', ...extra })
+    const paged = fakeTransport({
+      [FrameType.FIRMWARE_INFO]: info({ max_client_slots: 32 }),
+      [FrameType.PROVISION_LIST]: jsonFrame(FrameType.PROVISION_LIST_RESPONSE, [MASTERS[0]!]),
+      [FrameType.CONNSLOT_LIST]: [
+        jsonFrame(FrameType.CONNSLOT_LIST_RESP, { clients: [gossip], next: 5 }),
+        jsonFrame(FrameType.CONNSLOT_LIST_RESP, { clients: [{ ...gossip, slot_index: 5, label: 'primal' }], next: null }),
+      ],
+    })
+    const r = await cmdApps(paged, undefined, O)
+    expect(r.lines.join('\n')).toContain('primal')
+    expect(paged.seen.filter((f) => f.type === FrameType.CONNSLOT_LIST).map((f) => [...f.payload])).toEqual([[0, 0], [0, 5]])
+
+    const old = fakeTransport({
+      [FrameType.FIRMWARE_INFO]: info({}),
+      [FrameType.PROVISION_LIST]: jsonFrame(FrameType.PROVISION_LIST_RESPONSE, [MASTERS[0]!]),
+      [FrameType.CONNSLOT_LIST]: jsonFrame(FrameType.CONNSLOT_LIST_RESP, [gossip]),
+    })
+    await cmdApps(old, undefined, O)
+    expect(old.seen.filter((f) => f.type === FrameType.CONNSLOT_LIST).map((f) => [...f.payload])).toEqual([[0]])
+  })
+
   it('reports an empty console honestly', async () => {
     const t = fakeTransport({
       [FrameType.PROVISION_LIST]: jsonFrame(FrameType.PROVISION_LIST_RESPONSE, [MASTERS[0]!]),
