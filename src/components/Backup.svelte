@@ -53,6 +53,9 @@
   let exporting = $state(false)
   let exportMsg = $state<string | null>(null)
   let exportErr = $state<string | null>(null)
+  // Parts moved so far, for a signer that sends its backup in parts.
+  let transferProgress = $state<string | null>(null)
+  const showProgress = (done: number, total: number) => { transferProgress = `Transferred ${done} of ${total} records.` }
 
   async function runExport() {
     exportErr = null
@@ -66,7 +69,7 @@
       // "confirm the prompt on its screen" -- but no prompt is ever shown, so
       // the operator holds a button against a card that does not exist.
       await ensureBridgeAuth()
-      const payload = await exportBackup(serialTransport)
+      const payload = await exportBackup(serialTransport, { onProgress: showProgress })
       const envelope = encryptBackup(payload, exportPass)
       const slots = payload.masters.reduce((total, m) => total + m.connection_slots.length, 0)
       const notes = payload.note_inventory?.length ?? 0
@@ -82,6 +85,7 @@
       exportErr = e instanceof Error ? e.message : 'The backup could not be exported.'
     } finally {
       exporting = false
+      transferProgress = null
     }
   }
 
@@ -167,7 +171,7 @@
     try {
       await ensureBridgeAuth()
       const handOver = carriesOtherPairing && installBackupPairing
-      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots })
+      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress })
       importMsg = `Restored ${result.restored} app slots. The connected apps reconnect on their own.`
       if (handOver) {
         forgetBridgeAuth()
@@ -182,6 +186,7 @@
       importErr = e instanceof Error ? e.message : 'The restore failed.'
     } finally {
       importing = false
+      transferProgress = null
     }
   }
 
@@ -229,6 +234,7 @@
       {exporting ? 'Confirm on the signer…' : 'Export backup'}
     </button>
     {#if exporting}<p class="hint-sm">Press the button on the signer to approve the export.</p>{/if}
+    {#if exporting && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
     {#if exportErr}<p class="hint-sm error-text">{exportErr}</p>{/if}
     {#if exportMsg}<p class="hint-sm success-text">{exportMsg}</p>{/if}
   </div>
@@ -238,7 +244,8 @@
     <h3 class="sub-title">Restore a backup</h3>
     <p class="hint-sm">
       Re-provision your identities first: a backup only restores app pairings for identities the
-      signer already holds. Others are skipped.
+      signer already holds. Others are skipped. Restoring replaces the pairings an identity has now:
+      an identity in the backup with no pairings ends up with none.
     </p>
     <div class="fields">
       <input class="field-input file" type="file" accept=".json,application/json" onchange={pickFile} disabled={importing} />
@@ -321,6 +328,7 @@
         <button class="btn btn-primary" onclick={runImport} disabled={importing}>
           {importing ? 'Confirm on the signer…' : `Restore ${matchedSlots} app slot${matchedSlots === 1 ? '' : 's'}`}
         </button>
+        {#if importing && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
         {#if importing}
           <p class="hint-sm">
             Hold the button on the signer when it shows “Restore {matchedSlots} slots?”{carriesOtherPairing && installBackupPairing ? ', then again for “Replace bridge secret?”' : ''}.
