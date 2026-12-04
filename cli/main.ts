@@ -34,6 +34,7 @@ import {
   exportBackup,
   importBackup,
   parseBackupEnvelope,
+  PersonaRestoreError,
 } from '../src/lib/backup.js'
 
 declare const __SAPWOOD_VERSION__: string
@@ -198,26 +199,34 @@ async function runBackupExport(transport: NodeSerialTransport, outPath: string |
   const file = outPath ?? `heartwood-backup-${payload.device_id.slice(0, 8) || 'signer'}.json`
   await writeFile(file, `${JSON.stringify(envelope, null, 2)}\n`)
   const slots = payload.masters.reduce((total, m) => total + m.connection_slots.length, 0)
+  const personas = payload.masters.reduce((total, m) => total + (m.personas?.length ?? 0), 0)
+  const withPersonas = payload.masters.some((m) => m.personas !== undefined)
   if (json) {
-    process.stdout.write(`${JSON.stringify({ file, masters: payload.masters.length, slots })}\n`)
+    process.stdout.write(`${JSON.stringify({ file, masters: payload.masters.length, slots, ...(withPersonas ? { personas } : {}) })}\n`)
   } else {
-    process.stdout.write(`✓ Encrypted backup written to ${file}. ${payload.masters.length} identities, ${slots} app slots.\n`)
+    process.stdout.write(`✓ Encrypted backup written to ${file}. ${payload.masters.length} identities, ${slots} app slots${withPersonas ? `, ${personas} persona${personas === 1 ? '' : 's'}` : ''}.\n`)
   }
 }
 
 /** `backup import <file>`: decrypt a backup, match it against the signer's
  *  current identities, and restore the matching slots (button-confirmed). */
-async function runBackupImport(transport: NodeSerialTransport, file: string, json: boolean): Promise<void> {
+async function runBackupImport(transport: NodeSerialTransport, file: string, json: boolean, withoutPersonas: boolean): Promise<void> {
   const envelope = parseBackupEnvelope(await readFile(file, 'utf8'))
   const passphrase = await readBackupPassphrase(false)
   const payload = decryptBackup(envelope, passphrase)
   const masters = await deviceMastersForBackup(transport, { timeoutMs: 10_000 })
   process.stderr.write('Confirm the restore on the signer: press its button when prompted.\n')
-  const result = await importBackup(transport, payload, masters)
+  const result = await importBackup(transport, payload, masters, { withoutPersonas }).catch((e: unknown) => {
+    // Nothing was sent or changed: say how to go on without the personas.
+    if (e instanceof PersonaRestoreError) throw new CommandError(e.canRestoreWithout ? `${e.message} Run the import again with --without-personas to restore the app pairings alone.` : e.message)
+    throw e
+  })
   if (json) {
     process.stdout.write(`${JSON.stringify(result)}\n`)
   } else {
-    process.stdout.write(`✓ Restored ${result.restored} app slots.\n`)
+    const personas = result.personas > 0 ? ` Sent ${result.personas} persona${result.personas === 1 ? '' : 's'}; the signer adds the ones it did not already hold.` : ''
+    const left = result.personasLeftOut > 0 ? ` ${result.personasLeftOut} persona${result.personasLeftOut === 1 ? ' was' : 's were'} not restored.` : ''
+    process.stdout.write(`✓ Restored ${result.restored} app slots.${personas}${left}\n`)
     for (const m of result.masters) {
       process.stdout.write(`  ${m.matched ? '✓' : '·'} ${m.label}: ${m.slots} slot${m.slots === 1 ? '' : 's'}${m.matched ? '' : ' (not on this signer, skipped)'}\n`)
     }
@@ -369,9 +378,9 @@ async function main(): Promise<void> {
       break
     case 'backup':
       if (rest[0] !== 'export' && rest[0] !== 'import') {
-        fail('usage: sapwood backup export [--out <file>]   |   sapwood backup import <file>', 2)
+        fail('usage: sapwood backup export [--out <file>]   |   sapwood backup import <file> [--without-personas]', 2)
       }
-      if (rest[0] === 'import' && !rest[1]) fail('usage: sapwood backup import <file>', 2)
+      if (rest[0] === 'import' && !rest[1]) fail('usage: sapwood backup import <file> [--without-personas]', 2)
       break
     default:
       fail(`unknown command '${command}'. Try: sapwood --help`, 2)
@@ -442,7 +451,7 @@ async function main(): Promise<void> {
         if (rest[0] === 'export') {
           await runBackupExport(transport, typeof flags['out'] === 'string' ? flags['out'] : undefined, json)
         } else {
-          await runBackupImport(transport, rest[1]!, json)
+          await runBackupImport(transport, rest[1]!, json, flags['without-personas'] === true)
         }
         break
     }

@@ -123,8 +123,25 @@ identities the signer already holds), then **Device › Backup and restore › R
 backup**. Pick the file, enter the passphrase, and Sapwood previews which identities
 match before you confirm the restore on the signer's button.
 
+**Personas.** A signer whose firmware lists `backup_personas_v1` also saves its
+personas (the named identities derived from each identity, with their names and
+purposes) in the file, so that apps paired to a persona can reach the signer again
+after a restore. A restore adds the personas the signer does not already hold and
+removes none. The signer re-derives each one from the identity it belongs to and
+refuses the whole restore if one does not match, for example because the identity
+is locked or was set up again a different way. Nothing is changed, and Sapwood
+offers to restore the app pairings without the personas. If the signer has no
+room for the personas (for example the backup came from a signer that held more),
+nothing is changed either, and Sapwood offers the same restore without them. Apps
+paired to those personas will not answer until the personas exist on this signer,
+so remove personas you no longer need on the signer and restore again if you want
+them too. A signer on older firmware cannot restore personas: Sapwood warns you,
+and restores the pairings alone only after you confirm. Update the signer's
+firmware first if you want the personas back.
+
 At the command line: `sapwood backup export` writes the encrypted file, and
 `sapwood backup import <file>` restores it. Both are button-confirmed on the device.
+`--without-personas` restores the pairings without the personas in the file.
 
 ## What is not backed up
 
