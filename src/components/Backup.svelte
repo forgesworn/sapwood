@@ -76,7 +76,6 @@
       const notes = payload.note_inventory?.length ?? 0
       const personas = payload.masters.reduce((total, m) => total + (m.personas?.length ?? 0), 0)
       const personaLists = payload.masters.some((m) => m.personas !== undefined)
-      const personasLost = payload.masters.filter((m) => m.personas === null).length
       const registryUnreadable = payload.persona_registry_unreadable ?? 0
       triggerDownload(`heartwood-backup-${payload.device_id.slice(0, 8) || 'signer'}.json`, JSON.stringify(envelope, null, 2))
       // A browser download is only marked after the encrypted envelope has
@@ -84,8 +83,8 @@
       markPairingBackupExported(backupScope, slots)
       backupStatus = pairingBackupStatus(backupScope)
       exportMsg = `Saved ${payload.masters.length} identities and ${plural(slots, 'app slot')}${personaLists ? `, with ${plural(personas, 'persona')}` : ''}${notes ? `, plus a non-spendable inventory of ${notes} note${notes === 1 ? '' : 's'}` : ''}.`
-      if (registryUnreadable > 0 || personasLost > 0) {
-        exportMsg += ` The signer could not read ${registryUnreadable > 0 ? plural(registryUnreadable, 'persona') : 'every persona'}, so the personas in this file may be incomplete.`
+      if (registryUnreadable > 0) {
+        exportMsg += ` ${plural(registryUnreadable, 'persona')} on the signer could not be read and ${registryUnreadable === 1 ? 'is' : 'are'} not in this backup.`
       } else if (!personaLists && device.masters.some((m) => m.persona)) {
         exportMsg += ' Personas are not in this file: the signer\u2019s firmware does not save them yet. Update it, then export again.'
       }
@@ -110,7 +109,7 @@
   let importErr = $state<string | null>(null)
   // Set when the backup carries personas the signer cannot take or refused:
   // nothing was changed, and the owner may restore the pairings without them.
-  let personaNotice = $state<{ issue: PersonaIssue; message: string } | null>(null)
+  let personaNotice = $state<{ issue: PersonaIssue; message: string; canRestoreWithout: boolean } | null>(null)
 
   const matchedSlots = $derived(
     preview ? preview.report.filter((r) => r.matched).reduce((total, r) => total + r.slots, 0) : 0,
@@ -215,7 +214,7 @@
       importPass = ''
       envelope = null
     } catch (e) {
-      if (e instanceof PersonaRestoreError) personaNotice = { issue: e.issue, message: e.message }
+      if (e instanceof PersonaRestoreError) personaNotice = { issue: e.issue, message: e.message, canRestoreWithout: e.canRestoreWithout }
       else importErr = e instanceof Error ? e.message : 'The restore failed.'
     } finally {
       importing = false
@@ -307,8 +306,8 @@
       </div>
       {#if registryUnreadable > 0}
         <p class="hint-sm persona-warning" role="status">
-          Incomplete: the signer could not read {plural(registryUnreadable, 'persona')} when it made this backup,
-          so the personas listed here may be missing some.
+          {plural(registryUnreadable, 'persona')} on the signer could not be read when it made this backup and
+          {registryUnreadable === 1 ? 'is' : 'are'} not in it.
         </p>
       {/if}
       {#if personaListsUnreadable > 0}
@@ -376,7 +375,7 @@
         {#if personaNotice}
           <div class="persona-notice" role="alert">
             <p class="hint-sm persona-warning">{personaNotice.message}</p>
-            {#if matchedSlots > 0}
+            {#if matchedSlots > 0 && personaNotice.canRestoreWithout}
               <div class="persona-actions">
                 <button class="btn btn-secondary" onclick={() => runImport(true)} disabled={importing}>
                   {importing ? 'Confirm on the signer…' : `Restore ${plural(matchedSlots, 'app slot')} without personas`}

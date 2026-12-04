@@ -81,7 +81,7 @@ export interface BackupMaster {
    *  without them (a one-frame or version 1 export, an older file); an array
    *  (empty or not) from a signer that lists `backup_personas_v1`; `null` when
    *  the file's list could not be read, which restores the pairings and says
-   *  the personas were not restored. */
+   *  the personas were not restored. A `null` in a file reads as absent. */
   personas?: BackupPersona[] | null
 }
 
@@ -327,11 +327,12 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
     bridge_secret: p.bridge_secret,
     // Masters and slots are passed through as shaped; only `personas` is read
     // leniently, because the registry must never cost an owner their pairings.
-    masters: p.masters.map((m) => (
-      m && typeof m === 'object' && 'personas' in m
-        ? { ...m, personas: readPersonaList((m as { personas?: unknown }).personas) }
-        : m
-    )) as BackupMaster[],
+    // A `null` is an absent list, as the firmware's reader has it.
+    masters: p.masters.map((m) => {
+      if (!m || typeof m !== 'object' || !('personas' in m)) return m
+      const { personas, ...rest } = m as { personas?: unknown }
+      return personas === null ? rest : { ...rest, personas: readPersonaList(personas) }
+    }) as BackupMaster[],
   }
   // Only set note_inventory when the field was usably shaped at all (an
   // array within bounds), even if every entry in it was malformed -- that
@@ -631,8 +632,8 @@ export function matchBackup(
 
 // --- refusal reasons ---
 
-const PERSONA_MISMATCH = 'A persona in this backup does not come out as the same key on this signer. The identity may have been set up again a different way, or the backup is not for it. Nothing was changed. You can restore the app pairings without the personas.'
-const PERSONA_ROOM = 'The signer has no room for the personas in this backup. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. You can restore the app pairings without the personas.'
+const PERSONA_MISMATCH = 'The signer could not check the personas in this backup against its identity, so it restored nothing. The identity may be locked (unlock it and try again), it may have been set up again a different way, or the backup may not be for it. Nothing was changed. You can restore the app pairings without the personas.'
+const PERSONA_ROOM = 'The signer has no room for the personas in this backup. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. Remove personas the signer no longer needs, then try again.'
 
 /**
  * Why the signer refused a restore: the byte after 0x00 in
@@ -738,7 +739,8 @@ export type PersonaIssue =
   | 'unsupported'
   /** Refusal 12: a persona does not re-derive to its pubkey. */
   | 'mismatch'
-  /** Refusal 13: the signer has no room for them. */
+  /** Refusal 13: the signer has no room for them. Restoring without them is
+   *  not offered: the cure is room on the signer. */
   | 'room'
   /** Sapwood cannot send them: more than any signer holds, a record too long, or a key twice. */
   | 'unsendable'
@@ -747,6 +749,12 @@ export class PersonaRestoreError extends BackupError {
   constructor(readonly issue: PersonaIssue, readonly personas: number) {
     super(personaIssueMessage(issue, personas))
     this.name = 'PersonaRestoreError'
+  }
+
+  /** Whether restoring without the personas is the way on. Not for refusal 13:
+   *  the signer being full is not the file's fault (heartwoodd's rule too). */
+  get canRestoreWithout(): boolean {
+    return this.issue !== 'room'
   }
 }
 

@@ -218,7 +218,7 @@ async function runBackupImport(transport: NodeSerialTransport, file: string, jso
   process.stderr.write('Confirm the restore on the signer: press its button when prompted.\n')
   const result = await importBackup(transport, payload, masters, { withoutPersonas }).catch((e: unknown) => {
     // Nothing was sent or changed: say how to go on without the personas.
-    if (e instanceof PersonaRestoreError) throw new CommandError(`${e.message} Run the import again with --without-personas to restore the app pairings alone.`)
+    if (e instanceof PersonaRestoreError) throw new CommandError(e.canRestoreWithout ? `${e.message} Run the import again with --without-personas to restore the app pairings alone.` : e.message)
     throw e
   })
   if (json) {

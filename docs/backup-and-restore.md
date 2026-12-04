@@ -129,9 +129,10 @@ purposes) in the file, so that apps paired to a persona can reach the signer aga
 after a restore. A restore adds the personas the signer does not already hold and
 removes none. The signer re-derives each one from the identity it belongs to and
 refuses the whole restore if one does not match, for example because the identity
-was set up again a different way, or if it has no room for them. In both cases
-nothing is changed, and Sapwood offers to restore the app pairings without the
-personas. A signer on older firmware cannot restore personas: Sapwood warns you,
+is locked or was set up again a different way. Nothing is changed, and Sapwood
+offers to restore the app pairings without the personas. If the signer has no
+room for the personas, nothing is changed either, and you need to make room on the
+signer first. A signer on older firmware cannot restore personas: Sapwood warns you,
 and restores the pairings alone only after you confirm. Update the signer's
 firmware first if you want the personas back.
 

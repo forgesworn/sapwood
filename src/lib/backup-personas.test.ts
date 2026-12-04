@@ -201,14 +201,30 @@ describe('streamed export, version 2', () => {
     expect('persona_registry_unreadable' in got).toBe(false)
   })
 
-  it('marks an identity’s personas unreadable on a record it cannot read, and keeps every pairing', async () => {
-    for (const bad of [p({ ...family, pubkey: 'ZZ' }), '{not json', p({ purpose: '', index: 0, pubkey: key(0xd1) }), p({ ...family, index: -1 })]) {
-      const v2 = toV2(exportStreamV1(), [[bad, p(raw)], [p(work)]])
+  it('counts an identity’s personas as unreadable on a record it cannot read, and keeps every pairing', async () => {
+    // A bad entry, junk, and a record under the 104 bytes any writer makes.
+    const short = '{"purpose":"x","index":0}'
+    for (const bad of [p({ ...family, pubkey: 'ZZ' }), '{not json', p({ purpose: '', index: 0, pubkey: key(0xd1) }), p({ ...family, index: -1 }), short]) {
+      const v2 = toV2(exportStreamV1(), [[bad, p(raw)], [p(work)]], 2)
       const got = await exportBackup(v2ExportBoard(v2.stream, v2.manifest).t, { sleep: noWait })
-      expect(got.masters[0]!.personas).toBeNull()
+      expect(got.masters[0]!.personas).toEqual([])
       expect(got.masters[1]!.personas).toEqual([work])
+      // The identity's two declared personas, and the board's own two.
+      expect(got.persona_registry_unreadable).toBe(4)
       expect(got.masters[0]!.connection_slots).toHaveLength(base.masters[0]!.connection_slots.length)
     }
+  })
+
+  it('reads a record over 1,536 bytes as unreadable too, and an absent persona count as none', async () => {
+    const long = p({ ...family, name: 'n'.repeat(1_600) })
+    const v2 = toV2(exportStreamV1(), [[long], []])
+    const got = await exportBackup(v2ExportBoard(v2.stream, v2.manifest).t, { sleep: noWait })
+    expect(got.persona_registry_unreadable).toBe(1)
+    // An M with no "personas" in a version 2 stream declares none.
+    const noCount = toV2(exportStreamV1(), [[], []])
+    const stripped = concat(splitRecords(noCount.stream).map((r) => record(String.fromCharCode(r.tag), dec.decode(r.body).replace(',"personas":0', ''))))
+    const again = await exportBackup(v2ExportBoard(stripped, { records: noCount.manifest.records, bytes: stripped.length, sha256: sha256(stripped) }).t, { sleep: noWait })
+    expect(again.masters.map((m) => m.personas)).toEqual([[], []])
   })
 
   it('still refuses a stream whose persona counts do not add up', async () => {
@@ -376,7 +392,10 @@ describe('refusal 12, a persona that does not re-derive', () => {
     const err = await importBackup(b.t, withPersonas(), MASTERS, { sleep: noWait }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(PersonaRestoreError)
     expect((err as PersonaRestoreError).issue).toBe('mismatch')
-    expect((err as Error).message).toMatch(/does not come out as the same key/)
+    expect((err as PersonaRestoreError).canRestoreWithout).toBe(true)
+    expect((err as Error).message).toMatch(/could not check the personas/)
+    // A locked identity answers 12 too, so the words cover it.
+    expect((err as Error).message).toMatch(/locked \(unlock it and try again\)/)
     expect((err as Error).message).toMatch(/Nothing was changed/)
     expect((err as Error).message).toMatch(/without the personas/)
   })
@@ -394,7 +413,7 @@ describe('refusal 12, a persona that does not re-derive', () => {
   })
 
   it('is plain text from importRefusalMessage', () => {
-    expect(importRefusalMessage(new Uint8Array([0, 12]))).toMatch(/does not come out as the same key/)
+    expect(importRefusalMessage(new Uint8Array([0, 12]))).toMatch(/could not check the personas/)
   })
 })
 
@@ -407,7 +426,9 @@ describe('refusal 13, no room for the personas', () => {
     expect((err as Error).message).toMatch(/no room for the personas/)
     expect((err as Error).message).toMatch(/more personas than this one holds/)
     expect((err as Error).message).toMatch(/Nothing was changed/)
-    expect((err as Error).message).toMatch(/without the personas/)
+    // As heartwoodd has it, a full signer is not the file's fault: no cue to restore without.
+    expect((err as PersonaRestoreError).canRestoreWithout).toBe(false)
+    expect((err as Error).message).not.toMatch(/without the personas/)
     expect(importRefusalMessage(new Uint8Array([0, 13]))).toBe((err as Error).message)
   })
 
@@ -420,6 +441,13 @@ describe('refusal 13, no room for the personas', () => {
 })
 
 describe('personas Sapwood cannot send', () => {
+  it('sends an identity whose list holds a malformed entry with none, as the firmware\u2019s JavaScript twin does', () => {
+    const damaged = { ...base, masters: [{ ...base.masters[0]!, personas: [family, { ...family, pubkey: 'AB'.repeat(32) }] }, { ...base.masters[1]!, personas: [work] }] }
+    const { personas, stream } = importStream(damaged, 2)
+    expect(personas).toBe(1)
+    expect(splitRecords(stream).filter((r) => r.tag === 0x50)).toHaveLength(1)
+  })
+
   it('refuses more than any signer holds, a key twice, and an identity’s own key, before sending', async () => {
     const many = Array.from({ length: 65 }, (_, i) => ({ purpose: `p${i}`, index: i, pubkey: (i + 1).toString(16).padStart(4, '0').repeat(16) }))
     const cases: BackupPayload[] = [
@@ -432,6 +460,7 @@ describe('personas Sapwood cannot send', () => {
       const b = importBoard(WITH_PERSONAS)
       const err = await importBackup(b.t, file, MASTERS, { sleep: noWait }).catch((e: unknown) => e)
       expect((err as PersonaRestoreError).issue).toBe('unsendable')
+      expect((err as PersonaRestoreError).canRestoreWithout).toBe(true)
       expect(b.seen).toHaveLength(0)
     }
   })
@@ -461,7 +490,7 @@ describe('reading a backup file’s personas', () => {
 
   it('reads a list it cannot take as unreadable for that identity alone, and never rejects the file', () => {
     const bad: unknown[] = [
-      'family', 7, true, { a: 1 }, null,
+      'family', 7, true, { a: 1 },
       [family, { ...family, pubkey: 'AB'.repeat(32) }],
       [{ ...family, purpose: '' }], [{ ...family, purpose: 'a|b' }], [{ ...family, purpose: 'a\u0000b' }], [{ ...family, purpose: '   ' }],
       [{ ...family, purpose: 'x'.repeat(129) }], [{ ...family, purpose: 'é'.repeat(65) }],
@@ -494,9 +523,12 @@ describe('reading a backup file’s personas', () => {
     expect(broken[0]).toMatchObject({ personas: 0, personasUnreadable: true })
   })
 
-  it('round-trips through JSON as a null for an unreadable list', () => {
-    const got = parseBackupPayload(fileWith('x'))
-    expect(JSON.parse(JSON.stringify(got)).masters[0].personas).toBeNull()
+  it('reads a null list as absent, as the firmware does', () => {
+    const got = parseBackupPayload(fileWith(null))
+    expect('personas' in got.masters[0]!).toBe(false)
+    // An unreadable list written out as null reads back as absent.
+    const again = parseBackupPayload(enc.encode(JSON.stringify(parseBackupPayload(fileWith('x')))))
+    expect('personas' in again.masters[0]!).toBe(false)
   })
 })
 

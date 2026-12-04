@@ -27,6 +27,8 @@ export const STREAM_VERSION_PERSONAS = 2
 export const MAX_BACKUP_PERSONAS = 64
 /** The most a persona's record holds, header included. */
 export const MAX_PERSONA_RECORD = 1_536
+/** The shortest a `P` record can be, header included: `{"purpose":"x","index":0,"pubkey":"<64 hex>"}`. */
+export const MIN_PERSONA_RECORD = 104
 const MAX_PURPOSE_BYTES = 128
 const MAX_NAME_BYTES = 64
 export const END_OF_STREAM = 0xffff
@@ -170,12 +172,15 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
   let slotsLeft = 0
   let personasLeft = 0
   let personasTotal = 0
+  // Identities whose persona records could not be read, and how many each declared.
+  const unreadable = new Map<Json, number>()
   let inventorySeen = false
   for (const { tag, body } of records) {
     if (inventorySeen) throw new Error('a record after the inventory')
-    // A persona record that does not read is that identity's personas
-    // unreadable, never a reason to lose its pairings (the digest has already
-    // vouched for the bytes); every other record must parse.
+    // A persona record that does not read, or is outside the 104 to 1,536
+    // bytes any writer makes, is that identity's personas unreadable, never a
+    // reason to lose its pairings (the digest has already vouched for the
+    // bytes); every other record must parse.
     let json: Json
     try {
       json = JSON.parse(decoder.decode(body)) as Json
@@ -211,8 +216,10 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
         connection_slots: [],
       }
       if (v2) {
-        if (!Number.isSafeInteger(json.personas) || json.personas < 0) throw new Error('a master without its persona count')
-        personasLeft = json.personas
+        // An absent count reads as 0, as the firmware's reader has it.
+        const declared = json.personas ?? 0
+        if (!Number.isSafeInteger(declared) || declared < 0) throw new Error('a master with a bad persona count')
+        personasLeft = declared
         personasTotal += personasLeft
         if (personasTotal > MAX_BACKUP_PERSONAS) throw new Error('too many personas')
         master.personas = []
@@ -222,9 +229,13 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
       if (!v2 || !payload || personasLeft === 0) throw new Error('a persona out of place')
       personasLeft -= 1
       const master = payload.masters.at(-1)
-      if (master.personas !== null) {
-        if (isWellFormedPersona(json)) master.personas.push(canonicalPersona(json))
-        else master.personas = null
+      const size = 3 + body.length
+      if (unreadable.has(master)) continue
+      if (size >= MIN_PERSONA_RECORD && size <= MAX_PERSONA_RECORD && isWellFormedPersona(json)) {
+        master.personas.push(canonicalPersona(json))
+      } else {
+        unreadable.set(master, master.personas.length + 1 + personasLeft)
+        master.personas = []
       }
     } else if (tag === TAG.SLOT) {
       if (!payload || slotsLeft === 0 || personasLeft !== 0) throw new Error('a slot out of place')
@@ -239,6 +250,12 @@ export function assembleExport(stream: Uint8Array, manifest: Manifest): Record<s
     }
   }
   if (!payload || slotsLeft !== 0 || personasLeft !== 0 || mastersLeft !== 0) throw new Error('the stream ends before its last pairing')
+  // An identity whose personas could not be read goes into the file with none,
+  // and its personas are counted as unreadable, so the file does not read as
+  // complete. The pairings are untouched.
+  for (const [, count] of unreadable) {
+    payload.persona_registry_unreadable = (payload.persona_registry_unreadable ?? 0) + count
+  }
   return payload
 }
 
@@ -271,9 +288,10 @@ export class PersonaStreamError extends Error {
   }
 }
 
-/** A master's readable personas: the list when it is one, else none. */
+/** A master's readable personas: the list when every entry is well formed,
+ *  else none (as the firmware's file reader and its JavaScript twin have it). */
 export const personasOf = (m: { personas?: BackupPersona[] | null }): BackupPersona[] =>
-  Array.isArray(m.personas) ? m.personas : []
+  Array.isArray(m.personas) && m.personas.every(isWellFormedPersona) ? m.personas : []
 
 /**
  * The record stream a host sends to restore `payload`, its manifest and, for
