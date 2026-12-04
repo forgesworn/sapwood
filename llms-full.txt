@@ -87,7 +87,7 @@ TypeScript port of the Rust implementation in heartwood-common/src/frame.rs, def
 | ENCRYPTED_REQUEST | 0x10 | host -> device | target_pubkey (32) + client_pubkey (32) + created_at (8, u64 be) + NIP-44 ciphertext (base64); a full NIP-46 request |
 | SIGN_ENVELOPE_RESPONSE | 0x35 | device -> host | signed kind:24133 envelope; content decrypts under the client-identity conversation key |
 | SESSION_AUTH | 0x21 | host -> device | 32-byte bridge secret; device replies SESSION_ACK (0x22): 0x00 ok, 0x01 wrong secret, 0x02 no secret set |
-| CONNSLOT_LIST | 0x42 | host -> device | master_slot (1 byte); secrets redacted, no session needed |
+| CONNSLOT_LIST | 0x42 | host -> device | master_slot (1 byte), or master_slot + from (2 bytes) for one page on firmware whose `max_client_slots` is above 16 (answers `{clients, next}`; older firmware answers a bare array); secrets redacted, no session needed |
 | CONNSLOT_REVOKE | 0x46 | host -> device | master_slot (1) + slot_index (1); requires SESSION_AUTH first |
 | FACTORY_RESET | 0x24 | host -> device | (empty, requires button) |
 | OTA_BEGIN | 0x30 | host -> device | size_u32_be (4 bytes) + sha256_hex (64 bytes); requires button |

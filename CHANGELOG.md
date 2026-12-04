@@ -7,6 +7,18 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Added
 
+- **Up to 32 apps per identity, listed a page at a time.** A signer that reports
+  `max_client_slots` above 16 (or advertises `list_clients_paged_v1` over WiFi)
+  holds more pairings than one reply can carry, so Sapwood now reads its app
+  list page by page and shows nothing if any page fails. Older firmware is
+  asked exactly as before. "Slots full" and the backup restore message use the
+  signer's own number rather than a fixed 16.
+- **App names stop at 64 bytes**, the signer's limit, with a live count. Accents,
+  other scripts and emoji take more than one byte each. Names already on the
+  signer that are longer still display.
+- Clear messages for a backup too large to send in one go, and for a refused
+  slot list request.
+
 - **Phones that can unlock.** Device > After a power cut lists the phones
   (running Cambium 0.5.0 or later) that may unlock the signer after a restart,
   adds one, and revokes one. Adding scans the code Cambium shows (or takes it

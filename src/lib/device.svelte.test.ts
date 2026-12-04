@@ -118,12 +118,13 @@ import {
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
+  refreshSlots, getFirmwareVersion, clientSlotLimit,
 } from './device.svelte.js'
 import { joinedSsid } from './joined-network.js'
 import { kithmootPermissionChanges, KITHMOOT_PRIVATE_PRESET } from './client-permission-upgrade.js'
 import type { KithmootPermissionReview } from './client-permission-upgrade.js'
 import type { ConnectSlot } from './types.js'
-import { FrameType, parseFrame } from './frame.js'
+import { FrameType, parseFrame, buildConnSlotList } from './frame.js'
 import { generateOperatorMnemonic, getOrCreateOperator, pubHexFromSecret } from './op-mgmt.js'
 import type { MasterInfo } from './types.js'
 import { fullClientPolicy, MANAGER_METHODS } from './client-policy.js'
@@ -207,6 +208,7 @@ beforeEach(() => {
   device.error = null
   device.usbNetworkState = null
   device.usbNetworkSupport = 'unknown'
+  device.maxClientSlots = null
   device.awaitingButton = null
   device.connectionGeneration = 1
   resolveMock.mockReset()
@@ -3766,5 +3768,296 @@ describe('syncIdentityMeta says why nothing was sent', () => {
     device.masters = [master]
     resolveMock.mockResolvedValue(new Map([[pubHex, { picture: 'https://x/z.jpg' }]]))
     expect(await skipMessage()).toMatch(/has no name to show/)
+  })
+})
+
+// --- Pairing cap and paged slot lists ---
+
+describe('paged app list', () => {
+  const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const summary = (slot_index: number) => ({
+    slot_index, label: `app ${slot_index}`, current_pubkey: null, allowed_methods: [], allowed_kinds: [],
+  })
+  const status = (pubHex: string, extra: Record<string, unknown> = {}) => ({
+    master_count: 1, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r', audit: [], ...extra,
+  })
+  const listCalls = () => relayRequestMock.mock.calls.filter((c) => c[0] === 'list_clients')
+
+  /** A relay signer that pages its table `perPage` at a time. */
+  function pagingRelay(pubHex: string, indices: number[], perPage: number, extra: Record<string, unknown> = {}) {
+    relayRequestMock.mockImplementation(async (method: unknown, params: unknown) => {
+      if (method === 'get_status') return status(pubHex, { capabilities: ['list_clients_paged_v1'], ...extra })
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') {
+        const from = (params as { from?: number }).from ?? 0
+        const rest = indices.filter((i) => i >= from)
+        const page = rest.slice(0, perPage)
+        const after = rest[perPage]
+        return { clients: page.map(summary), next: after === undefined ? null : after }
+      }
+      return { ok: true }
+    })
+  }
+
+  it('relay: walks every page with {from} and lists the whole table', async () => {
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    pagingRelay(pubHex, Array.from({ length: 32 }, (_, i) => i), 7, { max_client_slots: 32 })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots.map((s) => s.slot_index)).toEqual(Array.from({ length: 32 }, (_, i) => i))
+      expect(listCalls().slice(0, 5).map((c) => c[1])).toEqual([{ from: 0 }, { from: 7 }, { from: 14 }, { from: 21 }, { from: 28 }])
+      expect(clientSlotLimit()).toBe(32)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  it('relay: an error mid-walk shows the reason and keeps the earlier list, not half a new one', async () => {
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    pagingRelay(pubHex, [0, 1, 2, 3], 2)
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots).toHaveLength(4)
+      const handler = relayRequestMock.getMockImplementation()!
+      relayRequestMock.mockImplementation(async (method: unknown, params: unknown, ...rest: unknown[]) => {
+        if (method === 'list_clients' && (params as { from?: number }).from === 2) {
+          throw new Error('device low on memory; state unchanged, retry shortly')
+        }
+        return handler(method, params, ...rest)
+      })
+      await refreshSlots()
+      expect(device.slots).toHaveLength(4)
+      expect(device.error).toMatch(/low on memory.*try again/)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  it('relay: a next that does not advance stops with an error and never loops', async () => {
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return status(pubHex, { capabilities: ['list_clients_paged_v1'] })
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') return { clients: [summary(0)], next: 0 }
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots).toEqual([])
+      expect(device.error).toMatch(/could not follow/)
+      expect(listCalls()).toHaveLength(1)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  it('relay: old firmware (no capability) is asked exactly {} and its list is used as is', async () => {
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return status(pubHex, { capabilities: ['sign_event'] })
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') return { clients: [summary(0), summary(1)] }
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots).toHaveLength(2)
+      expect(listCalls().every((c) => JSON.stringify(c[1]) === '{}')).toBe(true)
+      expect(clientSlotLimit()).toBe(16)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  it('relay: the limit is the status\'s max_client_slots, 16 when absent, and survives a truncated poll', async () => {
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    pagingRelay(pubHex, [0], 5, { max_client_slots: 32 })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.relayStatus?.max_client_slots).toBe(32)
+      pagingRelay(pubHex, [0], 5, { truncated: true, capabilities: undefined })
+      await refreshSlots()
+      expect(clientSlotLimit()).toBe(32)
+    } finally {
+      await disconnect()
+    }
+    const other = freshMaster().pubHex
+    pagingRelay(other, [0], 5)
+    await connectRelay(other, ['wss://r.example'])
+    try {
+      expect(clientSlotLimit()).toBe(16)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  const usbSlots = (indices: number[]) => indices.map((slot_index) => ({
+    slot_index, label: `app ${slot_index}`, secret: '', current_pubkey: null,
+    allowed_methods: [], allowed_kinds: [], auto_approve: false, signing_approved: false,
+  }))
+
+  it('USB: a board with max_client_slots above 16 is paged with [master, from]', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 2
+    device.maxClientSlots = 32
+    const sent: number[][] = []
+    const table = Array.from({ length: 20 }, (_, i) => i)
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      const frame = parseFrame(bytes)
+      sent.push([...frame.payload])
+      const from = frame.payload[1]!
+      const rest = table.filter((i) => i >= from)
+      const page = rest.slice(0, 8)
+      return {
+        type: FrameType.CONNSLOT_LIST_RESP,
+        payload: enc({ clients: usbSlots(page), next: rest[8] ?? null }),
+      }
+    })
+    await refreshSlots()
+    expect(sent).toEqual([[2, 0], [2, 8], [2, 16]])
+    expect(device.slots.map((s) => s.slot_index)).toEqual(table)
+  })
+
+  it('USB: a page frame arriving on the listener never replaces the slot list', () => {
+    device.slots = usbSlots([0, 1, 2]) as ConnectSlot[]
+    for (const fn of serialMock.listeners) {
+      fn({ kind: 'frame', frame: { type: FrameType.CONNSLOT_LIST_RESP, payload: enc({ clients: usbSlots([0]), next: 1 }) } })
+    }
+    expect(device.slots).toHaveLength(3)
+  })
+
+  it('USB: an error mid-walk leaves the earlier list and says why', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 0
+    device.maxClientSlots = 32
+    device.slots = usbSlots([0, 1]) as ConnectSlot[]
+    let n = 0
+    serialMock.sendAndReceive.mockImplementation(async () => {
+      n += 1
+      if (n === 2) return { type: FrameType.NACK, payload: enc('slot list too large').slice(1, -1) }
+      return { type: FrameType.CONNSLOT_LIST_RESP, payload: enc({ clients: usbSlots([0]), next: 1 }) }
+    })
+    await refreshSlots()
+    expect(device.slots).toHaveLength(2)
+    expect(device.error).toMatch(/too large to send over USB/)
+  })
+
+  it('USB: old firmware keeps the [master] request and its bare array, byte for byte', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 4
+    device.maxClientSlots = 16
+    serialMock.write.mockResolvedValue(undefined)
+    serialMock.write.mockClear()
+    await refreshSlots()
+    expect(serialMock.write).toHaveBeenCalledTimes(1)
+    expect(serialMock.write.mock.calls[0]![0]).toEqual(buildConnSlotList(4))
+    expect([...parseFrame(serialMock.write.mock.calls[0]![0] as Uint8Array).payload]).toEqual([4])
+    expect(serialMock.sendAndReceive).not.toHaveBeenCalled()
+  })
+
+  it('USB: a bare array answer to a page request (firmware that ignored the cursor) ends the walk', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 0
+    device.maxClientSlots = 32
+    serialMock.sendAndReceive.mockImplementation(async () => ({
+      type: FrameType.CONNSLOT_LIST_RESP, payload: enc(usbSlots([0, 1, 2])),
+    }))
+    await refreshSlots()
+    expect(device.slots).toHaveLength(3)
+    expect(serialMock.sendAndReceive).toHaveBeenCalledTimes(1)
+  })
+
+  it('USB: the limit is read from FIRMWARE_INFO max_client_slots, and 16 when the board omits it', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    serialMock.sendAndReceive.mockResolvedValue({
+      type: FrameType.FIRMWARE_INFO_RESPONSE,
+      payload: enc({ version: '0.99.0', board: 'tdisplay', max_client_slots: 32 }),
+    })
+    expect((await getFirmwareVersion())?.max_client_slots).toBe(32)
+    expect(device.maxClientSlots).toBe(32)
+    device.maxClientSlots = null
+    serialMock.sendAndReceive.mockResolvedValue(FW_RESP)
+    await getFirmwareVersion()
+    expect(device.maxClientSlots).toBe(16)
+  })
+
+  it('USB: after a real connect the cap is unknown, then read from FIRMWARE_INFO, then the list is paged', async () => {
+    device.maxClientSlots = 16 // a previous session's value must not survive a new connection
+    const order: number[] = []
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array, expected: number[]) => {
+      const frame = parseFrame(bytes)
+      order.push(frame.type)
+      if (expected.includes(FrameType.FIRMWARE_INFO_RESPONSE)) {
+        return { type: FrameType.FIRMWARE_INFO_RESPONSE, payload: enc({ version: '0.99.0', board: 'v4', max_client_slots: 32 }) }
+      }
+      if (expected.includes(FrameType.CONNSLOT_LIST_RESP)) {
+        return { type: FrameType.CONNSLOT_LIST_RESP, payload: enc({ clients: usbSlots([0, 1]), next: null }) }
+      }
+      return ACK
+    })
+    for (const fn of serialMock.listeners) fn({ kind: 'connected', port: 'usb' })
+    expect(device.maxClientSlots).toBeNull()
+    device.selectedSlot = 1
+    await refreshSlots()
+    const afterConnect = order.filter((t) => t === FrameType.FIRMWARE_INFO || t === FrameType.CONNSLOT_LIST)
+    expect(afterConnect).toEqual([FrameType.FIRMWARE_INFO, FrameType.CONNSLOT_LIST])
+    expect(device.maxClientSlots).toBe(32)
+    expect(device.slots).toHaveLength(2)
+    const listFrame = serialMock.sendAndReceive.mock.calls.map((c) => parseFrame(c[0] as Uint8Array)).find((f) => f.type === FrameType.CONNSLOT_LIST)!
+    expect([...listFrame.payload]).toEqual([1, 0])
+  })
+
+  it('USB: when FIRMWARE_INFO cannot be read, the list falls back to [master] and is not retried', async () => {
+    serialMock.write.mockResolvedValue(undefined)
+    serialMock.write.mockClear()
+    serialMock.sendAndReceive.mockImplementation(async () => ({ type: FrameType.NACK, payload: new Uint8Array() }))
+    for (const fn of serialMock.listeners) fn({ kind: 'connected', port: 'usb' })
+    device.selectedSlot = 6
+    await refreshSlots()
+    await refreshSlots()
+    expect(device.maxClientSlots).toBeNull()
+    const infoReads = serialMock.sendAndReceive.mock.calls.filter((c) => parseFrame(c[0] as Uint8Array).type === FrameType.FIRMWARE_INFO)
+    expect(infoReads).toHaveLength(1)
+    expect(serialMock.write.mock.calls.map((c) => [...parseFrame(c[0] as Uint8Array).payload])).toEqual([[6], [6]])
+  })
+
+  it('USB: a board that fills 32 slots is reported full with its own number', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    device.selectedSlot = 3
+    device.maxClientSlots = 32
+    device.masters = [{ slot: 3, label: 'me', mode: 0, npub: nip19.npubEncode('ab'.repeat(32)) }]
+    const full = usbSlots(Array.from({ length: 32 }, (_, i) => i)).map((s) => ({ ...s, label: `App ${s.slot_index}`, current_pubkey: 'a'.repeat(64) }))
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array, expected: number[]) => {
+      if (expected.includes(FrameType.CONNSLOT_LIST_RESP)) {
+        const from = parseFrame(bytes).payload[1] ?? 0
+        const rest = full.filter((s) => s.slot_index >= from)
+        return { type: FrameType.CONNSLOT_LIST_RESP, payload: enc({ clients: rest.slice(0, 16), next: rest[16]?.slot_index ?? null }) }
+      }
+      if (expected.includes(FrameType.CONNSLOT_CREATE_RESP)) return { type: FrameType.NACK, payload: new TextEncoder().encode('slots full') }
+      return ACK
+    })
+    await expect(ensureSapwoodPairing()).rejects.toThrow(/32 of 32 connection slots are in use/)
+  })
+
+  it('refuses an over-long label before anything is sent, counting bytes', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    serialMock.sendAndReceive.mockClear()
+    const policy = fullClientPolicy(false)
+    await expect(mgmtCreateClient('é'.repeat(33), policy)).rejects.toThrow(/64 bytes/)
+    await expect(mgmtUpdateClient(0, { label: '🙂'.repeat(17) })).rejects.toThrow(/64 bytes/)
+    expect(serialMock.sendAndReceive).not.toHaveBeenCalled()
   })
 })

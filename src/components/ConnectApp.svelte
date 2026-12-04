@@ -10,6 +10,7 @@
   } from '../lib/device.svelte.js'
   import { COMMON_KINDS, kindLabel, riskColour } from '../lib/kinds.js'
   import { nameError, canCreate, type ConnectStep } from '../lib/connect-flow.js'
+  import { clampLabel, labelCounter } from '../lib/slot-label.js'
   import {
     parseNostrConnectURI, isValidNostrConnect, permissionsToClientPolicy,
     describeNostrConnectPermissions, describeNostrConnectMethods,
@@ -256,10 +257,12 @@
         type="text"
         class="field-input"
         bind:value={name}
+        oninput={() => { name = clampLabel(name) }}
         placeholder="e.g. Damus on my phone"
         onkeydown={(e) => { if (e.key === 'Enter' && canCreate(name)) step = 'permissions' }}
         disabled={creating}
       />
+      <p class="hint-bytes">{labelCounter(name)}</p>
       {#if identityCount > 1}
         <!-- The signer holds several identities: the app binds to exactly one,
              so the choice belongs here in the first step, not hidden away.

@@ -6,16 +6,21 @@
 //
 // Tone: calm and plain, no jargon, no exclamation marks (house voice).
 
+import { LABEL_TOO_LONG, labelFits } from './slot-label.js'
+
 /** Linear steps the operator walks to connect an app. */
 export type ConnectStep = 'name' | 'permissions' | 'result'
 
 export const CONNECT_STEPS: readonly ConnectStep[] = ['name', 'permissions', 'result'] as const
 
-/** App name: required, trimmed, and a sensible upper bound. */
+/** App name: required, trimmed, and a sensible upper bound. The signer also
+ *  caps a name at 64 bytes of UTF-8, which accents, other scripts and emoji
+ *  reach well before 48 characters. */
 export function nameError(name: string): string | null {
   const s = name.trim()
   if (!s) return 'Give this app a name so you can recognise it later.'
   if (s.length > 48) return 'That name is a little long. Keep it under 48 characters.'
+  if (!labelFits(s)) return LABEL_TOO_LONG
   return null
 }
 

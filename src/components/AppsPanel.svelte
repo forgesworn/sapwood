@@ -21,6 +21,7 @@
   import { identityKey } from '../lib/identity-key.js'
   import { ensureProfiles, profileName } from '../lib/profiles.svelte.js'
   import { copyText } from '../lib/clipboard.js'
+  import { clampLabel, labelCounter } from '../lib/slot-label.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
   import { exactPolicyFromSlot, fullClientPolicy } from '../lib/client-policy.js'
   import {
@@ -338,7 +339,9 @@
     replacingSlot = slot.slot_index
     uriError = null
     try {
-      const label = slot.label || `app ${slot.slot_index}`
+      // A name set before the 64-byte limit may be longer; the new pairing
+      // gets it cut to fit, on a whole character.
+      const label = clampLabel(slot.label || `app ${slot.slot_index}`)
       const res = await mgmtCreateClient(label, exactPolicyFromSlot(slot))
       // Best-effort: drop the stale pending slot so it doesn't linger.
       try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) } catch { /* leave the orphan */ }
@@ -482,6 +485,7 @@
           type="text"
           class="field-input"
           bind:value={newLabel}
+          oninput={() => { newLabel = clampLabel(newLabel) }}
           placeholder="Name this connection (e.g. Damus on my phone)"
           disabled={creating}
         />
@@ -489,6 +493,7 @@
           {creating ? 'Creating…' : 'New connection'}
         </button>
       </form>
+      <p class="hint-bytes">{labelCounter(newLabel)}</p>
       {#if !overBridge}
         {#if canApprove}
           <label class="approve-toggle">
@@ -526,6 +531,11 @@
               class="field-input pending-label"
               type="text"
               placeholder="name"
+              oninput={(e) => {
+                const el = e.target as HTMLInputElement
+                const clamped = clampLabel(el.value)
+                if (clamped !== el.value) el.value = clamped
+              }}
               onkeydown={(e) => { if (e.key === 'Enter') { const el = e.target as HTMLInputElement; approveWithLabel(pc.pubkey, el.value) } }}
             />
             <button class="btn btn-primary btn-sm" onclick={(e) => {
@@ -557,6 +567,11 @@
                   class="app-name-input"
                   type="text"
                   value={slot.label}
+                  oninput={(e) => {
+                    const el = e.target as HTMLInputElement
+                    const clamped = clampLabel(el.value)
+                    if (clamped !== el.value) el.value = clamped
+                  }}
                   onblur={(e) => renameSlot(slot, (e.target as HTMLInputElement).value)}
                   onkeydown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
                 />

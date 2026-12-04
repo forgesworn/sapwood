@@ -26,6 +26,16 @@ describe('connect-flow steps', () => {
   })
 })
 
+describe('nameError byte limit', () => {
+  it('accepts 64 bytes and refuses 65, counting bytes not characters', () => {
+    expect(nameError('a'.repeat(48))).toBeNull()
+    expect(nameError('é'.repeat(32))).toBeNull()
+    expect(nameError('é'.repeat(33))).toMatch(/64 bytes/)
+    expect(nameError('🙂'.repeat(17))).toMatch(/64 bytes/)
+    expect(canCreate('🙂'.repeat(16))).toBe(true)
+  })
+})
+
 describe('nameError', () => {
   it('rejects an empty or whitespace name', () => {
     expect(nameError('')).not.toBeNull()

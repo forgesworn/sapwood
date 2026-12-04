@@ -351,7 +351,7 @@ export function matchBackup(
 const IMPORT_REFUSALS: Record<number, string> = {
   1: 'The signer could not read this backup. Update its firmware, then try again.',
   2: 'This backup holds no app pairings to restore.',
-  3: 'This backup holds more app pairings for one identity than the signer can store (16).',
+  // 3 is worded in importRefusalMessage: it names a number only when the board reported it.
   4: 'The signer refused a pairing in this backup that fails its safety checks. Nothing was changed.',
   5: 'This backup lists the same identity twice, so the signer refused it. Nothing was changed.',
   6: 'None of the backup’s identities are on this signer. Re-provision them first, then import.',
@@ -361,7 +361,12 @@ const IMPORT_REFUSALS: Record<number, string> = {
 }
 
 /** The owner-facing reason for a refused BACKUP_IMPORT_RESPONSE payload. */
-export function importRefusalMessage(payload: Uint8Array): string {
+export function importRefusalMessage(payload: Uint8Array, maxClientSlots?: number | null): string {
+  if (payload.length > 1 && payload[1] === 3) {
+    // The limit is the board's own (16 on older firmware, 32 on newer): name it
+    // only when it was read, never a number Sapwood cannot know.
+    return `This backup holds more app pairings for one identity than the signer can store${typeof maxClientSlots === 'number' ? ` (${maxClientSlots})` : ''}.`
+  }
   const reason = payload.length > 1 ? IMPORT_REFUSALS[payload[1]!] : undefined
   return reason ?? 'The signer did not restore the backup. If it showed a prompt, it was declined or timed out; if its screen flashed red, it could not store the pairings.'
 }
@@ -373,6 +378,9 @@ function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore'): 
   const reason = decoder.decode(payload).trim()
   if (/bridge auth required/i.test(reason)) return NOT_PAIRED
   if (/approval on screen/i.test(reason)) return `The signer is showing another approval. Answer it on the signer, then try the ${action} again.`
+  if (/backup too large/i.test(reason)) {
+    return 'The signer\'s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
+  }
   if (/declined/i.test(reason)) return `The ${action} was declined on the signer, or its prompt timed out. Nothing was changed.`
   if (reason) return `The signer refused the ${action}: ${reason}.`
   return ''
@@ -392,6 +400,9 @@ export interface ImportOptions {
    *  its current USB pairing and skips the "Replace bridge secret?" prompt.
    *  Default true. */
   keepBridgeSecret?: boolean
+  /** The signer's pairing limit per identity, when it was read (FIRMWARE_INFO's
+   *  `max_client_slots`, 16 if absent). Only used to word refusal 3. */
+  maxClientSlots?: number | null
 }
 
 /** The result of a restore: how many slots were sent, and the per-master report. */
@@ -436,7 +447,7 @@ export async function importBackup(
     throw new BackupError(nackRefusalMessage(resp.payload, 'restore'))
   }
   if (resp.payload[0] !== 0x01) {
-    throw new BackupError(importRefusalMessage(resp.payload))
+    throw new BackupError(importRefusalMessage(resp.payload, options.maxClientSlots))
   }
   const restored = matched.reduce((total, master) => total + master.connection_slots.length, 0)
   return { restored, masters: report }

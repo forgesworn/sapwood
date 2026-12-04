@@ -53,6 +53,12 @@ import { relayAddressProblem } from './relay-rule.js'
 import { nip19 } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
 import { kindLabel } from './kinds.js'
+import {
+  DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, parseMaxClientSlots, relayListRefusal, relayPage,
+  slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
+} from './slot-pages.js'
+import { assertLabelFits, clampLabel } from './slot-label.js'
+import { SlotCreateError } from './slot-create-error.js'
 import { markPairingBackupStale } from './pairing-backup.js'
 import { permissionChanges, permissionSlotUnchanged, upgradeBlockedReason, type PresetPermissionReview } from './client-permission-upgrade.js'
 
@@ -100,6 +106,9 @@ export interface RelayStatus {
   nvs?: { used_entries: number; free_entries: number; total_entries: number } | null
   /** Persona registry ceiling for this board (absent on older firmware). */
   max_personas?: number
+  /** Pairings one identity can hold (full status only; absent means 16, all
+   *  that older firmware supports). */
+  max_client_slots?: number
   /** How the signer's seeds are protected at rest (plan G2; absent on
    *  firmware before #192, released beta.17 does not send it). `"encrypted"`
    *  means sealed, but which secret (PIN or vault) is unknown. Device
@@ -301,6 +310,10 @@ export const device = $state({
   /** Exact state read from the attached signer; never contains a password. */
   usbNetworkState: null as UsbNetworkState | null,
   usbNetworkSupport: 'unknown' as 'unknown' | 'supported' | 'unsupported',
+  /** USB: pairings one identity can hold, from FIRMWARE_INFO's
+   *  `max_client_slots` (16 when the board answered without it). Null until a
+   *  FIRMWARE_INFO read succeeds on this connection. */
+  maxClientSlots: null as number | null,
 })
 
 const MAX_LOG_LINES = 500
@@ -322,6 +335,8 @@ serialTransport.on((event: SerialEvent) => {
       device.usbSilent = false
       device.usbNetworkState = null
       device.usbNetworkSupport = 'unknown'
+      device.maxClientSlots = null
+      usbCapTried = false
       void probeSerial()
       break
     case 'disconnected':
@@ -339,6 +354,8 @@ serialTransport.on((event: SerialEvent) => {
         device.usbSilent = false
         device.usbNetworkState = null
         device.usbNetworkSupport = 'unknown'
+        device.maxClientSlots = null
+        usbCapTried = false
       }
       break
     case 'frame':
@@ -422,7 +439,11 @@ function handleFrame(frame: { type: number; payload: Uint8Array }) {
       break
     case 0x43: // CONNSLOT_LIST_RESP
       try {
-        device.slots = JSON.parse(decoder.decode(frame.payload)) as ConnectSlot[]
+        // Only a whole list (a bare array) lands here. A page of a paged list
+        // is `{clients, next}`: its walker owns it, and one page must never
+        // stand in for the whole list.
+        const parsed: unknown = JSON.parse(decoder.decode(frame.payload))
+        if (Array.isArray(parsed)) device.slots = parsed as ConnectSlot[]
       } catch {
         device.error = 'Failed to parse slot list'
       }
@@ -1025,6 +1046,13 @@ function applyRelayStatus(raw: Record<string, unknown>) {
     ...(raw.truncated === true ? { truncated: true } : {}),
     ...(isNvsStats(raw.nvs) ? { nvs: raw.nvs } : {}),
     ...(typeof raw.max_personas === 'number' ? { max_personas: raw.max_personas } : {}),
+    // Carried over a truncated poll like `capabilities`: the low-heap reply
+    // drops it to save an allocation, which does not change the board's cap.
+    ...(() => {
+      const cap = parseMaxClientSlots(raw.max_client_slots)
+        ?? (truncated ? previous?.max_client_slots : undefined)
+      return cap === undefined ? {} : { max_client_slots: cap }
+    })(),
     ...(typeof raw.at_rest === 'string' ? { at_rest: raw.at_rest } : {}),
     ...('unlock_phone_count' in raw
       ? { unlock_phone_count: typeof raw.unlock_phone_count === 'number' ? raw.unlock_phone_count : null }
@@ -1315,6 +1343,47 @@ let relayRefreshRun = 0
 let relayNetworkConfigUnsupported = false
 let relayAuthorityEpoch = 0
 
+/** Whether the connected signer pages `list_clients` (`list_clients_paged_v1`
+ *  in its last full status). */
+function relaySupportsPagedList(): boolean {
+  return device.relayStatus?.capabilities?.includes(LIST_CLIENTS_PAGED_CAPABILITY) ?? false
+}
+
+/** The pairings one identity can hold, as far as Sapwood knows: the board's own
+ *  `max_client_slots` (16 when it answered without one), or null while the
+ *  board has not been read. */
+export function clientSlotLimit(): number | null {
+  if (device.mode === 'relay') {
+    return device.relayStatus ? device.relayStatus.max_client_slots ?? DEFAULT_MAX_CLIENT_SLOTS : null
+  }
+  return device.maxClientSlots
+}
+
+/** Walk a paged relay `list_clients` and return every entry or throw. `stillCurrent`
+ *  is checked after each page, so a walk that outlives its connection stops. */
+async function walkRelayClients(
+  transport: RelayTransport,
+  target: string | undefined,
+  stillCurrent: () => boolean,
+): Promise<unknown[]> {
+  const limit = relayLimitForWalk()
+  return walkSlotPages(async (from) => {
+    let raw: unknown
+    try {
+      raw = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, target)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(relayListRefusal(message))
+    }
+    if (!stillCurrent()) throw new SlotPageError('The connection changed while the app list was being read.')
+    return relayPage(raw)
+  }, limit)
+}
+
+function relayLimitForWalk(): number | undefined {
+  return device.relayStatus?.max_client_slots
+}
+
 function resetRelayRefreshGuard(): void {
   relayRefreshRun += 1
   relayRefreshing = false
@@ -1413,9 +1482,20 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
         }
       }
     } catch { /* older firmware — keep the status-derived single master */ }
-    const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget())
+    // A board that advertises paging is walked page by page, and nothing is
+    // kept unless every page arrived; any other board gets the request it
+    // always did.
+    let clients: Array<Record<string, unknown>>
+    if (relaySupportsPagedList()) {
+      clients = await walkRelayClients(
+        current, relayMgmtTarget(),
+        () => relayRefreshIsCurrent(current, generation, authorityEpoch),
+      ) as Array<Record<string, unknown>>
+    } else {
+      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget())
+      clients = (res.clients as Array<Record<string, unknown>>) ?? []
+    }
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
-    const clients = (res.clients as Array<Record<string, unknown>>) ?? []
     // Slot URIs are reusable credentials and numeric indices compact on revoke.
     // Never carry an index-keyed cache across a fresh authoritative listing;
     // remote reissue below is fingerprint-bound and can safely fetch it again.
@@ -2968,6 +3048,9 @@ export interface FirmwareInfo {
   nvs_total_entries?: number
   /** Persona registry ceiling for this board (absent on older firmware). */
   max_personas?: number
+  /** Pairings one identity can hold (absent means 16, all that older firmware
+   *  supports). Above 16 the board also pages its slot list over USB. */
+  max_client_slots?: number
   /** How the signer's seeds are protected at rest (plan G2; absent on
    *  firmware before #192, released beta.17 does not send it). `"encrypted"`
    *  means sealed, but which secret (PIN or vault) is unknown. Answered even
@@ -2998,6 +3081,9 @@ function parseFirmwareInfo(payload: Uint8Array): FirmwareInfo | null {
       ...(typeof info.nvs_free_entries === 'number' ? { nvs_free_entries: info.nvs_free_entries } : {}),
       ...(typeof info.nvs_total_entries === 'number' ? { nvs_total_entries: info.nvs_total_entries } : {}),
       ...(typeof info.max_personas === 'number' ? { max_personas: info.max_personas } : {}),
+      ...(parseMaxClientSlots(info.max_client_slots) !== undefined
+        ? { max_client_slots: parseMaxClientSlots(info.max_client_slots) }
+        : {}),
       ...(typeof info.at_rest === 'string' ? { at_rest: info.at_rest } : {}),
       ...('unlock_phone_count' in info
         ? { unlock_phone_count: typeof info.unlock_phone_count === 'number' ? info.unlock_phone_count : null }
@@ -3023,7 +3109,10 @@ export async function getFirmwareVersion(): Promise<FirmwareInfo | null> {
       USB_READ_RETRY,
     )
     if (resp.type !== FrameType.FIRMWARE_INFO_RESPONSE) return null
-    return parseFirmwareInfo(resp.payload)
+    const info = parseFirmwareInfo(resp.payload)
+    // A read that succeeded settles the cap: no `max_client_slots` is 16.
+    if (info) device.maxClientSlots = info.max_client_slots ?? DEFAULT_MAX_CLIENT_SLOTS
+    return info
   } catch {
     return null // older firmware, or no response — treat as unknown
   }
@@ -3455,9 +3544,21 @@ export async function refreshSlots(slot?: number) {
   }
   const s = slot ?? device.selectedSlot
   if (device.mode === 'serial') {
-    // CONNSLOT_LIST needs no bridge auth (secrets redacted). The 0x43 response
-    // is parsed into device.slots by handleFrame.
-    try { await serialTransport.write(buildConnSlotList(s)) } catch (e) {
+    // CONNSLOT_LIST needs no bridge auth (secrets redacted). A board that
+    // pages its list is walked and awaited, so device.slots only ever holds a
+    // whole list. Any other board keeps the fire-and-forget request; its 0x43
+    // response is parsed into device.slots by handleFrame.
+    try {
+      if (usbPagingApplies(await usbClientSlotLimit())) {
+        const generation = device.connectionGeneration
+        const entries = await serialListSlots(s)
+        if (device.connectionGeneration === generation && device.mode === 'serial') {
+          device.slots = entries as ConnectSlot[]
+        }
+      } else {
+        await serialTransport.write(buildConnSlotList(s))
+      }
+    } catch (e) {
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
     }
   } else if (device.mode === 'http') {
@@ -3688,41 +3789,50 @@ export async function relayDeriveIdentity(
   return info
 }
 
-/** Connection slots per identity (heartwood-common policy.rs MAX_CONNECT_SLOTS). */
-const MAX_CONNECT_SLOTS = 16
-
-/** A refused CONNSLOT_CREATE, carrying the signer's own reason. The firmware
- *  answers a full table with `slots full`; older builds send a bare NACK, so an
- *  empty reason is treated as possibly-full too. */
-export class SlotCreateError extends Error {
-  readonly reason: string
-  constructor(reason: string) {
-    super(reason ? `The signer refused the connection: ${reason}.` : 'The signer refused the connection.')
-    this.name = 'SlotCreateError'
-    this.reason = reason
-  }
-  /** True when the refusal is (or may be) a full slot table. */
-  get full(): boolean {
-    return this.reason === '' || /full/i.test(this.reason)
-  }
-}
+export { SlotCreateError }
 
 /** Read the connection slots for a master and WAIT for the answer.
  *  `refreshSlots` fires CONNSLOT_LIST and lets the frame handler catch up
  *  later, which is fine for repainting a list but not for a decision taken on
  *  the result. Secrets are redacted in the response, so no session is needed. */
 async function serialFetchSlots(masterSlot: number): Promise<ConnectSlot[]> {
-  const resp = await serialTransport.sendAndReceive(
-    buildConnSlotList(masterSlot),
-    [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
-    SERIAL_RTT_MS,
-  )
-  if (resp.type !== FrameType.CONNSLOT_LIST_RESP) {
-    throw new Error(slotListRefusal(resp.payload))
-  }
-  const slots = JSON.parse(new TextDecoder().decode(resp.payload)) as ConnectSlot[]
+  const slots = await serialListSlots(masterSlot) as ConnectSlot[]
   device.slots = slots
   return slots
+}
+
+/** The USB pairing limit, reading FIRMWARE_INFO once per connection when it has
+ *  not been read. Null when the board did not answer: treated as older firmware
+ *  (the whole-list request), never as a reason to fail the list. */
+let usbCapTried = false
+async function usbClientSlotLimit(): Promise<number | null> {
+  if (device.maxClientSlots !== null || usbCapTried || device.mode !== 'serial') {
+    return device.maxClientSlots
+  }
+  usbCapTried = true
+  await getFirmwareVersion()
+  return device.maxClientSlots
+}
+
+/** Every slot of one identity over USB, raw. A board whose `max_client_slots`
+ *  is above 16 is walked with `[master, from]`; any other board gets the
+ *  `[master]` request it always did and must answer a bare array. Throws, and
+ *  returns nothing, if any page fails. */
+async function serialListSlots(masterSlot: number): Promise<unknown[]> {
+  const limit = await usbClientSlotLimit()
+  const ask = async (from?: number) => {
+    const resp = await serialTransport.sendAndReceive(
+      buildConnSlotList(masterSlot, from),
+      [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
+      SERIAL_RTT_MS,
+    )
+    if (resp.type !== FrameType.CONNSLOT_LIST_RESP) throw new Error(slotListRefusal(resp.payload))
+    return usbPage(resp.payload)
+  }
+  if (usbPagingApplies(limit)) return walkSlotPages((from) => ask(from), limit ?? undefined)
+  const page = await ask()
+  if (!Array.isArray(page.clients) || 'next' in page) throw new SlotPageError('Malformed USB slot list payload')
+  return page.clients
 }
 
 /** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
@@ -3793,7 +3903,7 @@ function selectedMasterHex(): string {
 }
 
 /** Mint the manager slot, reclaiming Sapwood's own abandoned pairings when the
- *  identity's 16 connection slots are full.
+ *  identity's connection slots (16, or the board's own `max_client_slots`) are full.
  *
  *  A manager slot bound to a client key this browser no longer holds (storage
  *  cleared, another machine, another profile) can never be used from here
@@ -3811,13 +3921,16 @@ async function createManagerSlot(client: string): Promise<{ secret: string; slot
     // is ambiguous on older firmware, and a sweep is not the answer to some
     // other refusal.
     const slots = await serialFetchSlots(masterSlot)
-    if (slots.length < MAX_CONNECT_SLOTS) throw error
+    // The signer's own `slots full` is final. A bare NACK is ambiguous, so the
+    // count settles it against the board's cap (16 unless it says otherwise).
+    const cap = device.maxClientSlots ?? DEFAULT_MAX_CLIENT_SLOTS
+    if (!/\bslots full\b/i.test(error.reason) && slots.length < cap) throw error
     const stale = slots.filter(
       (slot) => slot.label === MANAGER_SLOT_LABEL && slot.current_pubkey !== client,
     )
     if (stale.length === 0) {
       throw new Error(
-        `This identity has no free connection slot (${MAX_CONNECT_SLOTS} of ${MAX_CONNECT_SLOTS} in use), and Sapwood needs one to manage personas. Revoke an app under Apps and try again.`,
+        `This identity has no free connection slot (${slotsFullText(device.maxClientSlots)}), and Sapwood needs one to manage personas. Revoke an app under Apps and try again.`,
       )
     }
     for (const slot of stale) {
@@ -3846,7 +3959,7 @@ export async function ensureSapwoodPairing(): Promise<string> {
   // A lost localStorage record does not un-pair the device: the signer still
   // holds a slot bound to this browser's client key, and the binding is by
   // pubkey, not by the (once-only) secret. Adopt it rather than minting a
-  // second slot — there are only 16 per identity, and a full table is exactly
+  // second slot — an identity holds a limited number, and a full table is exactly
   // what turns "remove this persona" into a create failure.
   const existing = (await serialFetchSlots(device.selectedSlot)).find(
     (slot) => slot.current_pubkey === client,
@@ -3979,6 +4092,7 @@ export async function mgmtCreateClient(
   identityHex?: string,
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }> {
   let res: { bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }
+  assertLabelFits(label)
   if (device.mode === 'relay') {
     res = await relayCreateClient(label, policy, identityHex)
   } else if (device.mode === 'serial') {
@@ -4040,7 +4154,8 @@ export async function mgmtNostrconnect(params: {
       client_pubkey: params.clientPubkey,
       secret: params.secret,
       created_at: Math.floor(Date.now() / 1000),
-      label: params.label,
+      // The app names itself; the signer refuses a label over 64 bytes.
+      label: clampLabel(params.label),
       policy: params.policy,
       ...(params.relay ? { relay: params.relay } : {}),
       ...(params.identityHex ? { identity: params.identityHex } : {}),
@@ -4128,6 +4243,7 @@ export async function mgmtRevokeClient(slotIndex: number, expectedFingerprint?: 
 }
 
 export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate, expectedFingerprint?: string): Promise<void> {
+  if (typeof changes.label === 'string') assertLabelFits(changes.label)
   if (device.mode === 'relay') return relayUpdateClient(slotIndex, changes, expectedFingerprint)
   if (device.mode === 'serial') return serialUpdateClient(slotIndex, changes)
   throw new Error('not connected')
@@ -4392,23 +4508,26 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
       if (ctx.mode === 'serial') {
         await ensureBridgeAuth()
         assertContext()
-        const resp = await serialTransport.sendAndReceive(
-          buildConnSlotList(ctx.selectedSlot),
-          [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
-          SERIAL_RTT_MS,
-        )
+        const root = await serialListSlots(ctx.selectedSlot)
         assertContext()
-        if (resp.type === FrameType.NACK) throw new Error(slotListRefusal(resp.payload))
-        let root: unknown
-        try {
-          root = JSON.parse(new TextDecoder().decode(resp.payload))
-        } catch {
-          throw new Error('Malformed USB slot list payload')
-        }
         return parseSlotList(root, 'serial')
       } else if (ctx.mode === 'relay') {
         const transport = ctx.transport
         if (!transport) throw new Error('Relay transport missing')
+        if ((await relayCapabilities()).includes(LIST_CLIENTS_PAGED_CAPABILITY)) {
+          assertContext()
+          const clients = await walkSlotPages(async (from) => {
+            let page: unknown
+            try {
+              page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target)
+            } catch (error) {
+              throw new Error(relayListRefusal(error instanceof Error ? error.message : String(error)))
+            }
+            assertContext()
+            return relayPage(page)
+          }, relayLimitForWalk())
+          return parseSlotList(clients, 'relay')
+        }
         const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target)
         assertContext()
         if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {

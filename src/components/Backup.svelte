@@ -167,7 +167,7 @@
     try {
       await ensureBridgeAuth()
       const handOver = carriesOtherPairing && installBackupPairing
-      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver })
+      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots })
       importMsg = `Restored ${result.restored} app slots. The connected apps reconnect on their own.`
       if (handOver) {
         forgetBridgeAuth()
