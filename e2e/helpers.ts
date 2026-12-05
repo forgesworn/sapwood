@@ -16,7 +16,7 @@ export async function installFakeFlasher(page: Page): Promise<void> {
         return new Uint8Array(await res.arrayBuffer())
       },
       fetchManifest: async () => {
-        const res = await fetch('/firmware/version.json', { cache: 'no-store' })
+        const res = await fetch('./firmware/version.json', { cache: 'no-store' })
         if (!res.ok) throw new Error(`fetch manifest failed: ${res.status}`)
         return res.json()
       },
@@ -67,6 +67,16 @@ export async function installFakeFlasher(page: Page): Promise<void> {
 export async function enableAdminTestSeam(page: Page): Promise<void> {
   await page.addInitScript(() => {
     ;(window as unknown as { __sapwoodE2E: boolean }).__sapwoodE2E = true
+  })
+}
+
+/** Serve the preview build under the same path as the GitHub Pages site. */
+export async function mountPagesMirror(page: Page): Promise<void> {
+  await page.route((url) => url.pathname.startsWith('/firmware/'), (route) => route.fulfill({ status: 404 }))
+  await page.route('**/sapwood/**', async (route) => {
+    const url = new URL(route.request().url())
+    url.pathname = url.pathname.slice('/sapwood'.length)
+    await route.fulfill({ response: await route.fetch({ url: url.href }) })
   })
 }
 

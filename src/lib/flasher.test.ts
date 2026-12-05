@@ -454,7 +454,7 @@ describe('defaultBackend — fetches fresh (no browser cache)', () => {
     vi.stubGlobal('fetch', fetchSpy)
     try {
       const m = await defaultBackend.fetchManifest()
-      expect(fetchSpy).toHaveBeenCalledWith('/firmware/version.json', { cache: 'no-store' })
+      expect(fetchSpy).toHaveBeenCalledWith('./firmware/version.json', { cache: 'no-store' })
       expect(m.version).toBe('9.9.9')
     } finally {
       vi.unstubAllGlobals()
@@ -471,7 +471,7 @@ describe('flashAppOnly — quick USB update for non-OTA boards', () => {
     const regions = h.wrote()!
     expect(regions.map((r) => r.address)).toEqual([0x10000])
     expect(regions[0].data).toEqual(DUMMY_APP)
-    expect(h.fetched).toEqual(['/firmware/tdisplay/app.bin'])
+    expect(h.fetched).toEqual(['./firmware/tdisplay/app.bin'])
     expect(h.calls.eraseFlash).toBe(0)
     expect(h.calls.hardReset).toBe(1)
     expect(h.calls.close).toBe(1)

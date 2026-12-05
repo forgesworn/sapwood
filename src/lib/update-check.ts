@@ -2,7 +2,7 @@
 // prompt outside the Firmware section. The full update UI (OtaUpdate.svelte)
 // stays the authority on how to install; this only answers whether to nudge.
 import { isUpgrade } from './version'
-import type { FirmwareManifest } from './flasher'
+import { fetchFirmwareManifest, type FirmwareManifest } from './firmware-assets'
 
 export interface UpdateCheck {
   latest: string
@@ -28,9 +28,7 @@ export function bundledFirmwareVersion(manifest: FirmwareManifest, board: string
 
 export async function checkForUpdate(running: string | null, board: string | null = null): Promise<UpdateCheck | null> {
   try {
-    const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-    if (!res.ok) return null
-    const manifest: FirmwareManifest = await res.json()
+    const manifest = await fetchFirmwareManifest()
     const latest = bundledFirmwareVersion(manifest, board)
     if (!latest) return null
     return { latest, running, upgrade: !!running && isUpgrade(running, latest) }

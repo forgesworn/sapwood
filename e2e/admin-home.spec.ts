@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { getPublicKey } from 'nostr-tools'
 import { hexToBytes } from '@noble/hashes/utils.js'
-import { disableWebSerial, enableAdminTestSeam } from './helpers.js'
+import { disableWebSerial, enableAdminTestSeam, mountPagesMirror } from './helpers.js'
 
 // A wifi master (the npub field accepts hex; the UI abbreviates it for display).
 const MASTER = { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: 'a'.repeat(64) }
@@ -58,13 +58,14 @@ test('lands on the guided Home and reveals the Advanced cockpit', async ({ page 
   await expect(heroButton(page)).toBeVisible()
 })
 
-for (const { board, bundled, upgrade } of [
-  { board: 'esp32c6', bundled: '0.18.0-beta.41', upgrade: true },
-  { board: 'heltec-v4', bundled: '0.18.0-beta.39', upgrade: false },
+for (const { board, bundled, upgrade, prefix } of [
+  { board: 'esp32c6', bundled: '0.18.0-beta.41', upgrade: true, prefix: '/sapwood' },
+  { board: 'heltec-v4', bundled: '0.18.0-beta.39', upgrade: false, prefix: '' },
 ]) {
   test(`shows the bundled firmware for ${board}`, async ({ page }) => {
+    if (prefix) await mountPagesMirror(page)
     await enableAdminTestSeam(page)
-    await page.route('**/firmware/version.json', (route) => route.fulfill({
+    await page.route((url) => url.pathname === `${prefix}/firmware/version.json`, (route) => route.fulfill({
       json: {
         version: '0.18.0-beta.41',
         boards: {
@@ -73,7 +74,7 @@ for (const { board, bundled, upgrade } of [
         },
       },
     }))
-    await page.goto('/#/')
+    await page.goto(`${prefix}/#/`)
     await page.evaluate(({ master, board }) => {
       (window as unknown as { __sapwoodConnect: (o: unknown) => void }).__sapwoodConnect({
         masters: [master], slots: [], mode: 'relay',
