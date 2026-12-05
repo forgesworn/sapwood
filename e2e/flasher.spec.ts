@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test'
-import { installFakeFlasher, disableWebSerial } from './helpers'
+import { installFakeFlasher, disableWebSerial, mountPagesMirror } from './helpers'
 
-test('walks the whole wizard and flashes end-to-end', async ({ page }) => {
+test('walks the whole wizard and flashes from the Pages mirror', async ({ page }) => {
+  await mountPagesMirror(page)
   await installFakeFlasher(page)
-  await page.goto('/#/flash')
+  await page.goto('/sapwood/#/flash')
 
   await expect(page.getByRole('heading', { name: 'Set up your Heartwood' })).toBeVisible()
   await page.getByRole('button', { name: 'Start' }).click()

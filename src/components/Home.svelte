@@ -34,7 +34,7 @@
   import { identityKey } from '../lib/identity-key.js'
   import { isUpgrade } from '../lib/version.js'
   import { bundledFirmwareVersion } from '../lib/update-check.js'
-  import type { FirmwareManifest } from '../lib/flasher.js'
+  import { fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets.js'
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
   interface Props {
@@ -191,8 +191,7 @@
     if (!(device.connected && (device.mode === 'serial' || device.mode === 'relay') && hasIdentity)) return
     void (async () => {
       try {
-        const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-        if (res.ok) fwManifest = await res.json()
+        fwManifest = await fetchFirmwareManifest()
       } catch { /* not bundled / offline — no nudge */ }
       if (device.mode === 'serial') {
         try { fwUsbInfo = await getFirmwareVersion() }

@@ -26,11 +26,12 @@ import type { NetConfig } from './frame'
 import { buildConfigBlob } from './flash-config'
 import { releaseGrantedPorts } from './serial-ports'
 import { PulsedHardReset } from './hard-reset'
+import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from './firmware-assets'
 
 export interface BoardSpec {
   id: string
   label: string
-  /** path under /firmware where this board's bootloader/table/app live */
+  /** URL path where this board's bootloader, partition table and app are served. */
   assets: string
   /** flash offset of the `config` partition for this board's table */
   configOffset: number
@@ -54,10 +55,10 @@ export interface BoardSpec {
 // provisioned over serial), so it does not fit this flash-and-configure wizard.
 // Its image still ships in /firmware/esp8266; see esp8266-firmware/FLASHING.md.
 export const BOARDS: BoardSpec[] = [
-  { id: 'heltec-v4', label: 'Heltec WiFi LoRa 32 V4', assets: '/firmware/v4', configOffset: 0x410000, portHint: /usbmodem/i },
-  { id: 'heltec-v3', label: 'Heltec WiFi LoRa 32 V3', assets: '/firmware/v3', configOffset: 0x410000, portHint: /usbserial|SLAB/i },
-  { id: 'tdisplay', label: 'LilyGO TTGO T-Display (ESP32)', assets: '/firmware/tdisplay', configOffset: 0x310000, bootloaderOffset: 0x1000, portHint: /wchusb|usbserial|CH9102/i },
-  { id: 'c6', label: 'Waveshare ESP32-C6 (LCD 1.47)', assets: '/firmware/c6', configOffset: 0x310000, portHint: /usbmodem|wchusb|usbserial/i },
+  { id: 'heltec-v4', label: 'Heltec WiFi LoRa 32 V4', assets: `${FIRMWARE_ASSETS}/v4`, configOffset: 0x410000, portHint: /usbmodem/i },
+  { id: 'heltec-v3', label: 'Heltec WiFi LoRa 32 V3', assets: `${FIRMWARE_ASSETS}/v3`, configOffset: 0x410000, portHint: /usbserial|SLAB/i },
+  { id: 'tdisplay', label: 'LilyGO TTGO T-Display (ESP32)', assets: `${FIRMWARE_ASSETS}/tdisplay`, configOffset: 0x310000, bootloaderOffset: 0x1000, portHint: /wchusb|usbserial|CH9102/i },
+  { id: 'c6', label: 'Waveshare ESP32-C6 (LCD 1.47)', assets: `${FIRMWARE_ASSETS}/c6`, configOffset: 0x310000, portHint: /usbmodem|wchusb|usbserial/i },
 ]
 
 // The USB-tethered ESP8266 signer — kept apart from BOARDS because it is NOT a
@@ -69,7 +70,7 @@ export const TETHERED_BOARDS: BoardSpec[] = [
   {
     id: 'esp8266',
     label: 'ESP8266 tethered signer',
-    assets: '/firmware/esp8266',
+    assets: `${FIRMWARE_ASSETS}/esp8266`,
     configOffset: 0,
     portHint: /wchusb|usbserial|ttyusb|cu\.usb/i,
   },
@@ -143,18 +144,6 @@ export interface FlasherBackend {
   openSession(port: unknown, opts: { baudrate: number; terminal: FlashTerminal }): Promise<FlashSession>
 }
 
-// The served firmware manifest (public/firmware/version.json, written by
-// heartwood-esp32's sync-firmware). The per-board app SHA-256 guards freshness
-// and corruption; the Ed25519 release signature authenticates the image against
-// the pinned Heartwood release key below before any bytes are flashed.
-export interface FirmwareManifest {
-  version?: string
-  builtAt?: string
-  boards?: Record<string, { version?: string; app?: string; sha256?: string; bytes?: number; ota?: boolean; signature?: string }>
-}
-
-/** Absolute path to the served firmware manifest. */
-const MANIFEST_URL = '/firmware/version.json'
 const OTA_RELEASE_PUBKEY_HEX = '3cdfa635d0a058119b412999f061870e7e0a6d41df5deffadb0c1ff4a9d339b7'
 const OTA_SIGNING_DOMAIN = new TextEncoder().encode('heartwood-ota-v1')
 const OTA_RELEASE_PUBKEY = hexToBytes(OTA_RELEASE_PUBKEY_HEX, 'OTA release public key', 32)
@@ -200,12 +189,6 @@ async function fetchBin(url: string): Promise<Uint8Array> {
   const res = await fetch(url, { cache: 'no-store' })
   if (!res.ok) throw new Error(`fetch ${url} failed: ${res.status}`)
   return new Uint8Array(await res.arrayBuffer())
-}
-
-async function fetchManifest(): Promise<FirmwareManifest> {
-  const res = await fetch(MANIFEST_URL, { cache: 'no-store' })
-  if (!res.ok) throw new Error(`fetch ${MANIFEST_URL} failed: ${res.status}`)
-  return (await res.json()) as FirmwareManifest
 }
 
 /** SHA-256 of `data` as lowercase hex. */
@@ -276,7 +259,7 @@ export const defaultBackend: FlasherBackend = {
   hasWebSerial: () => typeof navigator !== 'undefined' && 'serial' in navigator,
   requestPort: () => navigator.serial.requestPort(),
   fetchBin,
-  fetchManifest,
+  fetchManifest: fetchFirmwareManifest,
   async openSession(port, { baudrate, terminal }) {
     const transport = new Transport(port as never, false)
     // esptool-js's own hard reset never pulses EN, so the board stays in the

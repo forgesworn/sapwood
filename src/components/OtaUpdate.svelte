@@ -11,7 +11,8 @@
   import { device, serialTransport, httpTransport, getFirmwareVersion, disconnect } from '../lib/device.svelte.js'
   import { streamOta, OtaError, OtaStatus } from '../lib/ota.js'
   import { isUpgrade, compareVersions } from '../lib/version.js'
-  import { BOARDS, type FirmwareManifest } from '../lib/flasher'
+  import { BOARDS } from '../lib/flasher'
+  import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets'
   import { bundledFirmwareVersion, firmwareBoardKey } from '../lib/update-check'
   import { usbUpdate, runUsbUpdate, usbUpdateBusy, clearUsbUpdate } from '../lib/usb-update.svelte.js'
   import ResetCallout from './ResetCallout.svelte'
@@ -84,8 +85,7 @@
   onMount(async () => {
     // What firmware ships with this app…
     try {
-      const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-      if (res.ok) available = await res.json()
+      available = await fetchFirmwareManifest()
     } catch { /* not bundled / offline — fall back to the manual picker */ }
 
   })
@@ -109,7 +109,7 @@
   // an omitted ota is treated as capable (legacy manifest).
   const boardMeta = $derived(boardKey ? (available?.boards?.[boardKey] ?? null) : null)
   const otaCapable = $derived(!!boardMeta && boardMeta.ota !== false)
-  const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `/firmware/${BOARD_DIR[boardKey]}/app.bin` : null)
+  const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `${FIRMWARE_ASSETS}/${BOARD_DIR[boardKey]}/app.bin` : null)
   const usbBoard = $derived(BOARDS.find((board) => board.id === boardKey))
 
   async function runUpdate(data: Uint8Array, signature?: Uint8Array) {
