@@ -184,15 +184,17 @@ A signer that is locked after a power cut refuses a new USB manager until it is
 unlocked. Taking a board almost always means unplugging it, so the PIN and phone
 modes stop a thief from taking over management, and no encryption does not.
 
-To close that gap in every mode, turn on **Require the operator key** under
+To narrow that gap, turn on **Require the operator key** under
 Device › After a power cut (firmware with `usb_move_v1`). A new computer then
 needs your operator key as well as the button: restore the operator recovery
 phrase in that browser under Identity › Operator key, then click **Make this
 computer the USB manager**. Changing the setting needs the operator key and the
 button, in both directions, and while it is on the operator itself cannot be
 changed over USB. Keep the operator phrase: without it, only a factory reset
-moves management. The setting stops someone using Sapwood or the cable; it does
-not stop someone who rewrites the firmware of an unsealed board.
+moves management. The setting stops someone using Sapwood or the cable protocol.
+With no encryption it is a deterrent, not a lock: reinstalling an older signed
+firmware over the cable, or rewriting the firmware, gets round it. A PIN or phone
+unlock is what protects the keys themselves.
 
 ## Quick reference: where each control lives
 

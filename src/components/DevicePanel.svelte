@@ -806,9 +806,21 @@
                     A new computer needs your operator key and the button to manage this signer over USB.
                   {:else}
                     The button alone moves USB management to a new computer. Require your operator key as
-                    well, so that someone holding the board cannot take over management, even when it is unlocked.
+                    well, so that someone using Sapwood or the cable cannot take over management while the signer
+                    is unlocked.
                   {/if}
                 </p>
+                {#if currentMode === 'none'}
+                  <p class="hint-sm">
+                    With no encryption this is a deterrent, not a lock: reinstalling an older signed firmware over
+                    the cable gets round it. Unlock with a PIN or a phone to protect the keys themselves.
+                  </p>
+                {:else if currentMode === null}
+                  <p class="hint-sm">
+                    If this signer has no encryption, this is a deterrent, not a lock: reinstalling an older signed
+                    firmware over the cable gets round it.
+                  </p>
+                {/if}
                 {#if !device.usbMove.operatorPubHex}
                   <p class="hint-sm">This signer has no operator key set, so this cannot be turned on.</p>
                 {:else}
