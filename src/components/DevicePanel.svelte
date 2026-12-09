@@ -8,6 +8,7 @@
   import {
     device, serialTransport, httpTransport, bridgeRestart, mgmtRevokeClient,
     relaySetLogQuiet, ensureBridgeAuth, usbDisplayFlip, setDisplayFlip,
+    refreshUsbMoveState, setUsbMoveRequiresOperator,
   } from '../lib/device.svelte.js'
   import {
     deviceSummaryRows, attentionRows, type DeviceSummaryInput, type AttentionRowId,
@@ -491,6 +492,34 @@
     },
   ]
 
+  // --- Moving USB management: the owner's "require the operator key" ---
+  let usbMoveBusy = $state(false)
+  let usbMoveStatus = $state<string | null>(null)
+  $effect(() => {
+    if (modesOpen && overUsb && device.usbMove === null) void refreshUsbMoveState().catch(() => {})
+  })
+  /** With the setting on, every mode needs the operator key as well. */
+  function moveText(mode: { id: UnlockMode; move: string }): string {
+    if (!device.usbMove?.required) return mode.move
+    return mode.id === 'none'
+      ? 'Use your operator key in that browser, then hold its button. The button alone is refused.'
+      : 'Unlock it, use your operator key in that browser, then hold its button. The button alone is refused.'
+  }
+  async function changeUsbMove(on: boolean) {
+    usbMoveBusy = true
+    usbMoveStatus = null
+    try {
+      await setUsbMoveRequiresOperator(on)
+      usbMoveStatus = on
+        ? 'Done. Moving USB management to another computer now needs your operator key and the button.'
+        : 'Done. The button alone can move USB management to another computer again.'
+    } catch (e) {
+      usbMoveStatus = e instanceof Error ? e.message : 'The signer did not change the setting.'
+    } finally {
+      usbMoveBusy = false
+    }
+  }
+
   function switchToMode(i: number) {
     chosenMode = MODES[i].id
     noEncryptionAck = false
@@ -708,7 +737,7 @@
                   </div>
                   <p class="hint-sm"><span class="mode-label">After a power cut:</span> {mode.after}</p>
                   <p class="hint-sm"><span class="mode-label">If someone takes the board:</span> {mode.taken}</p>
-                  <p class="hint-sm"><span class="mode-label">To manage it from a new computer:</span> {mode.move}</p>
+                  <p class="hint-sm"><span class="mode-label">To manage it from a new computer:</span> {moveText(mode)}</p>
                   {#if chosenMode === mode.id && currentMode !== mode.id}
                     <div class="mode-steps" id={`mode-steps-${mode.id}`}>
                       {#if mode.id === 'phone'}
@@ -767,6 +796,36 @@
                 <p class="hint-sm">Over WiFi, Sapwood can tell only from the phones listed to the
                   side. Connect by USB to see whether this browser holds the signer's vault key.</p>
               {/if}
+            {/if}
+            {#if overUsb && device.usbMove?.supported}
+              <div class="usb-move">
+                <h4 class="sub-title">Moving to a new computer</h4>
+                <p class="hint-sm">
+                  {#if device.usbMove.required}
+                    <span class="tag tag--green">Operator key required</span>
+                    A new computer needs your operator key and the button to manage this signer over USB.
+                  {:else}
+                    The button alone moves USB management to a new computer. Require your operator key as
+                    well, so that someone holding the board cannot take over management, even when it is unlocked.
+                  {/if}
+                </p>
+                {#if !device.usbMove.operatorPubHex}
+                  <p class="hint-sm">This signer has no operator key set, so this cannot be turned on.</p>
+                {:else}
+                  <ConfirmButton
+                    label={device.usbMove.required ? 'Allow the button alone' : 'Require the operator key'}
+                    question={device.usbMove.required
+                      ? 'Let the button alone move USB management again? Anyone holding an unlocked board could then take it over.'
+                      : 'Require your operator key to move USB management? Keep its recovery phrase: without it, only a factory reset moves management.'}
+                    confirmLabel="Yes, ask the signer"
+                    busyLabel="Waiting for the button…"
+                    busy={usbMoveBusy}
+                    buttonClass="btn btn-secondary btn-sm"
+                    onconfirm={() => changeUsbMove(!device.usbMove?.required)}
+                  />
+                {/if}
+                {#if usbMoveStatus}<p class="hint-sm status">{usbMoveStatus}</p>{/if}
+              </div>
             {/if}
             <details class="disclosure">
               <summary>Why is there no automatic phone unlock?</summary>

@@ -12,7 +12,9 @@ import {
   buildFirmwareInfo, buildWifiScan, buildDisplayFlip, buildPhoneUnlockCmd,
   buildConnSlotCreate, buildConnSlotList, buildConnSlotRevoke, buildConnSlotUpdate, buildConnSlotUri,
   buildDeriveIdentity, buildProvisionRemove, slotListRefusal,
+  buildUsbMoveChallenge, buildUsbMove, buildUsbMoveSetting, parseUsbMoveChallenge, type UsbMoveChallenge,
 } from './frame.js'
+import { usbMoveDigest, usbMoveSettingDigest, signWithOperator, OPERATOR_REQUIRED_REASON } from './usb-move.js'
 import type { ConnectSlot, ExactClientPolicy, MasterInfo } from './types.js'
 import { policiesEqual, managerClientPolicy, MANAGER_METHODS, MANAGER_SLOT_LABEL } from './client-policy.js'
 import {
@@ -39,7 +41,7 @@ import {
   RelayTransport,
   throwIfSignalAborted,
 } from './relay-transport.js'
-import { getOperatorCandidates } from './op-mgmt.js'
+import { getOperatorCandidates, findStoredOperatorByPubHex } from './op-mgmt.js'
 import {
   clearPendingNetworkHandoff, networkRecoveryRelays, pendingNetworkHandoff,
   rememberDevice, replaceDeviceRelays, savePendingNetworkHandoff, npubShort,
@@ -283,6 +285,9 @@ export const device = $state({
   /** USB-direct: the signer refused this browser's USB pairing because it is
    *  paired to another browser or bridge. Drives the hand-over offer. */
   usbPairingRefused: false,
+  /** USB-direct: the signer's usb_move_v1 state, read by `refreshUsbMoveState`.
+   *  Null until read; `supported: false` for firmware without it. */
+  usbMove: null as { supported: boolean; required: boolean; operatorPubHex: string | null } | null,
   /** HTTP: the bridge answered 401 — it requires an API token we do not have
    *  (or it rejected ours). Drives the token-entry prompt. */
   apiTokenRequired: false,
@@ -354,6 +359,7 @@ serialTransport.on((event: SerialEvent) => {
         device.signerActivity = []
         device.bridgeAuthed = false
         device.usbPairingRefused = false
+        device.usbMove = null
         device.usbProbing = false
         device.usbSilent = false
         device.usbNetworkState = null
@@ -3698,6 +3704,14 @@ export async function replaceUsbPairing(): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Connect the signer by USB cable first.')
   if (device.masters.some(m => m.locked)) throw new Error(USB_HANDOVER_LOCKED)
   const secret = bridgeSecret()
+  // An owner who requires the operator key for this has said so on the
+  // signer; ask first rather than spend a refused button card.
+  const move = await refreshUsbMoveState()
+  if (move?.required) {
+    await operatorUsbMove(secret)
+    await openSessionAfterMove(secret)
+    return
+  }
   device.awaitingButton = 'Hold the button on your signer for 2 seconds when it shows “Set bridge secret?”. This computer then manages it over USB, and the browser or bridge it was paired with no longer can.'
   try {
     const started = Date.now()
@@ -3708,28 +3722,129 @@ export async function replaceUsbPairing(): Promise<void> {
       if (e instanceof Error && /No response from the device/i.test(e.message)) throw new Error(USB_HANDOVER_NOT_HELD)
       throw e
     }
+    if (resp.type !== FrameType.ACK && new TextDecoder().decode(resp.payload) === OPERATOR_REQUIRED_REASON) {
+      // Turned on since we asked: take the operator path instead.
+      device.awaitingButton = null
+      await operatorUsbMove(secret)
+      await openSessionAfterMove(secret)
+      return
+    }
     if (resp.type !== FrameType.ACK) {
       throw new Error(Date.now() - started < IMMEDIATE_REFUSAL_MS ? USB_HANDOVER_REFUSED_AT_ONCE : USB_HANDOVER_NOT_HELD)
     }
-    // A wrong SESSION_AUTH just before (the refusal that brought the owner
-    // here) starts a short cooldown during which even the right secret is
-    // answered 0x01, so wait it out once before calling the hand-over failed.
-    let ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
-    if (ack.payload[0] === 0x01) {
-      await new Promise(r => setTimeout(r, AUTH_COOLDOWN_MS))
-      ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
-    }
-    if (ack.payload[0] !== 0x00) {
-      throw new Error('The signer took the new pairing but did not accept it yet. Disconnect, reconnect and try the action again.')
-    }
-    device.bridgeAuthed = true
-    device.usbPairingRefused = false
-    device.error = null
-    notePairingBackupStale()
+    await openSessionAfterMove(secret)
   } finally {
     device.awaitingButton = null
   }
 }
+
+/** After the signer took `secret` as its USB pairing: open the session. A
+ *  wrong SESSION_AUTH just before (the refusal that brought the owner here)
+ *  starts a short cooldown during which even the right secret is answered
+ *  0x01, so wait it out once before calling the hand-over failed. */
+async function openSessionAfterMove(secret: string): Promise<void> {
+  let ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
+  if (ack.payload[0] === 0x01) {
+    await new Promise(r => setTimeout(r, AUTH_COOLDOWN_MS))
+    ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
+  }
+  if (ack.payload[0] !== 0x00) {
+    throw new Error('The signer took the new pairing but did not accept it yet. Disconnect, reconnect and try the action again.')
+  }
+  device.bridgeAuthed = true
+  device.usbPairingRefused = false
+  device.error = null
+  notePairingBackupStale()
+}
+
+/** Read the signer's usb_move_v1 state over USB (no session needed). Firmware
+ *  without it NACKs, recorded as unsupported. */
+export async function refreshUsbMoveState(): Promise<UsbMoveChallenge | null> {
+  if (device.mode !== 'serial') return null
+  const resp = await serialTransport.sendAndReceive(buildUsbMoveChallenge(), [FrameType.USB_MOVE_CHALLENGE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  if (resp.type !== FrameType.USB_MOVE_CHALLENGE_RESP) {
+    device.usbMove = { supported: false, required: false, operatorPubHex: null }
+    return null
+  }
+  const state = parseUsbMoveChallenge(resp.payload)
+  device.usbMove = { supported: true, required: state.required, operatorPubHex: state.operatorPubHex }
+  return state
+}
+
+/** The operator this browser holds for the signer's `op_mgmt`, or why not. */
+function operatorForSigner(state: UsbMoveChallenge) {
+  if (!state.operatorPubHex) throw new Error(USB_MOVE_NO_OPERATOR)
+  const operator = findStoredOperatorByPubHex(state.operatorPubHex)
+  if (!operator) throw new Error(USB_MOVE_WRONG_OPERATOR)
+  return operator
+}
+
+function usbMoveRefusal(reason: string): Error {
+  if (reason === 'denied') return new Error(USB_HANDOVER_NOT_HELD)
+  if (reason === 'operator signature invalid') return new Error(USB_MOVE_WRONG_OPERATOR)
+  if (reason === 'no operator configured') return new Error(USB_MOVE_NO_OPERATOR)
+  return new Error(`The signer refused${reason ? `: ${reason}` : ''}. If it is locked after a power cut, unlock it first, then try again.`)
+}
+
+/** Send a signed usb_move_v1 request and wait out the button card. */
+async function sendSignedUsbMove(frame: Uint8Array, prompt: string): Promise<void> {
+  device.awaitingButton = prompt
+  try {
+    let resp
+    try {
+      // 60 s: above the signer's 45 s card.
+      resp = await serialTransport.sendAndReceive(frame, [FrameType.ACK, FrameType.NACK], 60_000)
+    } catch (e) {
+      if (e instanceof Error && /No response from the device/i.test(e.message)) throw new Error(USB_HANDOVER_NOT_HELD)
+      throw e
+    }
+    if (resp.type !== FrameType.ACK) throw usbMoveRefusal(new TextDecoder().decode(resp.payload))
+  } finally {
+    device.awaitingButton = null
+  }
+}
+
+/** Move USB management to `secret` with the operator key and a button hold. */
+async function operatorUsbMove(secret: string): Promise<void> {
+  const state = await refreshUsbMoveState()
+  if (!state) throw new Error('This signer\'s firmware cannot move USB management with the operator key. Update it over USB first.')
+  const operator = operatorForSigner(state)
+  const signature = signWithOperator(operator.skHex, usbMoveDigest(state.challenge, hexBytes32(secret)))
+  await sendSignedUsbMove(
+    buildUsbMove(secret, signature),
+    'Hold the button on your signer for 2 seconds when it shows “Move USB manager?”. Your operator key approved the move.',
+  )
+}
+
+/**
+ * Turn "require the operator key to move USB management" on or off. The
+ * signer checks the operator's signature, then asks for its button, in both
+ * directions, so neither a thief nor anyone without the operator phrase can
+ * change it.
+ */
+export async function setUsbMoveRequiresOperator(on: boolean): Promise<void> {
+  if (device.mode !== 'serial') throw new Error('Connect the signer by USB cable first.')
+  const state = await refreshUsbMoveState()
+  if (!state) throw new Error('This signer\'s firmware does not have this setting. Update it over USB first.')
+  const operator = operatorForSigner(state)
+  const signature = signWithOperator(operator.skHex, usbMoveSettingDigest(state.challenge, on))
+  await sendSignedUsbMove(
+    buildUsbMoveSetting(on, signature),
+    on
+      ? 'Hold the button on your signer for 2 seconds when it shows “Require operator to move USB?”.'
+      : 'Hold the button on your signer for 2 seconds when it shows “Allow button-only USB move?”.',
+  )
+  await refreshUsbMoveState()
+}
+
+function hexBytes32(hex: string): Uint8Array {
+  const out = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}
+
+export const USB_MOVE_NO_OPERATOR = 'This signer has no operator key set, so the operator key cannot approve this. Set one under Identity › Operator key first.'
+export const USB_MOVE_WRONG_OPERATOR = 'This signer requires its operator key to move USB management, and this browser does not hold it. Restore the operator recovery phrase under Identity › Operator key, then try again.'
 
 export const USB_HANDOVER_LOCKED = 'The signer is locked after a power cut, and a locked signer refuses a new USB manager. Unlock it first with its PIN or a phone, then try again.'
 export const USB_HANDOVER_NOT_HELD = 'The signer did not get a 2-second hold, so nothing changed. Try again and hold its button when it shows “Set bridge secret?”. A short press refuses.'

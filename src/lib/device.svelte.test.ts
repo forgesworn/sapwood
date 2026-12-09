@@ -120,7 +120,11 @@ import {
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
   refreshSlots, getFirmwareVersion, clientSlotLimit,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
+  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
+import { importOperator } from './op-mgmt.js'
+import { schnorr } from '@noble/curves/secp256k1.js'
+import { usbMoveDigest, usbMoveSettingDigest } from './usb-move.js'
 import { joinedSsid } from './joined-network.js'
 import { kithmootPermissionChanges, KITHMOOT_PRIVATE_PRESET } from './client-permission-upgrade.js'
 import type { KithmootPermissionReview } from './client-permission-upgrade.js'
@@ -4080,6 +4084,7 @@ describe('moving USB management to this browser', () => {
     const queue = [...auths]
     serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array, expect: number[]) => {
       const type = parseFrame(frame)?.type
+      if (type === FrameType.USB_MOVE_CHALLENGE) return { type: FrameType.NACK, payload: new Uint8Array() } // older firmware
       if (type === FrameType.SET_BRIDGE_SECRET) {
         sent.push('set:' + Array.from(parseFrame(frame)!.payload, b => b.toString(16).padStart(2, '0')).join(''))
         return setReply()
@@ -4185,5 +4190,108 @@ describe('a pairing link the signer refuses', () => {
     device.slotUris = { 0: 'bunker://cached' }
     serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.SESSION_ACK, payload: new Uint8Array([0x01]) })
     expect(await mgmtClientUri(0)).toBe('bunker://cached')
+  })
+})
+
+describe('moving USB management with the operator key', () => {
+  const OURS = 'cd'.repeat(32)
+  const OP_SK = '11'.repeat(32)
+  const OP_PUB = Array.from(schnorr.getPublicKey(new Uint8Array(32).fill(0x11)), b => b.toString(16).padStart(2, '0')).join('')
+  const CHALLENGE = new Uint8Array(32).fill(4)
+  const sessionAck = (code: number) => ({ type: FrameType.SESSION_ACK, payload: new Uint8Array([code]) })
+  const nack = (why: string) => ({ type: FrameType.NACK, payload: new TextEncoder().encode(why) })
+  let sent: { type: number; payload: Uint8Array }[] = []
+
+  function challengeReply(required: boolean, operator: string | null = OP_PUB) {
+    const p = new Uint8Array(65)
+    p[0] = (required ? 1 : 0) | (operator ? 2 : 0)
+    p.set(CHALLENGE, 1)
+    if (operator) p.set(operator.match(/../g)!.map(h => parseInt(h, 16)), 33)
+    return { type: FrameType.USB_MOVE_CHALLENGE_RESP, payload: p }
+  }
+
+  function signer(replies: Partial<Record<number, () => unknown>>) {
+    localStorage.setItem('heartwood.bridgeSecret', OURS)
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = false
+    device.usbPairingRefused = true
+    device.masters = []
+    sent = []
+    serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array) => {
+      const f = parseFrame(frame)!
+      sent.push({ type: f.type, payload: f.payload })
+      const reply = replies[f.type]
+      if (!reply) throw new Error('unexpected frame 0x' + f.type.toString(16))
+      return reply()
+    })
+  }
+
+  it('takes the operator path when the owner requires it, and the signature verifies', async () => {
+    importOperator(OP_SK)
+    signer({
+      [FrameType.USB_MOVE_CHALLENGE]: () => challengeReply(true),
+      [FrameType.USB_MOVE]: () => ACK,
+      [FrameType.SESSION_AUTH]: () => sessionAck(0x00),
+    })
+    await replaceUsbPairing()
+    const move = sent.find(m => m.type === FrameType.USB_MOVE)!
+    expect(sent.some(m => m.type === FrameType.SET_BRIDGE_SECRET)).toBe(false)
+    const secret = move.payload.slice(0, 32)
+    expect(Array.from(secret, b => b.toString(16).padStart(2, '0')).join('')).toBe(OURS)
+    expect(schnorr.verify(move.payload.slice(32), usbMoveDigest(CHALLENGE, secret), schnorr.getPublicKey(new Uint8Array(32).fill(0x11)))).toBe(true)
+    expect(device.bridgeAuthed).toBe(true)
+    expect(device.usbMove).toEqual({ supported: true, required: true, operatorPubHex: OP_PUB })
+  })
+
+  it('falls over to the operator path when the button path is refused for it', async () => {
+    importOperator(OP_SK)
+    let asked = 0
+    signer({
+      [FrameType.USB_MOVE_CHALLENGE]: () => challengeReply(asked++ > 0),
+      [FrameType.SET_BRIDGE_SECRET]: () => nack('operator approval required'),
+      [FrameType.USB_MOVE]: () => ACK,
+      [FrameType.SESSION_AUTH]: () => sessionAck(0x00),
+    })
+    await replaceUsbPairing()
+    expect(sent.map(m => m.type)).toEqual([
+      FrameType.USB_MOVE_CHALLENGE, FrameType.SET_BRIDGE_SECRET, FrameType.USB_MOVE_CHALLENGE, FrameType.USB_MOVE, FrameType.SESSION_AUTH,
+    ])
+  })
+
+  it('says to restore the operator phrase when this browser lacks it', async () => {
+    importOperator('22'.repeat(32))
+    signer({ [FrameType.USB_MOVE_CHALLENGE]: () => challengeReply(true) })
+    await expect(replaceUsbPairing()).rejects.toThrow(USB_MOVE_WRONG_OPERATOR)
+    expect(sent.map(m => m.type)).toEqual([FrameType.USB_MOVE_CHALLENGE, FrameType.USB_MOVE_CHALLENGE])
+  })
+
+  it('turns the setting on with a signature over the right direction', async () => {
+    importOperator(OP_SK)
+    let on = false
+    signer({
+      [FrameType.USB_MOVE_CHALLENGE]: () => challengeReply(on),
+      [FrameType.USB_MOVE_SETTING]: () => { on = true; return ACK },
+    })
+    await setUsbMoveRequiresOperator(true)
+    const set = sent.find(m => m.type === FrameType.USB_MOVE_SETTING)!
+    expect(set.payload[0]).toBe(1)
+    expect(schnorr.verify(set.payload.slice(1), usbMoveSettingDigest(CHALLENGE, true), schnorr.getPublicKey(new Uint8Array(32).fill(0x11)))).toBe(true)
+    expect(device.usbMove?.required).toBe(true)
+  })
+
+  it('reports a button not held on the setting card', async () => {
+    importOperator(OP_SK)
+    signer({
+      [FrameType.USB_MOVE_CHALLENGE]: () => challengeReply(false),
+      [FrameType.USB_MOVE_SETTING]: () => nack('denied'),
+    })
+    await expect(setUsbMoveRequiresOperator(true)).rejects.toThrow(USB_HANDOVER_NOT_HELD)
+  })
+
+  it('says older firmware lacks the setting', async () => {
+    signer({ [FrameType.USB_MOVE_CHALLENGE]: () => ({ type: FrameType.NACK, payload: new Uint8Array() }) })
+    await expect(setUsbMoveRequiresOperator(true)).rejects.toThrow(/Update it over USB/)
+    expect(device.usbMove).toEqual({ supported: false, required: false, operatorPubHex: null })
   })
 })
