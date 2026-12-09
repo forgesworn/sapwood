@@ -393,6 +393,7 @@ async function main(): Promise<void> {
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e))
   }
+  await transport.wake()
 
   try {
     switch (command) {

@@ -90,6 +90,12 @@ export const FrameType = {
   // always answered, never silent. Mirrors heartwood-common/src/types.rs.
   NOTE_CMD:               0x70,
   NOTE_RESP:              0x71,
+  // Operator-approved moves of USB management (usb_move_v1; usb-move.ts).
+  // Mirrors heartwood-common/src/types.rs and common/src/usb_move.rs.
+  USB_MOVE_CHALLENGE:      0x72,
+  USB_MOVE_CHALLENGE_RESP: 0x73,
+  USB_MOVE:                0x74,
+  USB_MOVE_SETTING:        0x75,
 } as const
 
 export type FrameTypeValue = (typeof FrameType)[keyof typeof FrameType]
@@ -525,4 +531,49 @@ export function buildBackupExportStreamRequest(version = 1): Uint8Array {
  */
 export function buildBackupImportRequest(payloadJson: string): Uint8Array {
   return buildFrame(FrameType.BACKUP_IMPORT_REQUEST, new TextEncoder().encode(payloadJson))
+}
+
+/** USB_MOVE_CHALLENGE (0x72, empty): what an operator-approved move needs. */
+export function buildUsbMoveChallenge(): Uint8Array {
+  return buildFrame(FrameType.USB_MOVE_CHALLENGE)
+}
+
+/** USB_MOVE (0x74): the new bridge secret (32) and the operator's BIP-340
+ *  signature (64) over `usbMoveDigest(challenge, secret)`. */
+export function buildUsbMove(secretHex: string, signature: Uint8Array): Uint8Array {
+  if (signature.length !== 64) throw new Error('expected a 64-byte signature')
+  const payload = new Uint8Array(96)
+  payload.set(hexToBytes32(secretHex), 0)
+  payload.set(signature, 32)
+  return buildFrame(FrameType.USB_MOVE, payload)
+}
+
+/** USB_MOVE_SETTING (0x75): on (1 byte) and the operator's signature (64)
+ *  over `usbMoveSettingDigest(challenge, on)`. */
+export function buildUsbMoveSetting(on: boolean, signature: Uint8Array): Uint8Array {
+  if (signature.length !== 64) throw new Error('expected a 64-byte signature')
+  const payload = new Uint8Array(65)
+  payload[0] = on ? 1 : 0
+  payload.set(signature, 1)
+  return buildFrame(FrameType.USB_MOVE_SETTING, payload)
+}
+
+export interface UsbMoveChallenge {
+  /** The owner requires the operator key to move USB management. */
+  required: boolean
+  challenge: Uint8Array
+  /** The board's operator pubkey (hex), or null when none is configured. */
+  operatorPubHex: string | null
+}
+
+/** Parse USB_MOVE_CHALLENGE_RESP: [flags][challenge 32][operator 32]. */
+export function parseUsbMoveChallenge(payload: Uint8Array): UsbMoveChallenge {
+  if (payload.length !== 65) throw new Error('malformed USB move challenge')
+  const flags = payload[0]
+  const operator = payload.slice(33)
+  return {
+    required: (flags & 0x01) !== 0,
+    challenge: payload.slice(1, 33),
+    operatorPubHex: (flags & 0x02) !== 0 ? Array.from(operator, b => b.toString(16).padStart(2, '0')).join('') : null,
+  }
 }

@@ -155,6 +155,45 @@ At the command line: `sapwood backup export` writes the encrypted file, and
   any interface. Every key backup above is made at creation or import time. Plan for
   it then. (App-pairing backup is the exception: it can be taken any time over USB.)
 
+## Managing the signer from another computer
+
+Two separate things decide whether a computer can manage the signer:
+
+- **Over WiFi**, the **operator key**. Restore its recovery phrase in the new
+  browser (Identity › Operator key › Restore key) and that browser can manage the
+  signer by its address.
+- **Over USB**, the **USB pairing** (the bridge secret). The signer takes USB
+  management from one browser or bridge at a time. The operator key does not
+  change this.
+
+When a new computer connects over USB, the signer refuses it, and Sapwood offers
+**Make this computer the USB manager**. The signer shows "Set bridge secret?" and
+needs a 2-second button hold. After that the new computer manages it over USB,
+and the browser or bridge it was paired with no longer can. Keys, apps and WiFi
+settings are unchanged.
+
+How much this protects a stolen board depends on **After a power cut**:
+
+| Mode | To manage it from a new computer |
+|------|----------------------------------|
+| Phone unlock | unlock it from your phone, then hold the button |
+| Sapwood or PIN only | unlock it with its PIN, then hold the button |
+| No encryption | hold the button: anyone holding the board can do the same |
+
+A signer that is locked after a power cut refuses a new USB manager until it is
+unlocked. Taking a board almost always means unplugging it, so the PIN and phone
+modes stop a thief from taking over management, and no encryption does not.
+
+To close that gap in every mode, turn on **Require the operator key** under
+Device › After a power cut (firmware with `usb_move_v1`). A new computer then
+needs your operator key as well as the button: restore the operator recovery
+phrase in that browser under Identity › Operator key, then click **Make this
+computer the USB manager**. Changing the setting needs the operator key and the
+button, in both directions, and while it is on the operator itself cannot be
+changed over USB. Keep the operator phrase: without it, only a factory reset
+moves management. The setting stops someone using Sapwood or the cable; it does
+not stop someone who rewrites the firmware of an unsealed board.
+
 ## Quick reference: where each control lives
 
 | You want to… | Go to |

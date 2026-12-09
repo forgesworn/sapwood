@@ -7,7 +7,7 @@
 
 import { FrameStream } from '../src/lib/frame-stream.js'
 import { paceSlices } from '../src/lib/pacing.js'
-import type { Frame, FrameTypeValue } from '../src/lib/frame.js'
+import { buildFirmwareInfo, FrameType, type Frame, type FrameTypeValue } from '../src/lib/frame.js'
 
 /** The slice of node-serialport the transport uses; tests fake this. */
 export interface PortLike {
@@ -112,6 +112,31 @@ export class NodeSerialTransport {
         else resolve(t)
       })
     })
+  }
+
+  /**
+   * Make sure the signer is listening before the first real request. Some
+   * UART-bridge boards (the T-Display) drop the first frame after the port
+   * opens; a request lost that way would time out and close the session. This
+   * sends the read-only FIRMWARE_INFO until one is answered, without the
+   * close-on-timeout of sendAndReceive. Best effort: a signer that never
+   * answers is left for the real request to report.
+   */
+  async wake(attempts = 4, intervalMs = 1500): Promise<boolean> {
+    const probe = buildFirmwareInfo()
+    for (let i = 0; i < attempts && !this.closed; i++) {
+      const answered = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => { unsub(); resolve(false) }, intervalMs)
+        const unsub = this.on((event) => {
+          if (event.kind === 'frame' && event.frame.type === FrameType.FIRMWARE_INFO_RESPONSE) {
+            clearTimeout(timer); unsub(); resolve(true)
+          }
+        })
+        this.write(probe).catch(() => { clearTimeout(timer); unsub(); resolve(false) })
+      })
+      if (answered) return true
+    }
+    return false
   }
 
   /** Subscribe to transport events. Returns an unsubscribe function. */

@@ -288,7 +288,9 @@
   {#if device.error}
     <div class="home-error" role="status">
       <span class="home-error-msg">⚠ {device.error}</span>
-      {#if device.mode === 'serial' && 'serial' in navigator}
+      <!-- Reconnecting cannot fix a refused USB pairing: it is offered as a
+           hand-over (UsbHandover, in the app shell) instead. -->
+      {#if device.mode === 'serial' && 'serial' in navigator && !device.usbPairingRefused}
         <button class="btn btn-warn btn-sm" onclick={reconnect} disabled={reconnecting}>
           {reconnecting ? 'Reconnecting…' : 'Reconnect'}
         </button>

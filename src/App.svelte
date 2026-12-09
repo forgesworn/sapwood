@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UsbHandover from './components/UsbHandover.svelte'
   import ConnectionPicker from './components/ConnectionPicker.svelte'
   import ApiTokenPrompt from './components/ApiTokenPrompt.svelte'
   import PasswordReveal from './components/PasswordReveal.svelte'
@@ -132,6 +133,8 @@
       <p>{device.awaitingButton} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
     </div>
   {/if}
+
+  <UsbHandover />
 
   <!-- A USB re-flash closes the console's connection before it writes, which
        unmounts the device panel holding its progress. Carry it here until a
