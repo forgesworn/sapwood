@@ -280,6 +280,9 @@ export const device = $state({
   connectionGeneration: 0,
   /** USB-direct: true once the bridge session is authenticated (client mgmt allowed). */
   bridgeAuthed: false,
+  /** USB-direct: the signer refused this browser's USB pairing because it is
+   *  paired to another browser or bridge. Drives the hand-over offer. */
+  usbPairingRefused: false,
   /** HTTP: the bridge answered 401 — it requires an API token we do not have
    *  (or it rejected ours). Drives the token-entry prompt. */
   apiTokenRequired: false,
@@ -350,6 +353,7 @@ serialTransport.on((event: SerialEvent) => {
         device.selectedSlot = 0
         device.signerActivity = []
         device.bridgeAuthed = false
+        device.usbPairingRefused = false
         device.usbProbing = false
         device.usbSilent = false
         device.usbNetworkState = null
@@ -3587,7 +3591,17 @@ export function isThisBrowsersUsbPairing(secretHex: string): boolean {
   return /^[0-9a-f]{64}$/.test(ours) && secretHex.toLowerCase() === ours
 }
 
-const WRONG_USB_PAIRING = 'This signer is paired to a different USB browser or bridge. Do not factory-reset it: reconnect with that pairing, or deliberately replace the USB pairing with physical confirmation.'
+export const WRONG_USB_PAIRING = 'This signer is managed over USB from another browser or bridge, so it refused this one. Do not factory-reset it. Use that browser, or make this computer the USB manager: the signer asks for its button.'
+
+/** Make `secretHex` this browser's USB pairing, after it was written to the
+ *  signer some other way (the Advanced bridge-secret box). Without this the
+ *  browser kept presenting its old secret and locked itself out. */
+export function adoptUsbPairing(secretHex: string): void {
+  if (!/^[0-9a-f]{64}$/i.test(secretHex)) throw new Error('The secret must be 64 hex characters (32 bytes).')
+  localStorage.setItem(BRIDGE_SECRET_KEY, secretHex.toLowerCase())
+  device.bridgeAuthed = false
+  device.usbPairingRefused = false
+}
 
 /** Whether this browser holds a USB pairing at all (without creating one). */
 function hasUsbPairing(): boolean {
@@ -3610,8 +3624,10 @@ async function presentUsbPairing(): Promise<'ok' | 'unpaired' | 'wrong'> {
     buildSessionAuth(bridgeSecret()), [FrameType.SESSION_ACK], USB_READ_DEADLINE_MS, USB_READ_RETRY,
   )
   const code = ack.payload[0]
-  if (code === 0x00) { device.bridgeAuthed = true; return 'ok' }
-  return code === 0x02 ? 'unpaired' : 'wrong'
+  if (code === 0x00) { device.bridgeAuthed = true; device.usbPairingRefused = false; return 'ok' }
+  if (code === 0x02) return 'unpaired'
+  device.usbPairingRefused = true
+  return 'wrong'
 }
 
 /** Forget the cached bridge authentication, so the next ensureBridgeAuth asks
@@ -3632,7 +3648,7 @@ export async function ensureBridgeAuth(): Promise<void> {
   const secret = bridgeSecret()
   const ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
   const code = ack.payload[0]
-  if (code === 0x00) { device.bridgeAuthed = true; return }
+  if (code === 0x00) { device.bridgeAuthed = true; device.usbPairingRefused = false; return }
   if (code === 0x02) {
     // No secret on the device yet: this browser pairs itself so only it can
     // manage the signer over USB. Gated by a physical button hold (Web Serial
@@ -3659,8 +3675,65 @@ export async function ensureBridgeAuth(): Promise<void> {
     }
     return
   }
+  device.usbPairingRefused = true
   throw new Error(WRONG_USB_PAIRING)
 }
+
+/** How long the signer refuses SESSION_AUTH after a wrong one (firmware
+ *  `AUTH_FAILURE_COOLDOWN_SECS` is 5), plus slack. */
+const AUTH_COOLDOWN_MS = 5_500
+
+/** A NACK this soon after sending means the signer refused without showing
+ *  its card: it is locked, or a bridge is authenticated on it. */
+const IMMEDIATE_REFUSAL_MS = 3_000
+
+/**
+ * Make this browser the signer's USB manager, replacing whatever browser or
+ * bridge it was paired with. The signer shows "Set bridge secret?" and needs a
+ * 2-second button hold, so the cable alone is not enough. A signer that is
+ * locked after a power cut refuses until it is unlocked, which is what makes
+ * the PIN and phone-unlock modes protect a stolen board.
+ */
+export async function replaceUsbPairing(): Promise<void> {
+  if (device.mode !== 'serial') throw new Error('Connect the signer by USB cable first.')
+  if (device.masters.some(m => m.locked)) throw new Error(USB_HANDOVER_LOCKED)
+  const secret = bridgeSecret()
+  device.awaitingButton = 'Hold the button on your signer for 2 seconds when it shows “Set bridge secret?”. This computer then manages it over USB, and the browser or bridge it was paired with no longer can.'
+  try {
+    const started = Date.now()
+    let resp
+    try {
+      resp = await serialTransport.sendAndReceive(buildSetBridgeSecret(secret), [FrameType.ACK, FrameType.NACK], 35_000)
+    } catch (e) {
+      if (e instanceof Error && /No response from the device/i.test(e.message)) throw new Error(USB_HANDOVER_NOT_HELD)
+      throw e
+    }
+    if (resp.type !== FrameType.ACK) {
+      throw new Error(Date.now() - started < IMMEDIATE_REFUSAL_MS ? USB_HANDOVER_REFUSED_AT_ONCE : USB_HANDOVER_NOT_HELD)
+    }
+    // A wrong SESSION_AUTH just before (the refusal that brought the owner
+    // here) starts a short cooldown during which even the right secret is
+    // answered 0x01, so wait it out once before calling the hand-over failed.
+    let ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
+    if (ack.payload[0] === 0x01) {
+      await new Promise(r => setTimeout(r, AUTH_COOLDOWN_MS))
+      ack = await serialTransport.sendAndReceive(buildSessionAuth(secret), [FrameType.SESSION_ACK], SERIAL_RTT_MS)
+    }
+    if (ack.payload[0] !== 0x00) {
+      throw new Error('The signer took the new pairing but did not accept it yet. Disconnect, reconnect and try the action again.')
+    }
+    device.bridgeAuthed = true
+    device.usbPairingRefused = false
+    device.error = null
+    notePairingBackupStale()
+  } finally {
+    device.awaitingButton = null
+  }
+}
+
+export const USB_HANDOVER_LOCKED = 'The signer is locked after a power cut, and a locked signer refuses a new USB manager. Unlock it first with its PIN or a phone, then try again.'
+export const USB_HANDOVER_NOT_HELD = 'The signer did not get a 2-second hold, so nothing changed. Try again and hold its button when it shows “Set bridge secret?”. A short press refuses.'
+export const USB_HANDOVER_REFUSED_AT_ONCE = 'The signer refused straight away, without asking for its button. Either it is locked after a power cut (unlock it first), or a bridge program is connected to it right now (stop the bridge first).'
 
 // Which relays to embed in a bunker link built over USB. The firmware puts in
 // exactly what the host hands it (there is no read-back of the signer's own
@@ -4205,10 +4278,15 @@ export async function mgmtNostrconnect(params: {
  * A slot URI is reusable and the signer remembers multiple client keys for it.
  */
 export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
+  // The signer's refusal is kept so that, with no cached copy to fall back on,
+  // the owner sees why (a different USB pairing, say) instead of a generic
+  // "could not fetch" that sends them off to create a connection that would
+  // be refused the same way.
+  let refusal: unknown = null
   try {
     if (device.mode === 'serial') return await serialGetUri(slotIndex)
     if (device.mode === 'http') return await httpTransport.getSlotUri(device.selectedSlot, slotIndex)
-  } catch { /* fall through to the cached copy */ }
+  } catch (error) { refusal = error }
   if (device.mode === 'relay' && relayTransport) {
     const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
     let res: Record<string, unknown>
@@ -4233,6 +4311,7 @@ export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: str
   }
   const cached = device.slotUris[slotIndex]
   if (cached) return cached
+  if (refusal instanceof Error && refusal.message) throw refusal
   throw new Error('Could not fetch this connection link from the signer. Refresh the signer or create a fresh connection.')
 }
 

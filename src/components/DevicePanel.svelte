@@ -13,7 +13,7 @@
     deviceSummaryRows, attentionRows, type DeviceSummaryInput, type AttentionRowId,
   } from '../lib/device-summary.js'
   import { FrameType, buildSetPin, buildSetBridgeSecret, buildFactoryReset } from '../lib/frame.js'
-  import { getFirmwareVersion } from '../lib/device.svelte.js'
+  import { getFirmwareVersion, adoptUsbPairing } from '../lib/device.svelte.js'
   import { storageGauge } from '../lib/storage-gauge.js'
   import { describeReset, formatUptime, formatBytes } from '../lib/reset-reason.js'
   import { npubToHex } from '../lib/known-devices.js'
@@ -254,9 +254,14 @@
         [FrameType.ACK, FrameType.NACK],
         60_000,
       )
-      secretStatus = frame.type === FrameType.ACK
-        ? 'Bridge secret set.'
-        : 'The device rejected it. Is a bridge currently authenticated?'
+      if (frame.type === FrameType.ACK) {
+        // The signer now takes USB management from this secret only, so this
+        // browser must present it too, or it would lock itself out.
+        adoptUsbPairing(secretValue)
+        secretStatus = 'Bridge secret set. This browser and any bridge given the same secret can manage the signer over USB.'
+      } else {
+        secretStatus = 'The signer refused it. Either its button was not held for 2 seconds, it is locked after a power cut, or a bridge program is connected to it right now.'
+      }
       secretValue = ''
     } catch (e) {
       secretStatus = e instanceof Error ? e.message : 'Failed'
@@ -458,24 +463,31 @@
     NO_ENCRYPTION_RISK + ((effectivePhoneCount ?? 0) > 0 ? ' Every phone stops being able to unlock it.' : ''),
   )
 
-  const MODES: { id: UnlockMode; name: string; after: string; taken: string }[] = [
+  // `move` is what it takes to manage the signer from another computer over
+  // USB. The firmware replaces the USB pairing after a button hold, and a
+  // signer locked after a power cut refuses until it is unlocked, so the
+  // unlock mode is also the theft protection for management.
+  const MODES: { id: UnlockMode; name: string; after: string; taken: string; move: string }[] = [
     {
       id: 'phone',
       name: 'Phone unlock',
       after: 'Your phone shows a notification. One tap and its screen lock.',
       taken: 'Keys stay sealed unless you tap a prompt you were not expecting.',
+      move: 'Unlock it from your phone, then hold its button. A locked signer refuses a new computer.',
     },
     {
       id: 'sapwood',
       name: 'Sapwood or PIN only',
       after: 'Unlock from Sapwood, or type the PIN over the cable. The slowest recovery.',
       taken: 'Keys stay sealed.',
+      move: 'Unlock it with its PIN, then hold its button. A locked signer refuses a new computer.',
     },
     {
       id: 'none',
       name: 'No encryption',
       after: 'Signs again straight away.',
       taken: 'Every key can be copied off it.',
+      move: 'Hold its button. Anyone holding the board can do the same.',
     },
   ]
 
@@ -696,6 +708,7 @@
                   </div>
                   <p class="hint-sm"><span class="mode-label">After a power cut:</span> {mode.after}</p>
                   <p class="hint-sm"><span class="mode-label">If someone takes the board:</span> {mode.taken}</p>
+                  <p class="hint-sm"><span class="mode-label">To manage it from a new computer:</span> {mode.move}</p>
                   {#if chosenMode === mode.id && currentMode !== mode.id}
                     <div class="mode-steps" id={`mode-steps-${mode.id}`}>
                       {#if mode.id === 'phone'}

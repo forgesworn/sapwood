@@ -119,6 +119,7 @@ import {
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
   refreshSlots, getFirmwareVersion, clientSlotLimit,
+  replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
 } from './device.svelte.js'
 import { joinedSsid } from './joined-network.js'
 import { kithmootPermissionChanges, KITHMOOT_PRIVATE_PRESET } from './client-permission-upgrade.js'
@@ -1460,7 +1461,7 @@ describe('syncIdentityMeta over USB', () => {
 
     it('reports a different pairing after one attempt and sends nothing more', async () => {
       paired([sessionAck(0x01)], [])
-      await expect(syncIdentityMeta()).rejects.toThrow(/paired to a different USB browser/)
+      await expect(syncIdentityMeta()).rejects.toThrow(/managed over USB from another browser or bridge/)
       expect(sent).toEqual(['auth'])
     })
 
@@ -1473,7 +1474,7 @@ describe('syncIdentityMeta over USB', () => {
 
     it('makes no pairing in a browser that has none, and names the other pairing on refusal', async () => {
       paired([], [nackWith('bridge auth required')], { stored: false })
-      await expect(syncIdentityMeta()).rejects.toThrow(/paired to a different USB browser/)
+      await expect(syncIdentityMeta()).rejects.toThrow(/managed over USB from another browser or bridge/)
       expect(sent).toEqual(['ping', 'card'])
       expect(localStorage.getItem('heartwood.bridgeSecret')).toBeNull()
     })
@@ -1542,7 +1543,7 @@ describe('identity card auto-sync on serial master list', () => {
     })
 
     emitMasterList([master])
-    await vi.waitFor(() => expect(device.logs.join('\n')).toContain('identity card sync failed: This signer is paired to a different USB browser'))
+    await vi.waitFor(() => expect(device.logs.join('\n')).toContain('identity card sync failed: This signer is managed over USB from another browser or bridge'))
     for (let i = 0; i < 4; i++) {
       emitMasterList([master])
       await new Promise((r) => setTimeout(r, 0))
@@ -4059,5 +4060,130 @@ describe('paged app list', () => {
     await expect(mgmtCreateClient('é'.repeat(33), policy)).rejects.toThrow(/64 bytes/)
     await expect(mgmtUpdateClient(0, { label: '🙂'.repeat(17) })).rejects.toThrow(/64 bytes/)
     expect(serialMock.sendAndReceive).not.toHaveBeenCalled()
+  })
+})
+
+describe('moving USB management to this browser', () => {
+  const OURS = 'cd'.repeat(32)
+  const sessionAck = (code: number) => ({ type: FrameType.SESSION_ACK, payload: new Uint8Array([code]) })
+  const NACK_FRAME = { type: FrameType.NACK, payload: new Uint8Array() }
+  let sent: string[] = []
+
+  function signer(setReply: () => Promise<unknown> | unknown, auths: unknown[]) {
+    localStorage.setItem('heartwood.bridgeSecret', OURS)
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = false
+    device.usbPairingRefused = true
+    device.masters = []
+    sent = []
+    const queue = [...auths]
+    serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array, expect: number[]) => {
+      const type = parseFrame(frame)?.type
+      if (type === FrameType.SET_BRIDGE_SECRET) {
+        sent.push('set:' + Array.from(parseFrame(frame)!.payload, b => b.toString(16).padStart(2, '0')).join(''))
+        return setReply()
+      }
+      if (expect.includes(FrameType.SESSION_ACK)) { sent.push('auth'); return queue.shift() ?? sessionAck(0x00) }
+      throw new Error('unexpected frame')
+    })
+  }
+
+  it('sends this browser\'s own pairing, then opens the session with it', async () => {
+    signer(() => ACK, [sessionAck(0x00)])
+    await replaceUsbPairing()
+    expect(sent).toEqual(['set:' + OURS, 'auth'])
+    expect(device.bridgeAuthed).toBe(true)
+    expect(device.usbPairingRefused).toBe(false)
+    expect(device.awaitingButton).toBeNull()
+  })
+
+  it('asks for the button while the signer waits', async () => {
+    let shown: string | null = null
+    signer(() => { shown = device.awaitingButton; return ACK }, [sessionAck(0x00)])
+    await replaceUsbPairing()
+    expect(shown).toMatch(/Set bridge secret\?/)
+  })
+
+  it('waits out the cooldown a refused attempt left, once', async () => {
+    vi.useFakeTimers()
+    try {
+      signer(() => ACK, [sessionAck(0x01), sessionAck(0x00)])
+      const done = replaceUsbPairing()
+      await vi.advanceTimersByTimeAsync(6_000)
+      await done
+      expect(sent).toEqual(['set:' + OURS, 'auth', 'auth'])
+      expect(device.bridgeAuthed).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('says the button was not held when the signer refuses after its window', async () => {
+    vi.useFakeTimers()
+    try {
+      signer(async () => { await new Promise(r => setTimeout(r, 30_000)); return NACK_FRAME }, [])
+      const done = replaceUsbPairing()
+      const check = expect(done).rejects.toThrow(USB_HANDOVER_NOT_HELD)
+      await vi.advanceTimersByTimeAsync(31_000)
+      await check
+      expect(device.bridgeAuthed).toBe(false)
+      expect(device.usbPairingRefused).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('says it is locked or bridged when the signer refuses without asking', async () => {
+    signer(() => NACK_FRAME, [])
+    await expect(replaceUsbPairing()).rejects.toThrow(USB_HANDOVER_REFUSED_AT_ONCE)
+    expect(sent).toEqual(['set:' + OURS])
+  })
+
+  it('does not ask a locked signer at all', async () => {
+    signer(() => ACK, [])
+    device.masters = [{ slot: 0, label: 'a', npub: 'npub1x', locked: true } as MasterInfo]
+    await expect(replaceUsbPairing()).rejects.toThrow(USB_HANDOVER_LOCKED)
+    expect(sent).toEqual([])
+  })
+
+  it('refuses without a cable', async () => {
+    device.mode = 'relay'
+    await expect(replaceUsbPairing()).rejects.toThrow(/USB cable/)
+  })
+})
+
+describe('adopting a bridge secret set from this browser', () => {
+  it('makes it this browser\'s pairing, so the browser is not locked out', () => {
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    device.bridgeAuthed = true
+    device.usbPairingRefused = true
+    adoptUsbPairing('EF'.repeat(32))
+    expect(localStorage.getItem('heartwood.bridgeSecret')).toBe('ef'.repeat(32))
+    expect(device.bridgeAuthed).toBe(false)
+    expect(device.usbPairingRefused).toBe(false)
+  })
+
+  it('rejects a malformed secret and keeps the old one', () => {
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    expect(() => adoptUsbPairing('xyz')).toThrow(/64 hex/)
+    expect(localStorage.getItem('heartwood.bridgeSecret')).toBe('ab'.repeat(32))
+  })
+})
+
+describe('a pairing link the signer refuses', () => {
+  it('reports the signer\'s reason, not a generic failure', async () => {
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = false
+    serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.SESSION_ACK, payload: new Uint8Array([0x01]) })
+    await expect(mgmtClientUri(0)).rejects.toThrow(/managed over USB from another browser or bridge/)
+    expect(device.usbPairingRefused).toBe(true)
+  })
+
+  it('still prefers a cached link when there is one', async () => {
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = false
+    device.slotUris = { 0: 'bunker://cached' }
+    serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.SESSION_ACK, payload: new Uint8Array([0x01]) })
+    expect(await mgmtClientUri(0)).toBe('bunker://cached')
   })
 })

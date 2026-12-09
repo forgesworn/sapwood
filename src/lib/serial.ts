@@ -145,9 +145,7 @@ export class SerialTransport {
           await port.open({ baudRate, bufferSize: 4096 })
         } catch (openErr) {
           const msg = openErr instanceof Error ? openErr.message : String(openErr)
-          if (msg.includes('Failed to open')) {
-            throw new Error('The device port is busy. Unplug the device, plug it back in, then try again.')
-          }
+          if (msg.includes('Failed to open')) throw new Error(portOpenFailedMessage(navigator.userAgent))
           throw openErr
         }
       }
@@ -489,3 +487,17 @@ export const transport = new SerialTransport()
 // attempt — a new tab, the CLI, esptool — fails with "port is busy" until the
 // device is physically unplugged.
 releasePortsOnUnload()
+
+/**
+ * Chrome reports a port another program holds and a port the operating system
+ * will not let this user open with the same "Failed to open serial port", so
+ * the message names both. On Linux the second is common: the port belongs to
+ * the `dialout` group, and unplugging never fixes that.
+ */
+export function portOpenFailedMessage(userAgent: string): string {
+  const busy = 'Could not open the signer\'s port. Another program may be using it: close other Sapwood tabs, the CLI or a bridge, or unplug the signer and plug it back in.'
+  if (/Linux/i.test(userAgent) && !/Android/i.test(userAgent)) {
+    return busy + ' On Linux your user may also lack permission: run "sudo usermod -aG dialout $USER", then log out and back in.'
+  }
+  return busy
+}
