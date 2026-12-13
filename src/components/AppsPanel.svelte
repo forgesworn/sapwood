@@ -606,7 +606,9 @@
               {:else}
                 <span class="app-pk waiting">waiting for the app to connect</span>
               {/if}
-              <span class="app-pk">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
+              {#if describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}
+                <span class="app-pk">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
+              {/if}
             </div>
             <div class="app-actions">
               {#if slot.signing_approved}
@@ -646,15 +648,18 @@
           </div>
 
           {#if uriForSlot === slot.slot_index && uriValue && bunkerHasRelay(uriValue)}
-            <PairingIdentity {slot} bind:uri={uriValue} />
-            <PairingQr uri={uriValue} />
-            <div class="uri-box">
-              <code>{uriValue}</code>
-              <button class="btn btn-secondary btn-sm" onclick={() => copy(uriValue, `slot-${slot.slot_index}`)}>
-                {copied === `slot-${slot.slot_index}` ? 'Copied ✓' : 'Copy'}
-              </button>
-            </div>
-            <p class="hint-sm slot-uri-note">This link is reusable for this app slot. The signer remembers each client key that connects with it.</p>
+            <PairingIdentity {slot} uri={uriValue}>
+              {#snippet children(link)}
+                <PairingQr uri={link} />
+                <div class="uri-box">
+                  <code>{link}</code>
+                  <button class="btn btn-secondary btn-sm" onclick={() => copy(link, `slot-${slot.slot_index}`)}>
+                    {copied === `slot-${slot.slot_index}` ? 'Copied ✓' : 'Copy'}
+                  </button>
+                </div>
+                <p class="hint-sm slot-uri-note">This link is reusable for this app slot. The signer remembers each client key that connects with it.</p>
+              {/snippet}
+            </PairingIdentity>
           {:else if uriForSlot === slot.slot_index && uriValue}
             <div class="link-gone">
               <p class="warn-text no-gap">This link names no relay, so a remote app cannot reach the

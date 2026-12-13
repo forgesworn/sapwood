@@ -88,7 +88,8 @@ export interface PendingClientInfo {
 export type HttpEvent =
   | { kind: 'connected'; port: string }
   | { kind: 'disconnected' }
-  | { kind: 'frame'; frame: Frame }
+  /** `masterSlot` says which identity an app list is for. */
+  | { kind: 'frame'; frame: Frame; masterSlot?: number }
   | { kind: 'pending-clients'; clients: PendingClientInfo[] }
   | { kind: 'log'; line: string }
   | { kind: 'error'; message: string }
@@ -480,6 +481,7 @@ export class HttpTransport {
         this.emit({
           kind: 'frame',
           frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
+          masterSlot: slot,
         })
         return
       }
@@ -495,6 +497,7 @@ export class HttpTransport {
           this.emit({
             kind: 'frame',
             frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
+            masterSlot: slot,
           })
           return
         }
@@ -520,6 +523,7 @@ export class HttpTransport {
       this.emit({
         kind: 'frame',
         frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(slots)) },
+        masterSlot: slot,
       })
       // Emit pending clients separately.
       const pending: PendingClientInfo[] = Object.entries(data.pending ?? {}).map(([pubkey, info]) => ({

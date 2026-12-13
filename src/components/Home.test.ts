@@ -169,11 +169,14 @@ describe('Home', () => {
     render(Home)
     expect(screen.getByText('Uses work (persona).')).toBeTruthy()
     const card = screen.getByText('Unknown').closest('.app-card') as HTMLElement
-    expect(within(card).getByText(/Persona not recorded/)).toBeTruthy()
+    expect(within(card).getByText(/^Uses master, unless it was paired with a persona/)).toBeTruthy()
 
     await fireEvent.click(within(card).getByText('Copy link'))
     expect(copyText).not.toHaveBeenCalled()
     const pick = await within(card).findByLabelText('This link connects as')
+    expect((pick as HTMLSelectElement).value).toBe('')
+    expect(within(card).queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+    expect(within(card).queryByText('Copy pairing link')).toBeNull()
     await fireEvent.change(pick, { target: { value: PERSONA } })
     await fireEvent.click(within(card).getByText('Copy pairing link'))
     expect(copyText).toHaveBeenCalledWith(`bunker://${PERSONA}?relay=wss%3A%2F%2Fr&secret=s`)

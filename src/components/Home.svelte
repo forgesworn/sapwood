@@ -132,7 +132,7 @@
     // Nobody can say which persona the link should name but the owner, so show
     // the choice instead of copying a link that may be wrong.
     const app = appIdentity(slot, device.masters, device.selectedSlot)
-    if (app.choices.length > 1 && !linkIdentity(app)) {
+    if (app.choices.length > 0 && !linkIdentity(app)) {
       linkPanel = { slot: slot.slot_index, view: 'qr' }
       return
     }
@@ -597,7 +597,9 @@
                   <span class="app-badge waiting">waiting</span>
                 {/if}
               </span>
-              <span class="app-state">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
+              {#if describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}
+                <span class="app-state">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
+              {/if}
               <span class="app-state">
                 {#if !slot.current_pubkey}
                   Waiting for the app to connect with the link.

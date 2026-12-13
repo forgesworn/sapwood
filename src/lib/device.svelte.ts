@@ -414,7 +414,7 @@ httpTransport.on((event: HttpEvent) => {
       }
       break
     case 'frame':
-      handleFrame(event.frame)
+      handleFrame(event.frame, event.masterSlot)
       break
     case 'pending-clients':
       device.pendingClients = event.clients
@@ -432,7 +432,7 @@ httpTransport.on((event: HttpEvent) => {
   }
 })
 
-function handleFrame(frame: { type: number; payload: Uint8Array }) {
+function handleFrame(frame: { type: number; payload: Uint8Array }, masterSlot?: number) {
   const decoder = new TextDecoder()
   switch (frame.type) {
     case FrameType.PROVISION_LIST_RESPONSE:
@@ -451,9 +451,11 @@ function handleFrame(frame: { type: number; payload: Uint8Array }) {
       break
     case 0x43: // CONNSLOT_LIST_RESP
       try {
-        // Only a whole list (a bare array) lands here. A page of a paged list
-        // is `{clients, next}`: its walker owns it, and one page must never
-        // stand in for the whole list.
+        // A list does not say which identity it is for. Over USB only the
+        // request that asked knows, so `refreshSlots` takes the answer itself;
+        // the bridge says. A late list for another identity is dropped.
+        if (device.mode === 'serial') break
+        if (masterSlot !== undefined && masterSlot !== device.selectedSlot) break
         const parsed: unknown = JSON.parse(decoder.decode(frame.payload))
         if (Array.isArray(parsed)) device.slots = parsed as ConnectSlot[]
       } catch {
@@ -1425,6 +1427,8 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
   const generation = device.connectionGeneration
   const authorityEpoch = relayAuthorityEpoch
   const run = ++relayRefreshRun
+  // The identity whose apps this run lists, once it has asked.
+  let listed: number | null = null
   relayRefreshing = true
   try {
     const raw = prefetchedStatus ?? await current.request('get_status', {}, RELAY_STATUS_TIMEOUT_MS)
@@ -1498,6 +1502,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     // kept unless every page arrived; any other board gets the request it
     // always did.
     let clients: Array<Record<string, unknown>>
+    listed = device.selectedSlot
     if (relaySupportsPagedList()) {
       clients = await walkRelayClients(
         current, relayMgmtTarget(),
@@ -1508,6 +1513,8 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
       clients = (res.clients as Array<Record<string, unknown>>) ?? []
     }
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
+    // Another identity was chosen meanwhile: this list is not its list.
+    if (device.selectedSlot !== listed) return
     // Slot URIs are reusable credentials and numeric indices compact on revoke.
     // Never carry an index-keyed cache across a fresh authoritative listing;
     // remote reissue below is fingerprint-bound and can safely fetch it again.
@@ -1558,7 +1565,13 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     device.error = message
     logRelayRefreshIssue(message)
   } finally {
-    if (relayRefreshRun === run) relayRefreshing = false
+    if (relayRefreshRun === run) {
+      relayRefreshing = false
+      // The refresh asked for on switching identity was turned away while this
+      // one ran, so run it now rather than leaving it to the next poll.
+      if (listed !== null && device.selectedSlot !== listed
+        && relayRefreshIsCurrent(current, generation, authorityEpoch)) void relayRefresh()
+    }
   }
 }
 
@@ -3568,20 +3581,14 @@ export async function refreshSlots(slot?: number) {
   }
   const s = slot ?? device.selectedSlot
   if (device.mode === 'serial') {
-    // CONNSLOT_LIST needs no bridge auth (secrets redacted). A board that
-    // pages its list is walked and awaited, so device.slots only ever holds a
-    // whole list. Any other board keeps the fire-and-forget request; its 0x43
-    // response is parsed into device.slots by handleFrame.
+    // CONNSLOT_LIST needs no bridge auth (secrets redacted). The whole list is
+    // awaited, paged or not, so device.slots never holds part of one, nor a
+    // slow answer for an identity that is no longer selected.
     try {
-      if (usbPagingApplies(await usbClientSlotLimit())) {
-        const generation = device.connectionGeneration
-        const entries = await serialListSlots(s)
-        // Nor may a slow answer for one identity stand in for the next one's.
-        if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
-          device.slots = entries as ConnectSlot[]
-        }
-      } else {
-        await serialTransport.write(buildConnSlotList(s))
+      const generation = device.connectionGeneration
+      const entries = await serialListSlots(s)
+      if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
+        device.slots = entries as ConnectSlot[]
       }
     } catch (e) {
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
@@ -4011,7 +4018,7 @@ const HOLD_TIMEOUT_MS = 45_000
  *  the result. Secrets are redacted in the response, so no session is needed. */
 async function serialFetchSlots(masterSlot: number): Promise<ConnectSlot[]> {
   const slots = await serialListSlots(masterSlot) as ConnectSlot[]
-  device.slots = slots
+  if (device.selectedSlot === masterSlot) device.slots = slots
   return slots
 }
 
@@ -4182,7 +4189,7 @@ export async function ensureSapwoodPairing(): Promise<string> {
   )
   if (existing) {
     if (!MANAGER_METHODS.every((method) => existing.allowed_methods.includes(method))) {
-      await serialUpdateClient(existing.slot_index, managerClientPolicy())
+      await serialUpdateClient(existing.slot_index, managerClientPolicy(), existing.label)
     }
     localStorage.setItem(
       pairingKey(masterHex),
@@ -4793,6 +4800,7 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
           }
         : undefined
 
+    let refused: Error | null = null
     try {
       if (ctx.mode === 'serial') {
         const resp = await whileAwaitingHold(holdPrompt(updateCard(snapshot.label)), () => serialTransport.sendAndReceive(
@@ -4801,7 +4809,10 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
           HOLD_TIMEOUT_MS,
         ))
         assertContext()
-        if (resp.type === FrameType.NACK) throw new Error(`${what} denied by device`)
+        if (resp.type === FrameType.NACK) {
+          refused = new Error(`${what}: ${holdRefusal(resp.payload)}`)
+          throw refused
+        }
       } else if (ctx.mode === 'relay') {
         const transport = ctx.transport
         if (!transport) throw new Error('Relay transport missing')
@@ -4812,7 +4823,7 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
         throw new Error(`${what} requires serial or relay connection`)
       }
     } catch (err) {
-      if (err instanceof Error && err.message === `${what} denied by device`) throw err
+      if (refused) throw refused
       throw new Error(`${what} may have applied; refresh review before retrying`)
     }
 

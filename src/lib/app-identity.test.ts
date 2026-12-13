@@ -21,12 +21,16 @@ describe('which identity an app uses', () => {
     expect(linkIdentity(app)?.hex).toBe(WORK)
   })
   it('names a binding to another identity on the signer, or to one it no longer has', () => {
-    expect(describeAppIdentity(of({ bound_identity: 'd'.repeat(64) }))).toBe('Uses other.')
-    expect(describeAppIdentity(of({ bound_identity: 'e'.repeat(64) }))).toBe('Uses identity eeeeeeee….')
+    for (const [hex, name] of [['d'.repeat(64), 'other'], ['e'.repeat(64), 'identity eeeeeeee…']] as const) {
+      const app = of({ bound_identity: hex })
+      expect(describeAppIdentity(app)).toBe(`Paired with ${name}, which is no longer one of this identity’s personas.`)
+      // A link naming it would reach nobody, so the owner must choose.
+      expect(linkIdentity(app)).toBeNull()
+    }
   })
   it('says so when none is recorded, and guesses no link', () => {
     const app = of()
-    expect(describeAppIdentity(app)).toMatch(/Persona not recorded/)
+    expect(describeAppIdentity(app)).toBe('Uses main, unless it was paired with a persona before Sapwood recorded them.')
     expect(linkIdentity(app)).toBeNull()
     expect(app.choices.map((c) => c.label)).toEqual(['main', 'work', 'play'])
   })
@@ -45,7 +49,8 @@ describe('which identity an app uses', () => {
   })
   it('is certain when the identity has no personas', () => {
     const app = of({}, [row(MAIN, 'main')])
-    expect(describeAppIdentity(app)).toBe('Uses main.')
+    expect(describeAppIdentity(app)).toBe('')
     expect(linkIdentity(app)?.hex).toBe(MAIN)
+    expect(describeAppIdentity(of({}, [row(MAIN, 'main'), row('d'.repeat(64), 'other', false, 1)]))).toBe('Uses main.')
   })
 })

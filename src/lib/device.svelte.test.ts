@@ -298,9 +298,16 @@ describe('signer hold prompts over USB', () => {
     const created = await mgmtCreateClient('Damus', policy, persona)
     expect(updates).toEqual([expect.objectContaining({ slot_index: 3, bound_identity: persona })])
 
+    device.selectedSlot = 0
+    const main = { slot: 0, label: 'main', mode: 1, npub: 'a'.repeat(64) } as MasterInfo
+    device.masters = [main, { ...main, label: 'work', npub: persona, persona: true }]
     device.slots = [{ slot_index: 3, label: 'Damus', bound_identity: persona } as ConnectSlot]
     expect(await mgmtClientUri(3)).toBe(created.bunker_uri)
     expect(created.bunker_uri).toContain(`bunker://${persona}?`)
+
+    // Once the persona is removed nothing answers for it, so never name it.
+    device.masters = [main]
+    expect(await mgmtClientUri(3)).toContain(`bunker://${'a'.repeat(64)}?`)
   })
 
   it('clears the prompt when the cable goes mid-hold', async () => {
@@ -2921,7 +2928,7 @@ describe('identity card auto-sync on serial master list', () => {
     try {
       const review = kmReview(before, { mode: 'serial', masterSlot: 0 })
       await expect(mgmtApplyPresetPermissions(review)).rejects.toThrow(
-        /KithMoot private rooms permission update denied by device/,
+        /KithMoot private rooms permission update: Not approved on the signer/,
       )
       expect(updateSent).toBe(1)
       // Only the pre-read happened; a denied write must not trigger a verifying read.
@@ -4039,13 +4046,71 @@ describe('paged app list', () => {
     device.connected = true
     device.selectedSlot = 4
     device.maxClientSlots = 16
-    serialMock.write.mockResolvedValue(undefined)
-    serialMock.write.mockClear()
+    serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.CONNSLOT_LIST_RESP, payload: enc(usbSlots([0, 1])) })
     await refreshSlots()
-    expect(serialMock.write).toHaveBeenCalledTimes(1)
-    expect(serialMock.write.mock.calls[0]![0]).toEqual(buildConnSlotList(4))
-    expect([...parseFrame(serialMock.write.mock.calls[0]![0] as Uint8Array).payload]).toEqual([4])
-    expect(serialMock.sendAndReceive).not.toHaveBeenCalled()
+    expect(serialMock.sendAndReceive).toHaveBeenCalledTimes(1)
+    const sent = serialMock.sendAndReceive.mock.calls[0]![0] as Uint8Array
+    expect(sent).toEqual(buildConnSlotList(4))
+    expect([...parseFrame(sent).payload]).toEqual([4])
+    expect(device.slots).toHaveLength(2)
+  })
+
+  it.each([16, 32])('USB: a slow list for the last identity never lands under the next one (cap %i)', async (cap) => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 0
+    device.maxClientSlots = cap
+    const slow = { type: FrameType.CONNSLOT_LIST_RESP, payload: enc(usbSlots([0, 1, 2])) }
+    let answer!: (frame: unknown) => void
+    serialMock.sendAndReceive.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+    const pending = refreshSlots()
+    await Promise.resolve()
+    forgetSlotsUnless(1)
+    device.selectedSlot = 1
+    for (const fn of serialMock.listeners) fn({ kind: 'frame', frame: slow })
+    answer(slow)
+    await pending
+    expect(device.slots).toEqual([])
+  })
+
+  it('relay: switching identity mid-refresh drops the old list and fetches the new one at once', async () => {
+    const { pubHex } = freshMaster()
+    const other = freshMaster().pubHex
+    resolveMock.mockResolvedValue(new Map())
+    let hold: Promise<void> | null = null
+    relayRequestMock.mockImplementation(async (method: unknown, _params: unknown, _timeout: unknown, target: unknown) => {
+      if (method === 'get_status') return status(pubHex)
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_identities') {
+        return { identities: [
+          { kind: 'master', slot: 0, label: 'one', npub_hex: pubHex, addressed: true },
+          { kind: 'master', slot: 1, label: 'two', npub_hex: other, addressed: false },
+        ] }
+      }
+      if (method === 'list_clients') {
+        if (target === other) return { clients: [summary(7)] }
+        await hold
+        return { clients: [summary(1), summary(2)] }
+      }
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots.map((s) => s.slot_index)).toEqual([1, 2])
+      let release!: () => void
+      hold = new Promise((done) => { release = done })
+      const before = relayRequestMock.mock.calls.filter((c) => c[0] === 'list_clients').length
+      const pending = refreshSlots()
+      await vi.waitFor(() => expect(relayRequestMock.mock.calls.filter((c) => c[0] === 'list_clients').length).toBe(before + 1))
+      forgetSlotsUnless(1)
+      device.selectedSlot = 1
+      await refreshSlots(1) // turned away: one is already running
+      release()
+      await pending
+      await vi.waitFor(() => expect(device.slots.map((s) => s.slot_index)).toEqual([7]))
+    } finally {
+      await disconnect()
+    }
   })
 
   it('USB: a bare array answer to a page request (firmware that ignored the cursor) ends the walk', async () => {
@@ -4113,7 +4178,8 @@ describe('paged app list', () => {
     expect(device.maxClientSlots).toBeNull()
     const infoReads = serialMock.sendAndReceive.mock.calls.filter((c) => parseFrame(c[0] as Uint8Array).type === FrameType.FIRMWARE_INFO)
     expect(infoReads).toHaveLength(1)
-    expect(serialMock.write.mock.calls.map((c) => [...parseFrame(c[0] as Uint8Array).payload])).toEqual([[6], [6]])
+    const lists = serialMock.sendAndReceive.mock.calls.map((c) => parseFrame(c[0] as Uint8Array)).filter((f) => f.type === FrameType.CONNSLOT_LIST)
+    expect(lists.map((f) => [...f.payload])).toEqual([[6], [6]])
   })
 
   it('USB: a board that fills 32 slots is reported full with its own number', async () => {

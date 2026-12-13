@@ -14,7 +14,7 @@
   const identity = device.selectedSlot
   let uri = $state('')
   let error = $state('')
-  let copied = $state(false)
+  let copied = $state('')
 
   $effect(() => {
     if (!device.connected || device.connectionGeneration !== generation || device.selectedSlot !== identity) onclose()
@@ -33,8 +33,8 @@
     return () => { active = false }
   })
 
-  async function copy() {
-    copied = await copyText(uri)
+  async function copy(link: string) {
+    copied = await copyText(link) ? link : ''
     if (!copied) error = 'Could not copy the link. Scan the QR code instead.'
   }
 </script>
@@ -51,16 +51,18 @@
     <li>Return to the app and retry the action that failed. Signing in alone does not prove it can decrypt.</li>
   </ol>
   <p>This reuses the existing connection and its permissions. You do not need to disconnect it first.</p>
-  {:else if uri}
-  <p>Scan this in the app, or copy the link. Showing it again does not change the pairing.</p>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if uri}
-    <PairingIdentity {slot} bind:uri />
-    <PairingQr {uri} />
-    {#if !instructions}<div class="uri-box"><code>{uri}</code></div>{/if}
-    <button class="btn btn-secondary btn-sm" onclick={copy}>{copied ? 'Pairing link copied' : 'Copy pairing link'}</button>
-    <p class="hint">Keep this link private: it contains the connection's pairing secret.</p>
+    <PairingIdentity {slot} {uri}>
+      {#snippet children(link)}
+        {#if !instructions}<p>Scan this in the app, or copy the link. Showing it again does not change the pairing.</p>{/if}
+        <PairingQr uri={link} />
+        {#if !instructions}<div class="uri-box"><code>{link}</code></div>{/if}
+        <button class="btn btn-secondary btn-sm" onclick={() => copy(link)}>{copied === link ? 'Pairing link copied' : 'Copy pairing link'}</button>
+        <p class="hint">Keep this link private: it contains the connection's pairing secret.</p>
+      {/snippet}
+    </PairingIdentity>
   {:else if !error}
     <p role="status">Getting the existing pairing link…</p>
   {/if}
