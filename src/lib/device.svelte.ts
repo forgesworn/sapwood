@@ -417,7 +417,9 @@ httpTransport.on((event: HttpEvent) => {
       handleFrame(event.frame, event.masterSlot)
       break
     case 'pending-clients':
-      device.pendingClients = event.clients
+      // Approving one acts on the selected identity, so a late answer for
+      // another identity must never be listed under it.
+      if (device.mode === 'http' && event.masterSlot === device.selectedSlot) device.pendingClients = event.clients
       break
     case 'log':
       addLog(event.line)
@@ -441,7 +443,9 @@ function handleFrame(frame: { type: number; payload: Uint8Array }, masterSlot?: 
         // A selection carried over from another signer must not silently target
         // a different identity's slot table here.
         if (!device.masters.some((m) => m.slot === device.selectedSlot)) {
-          device.selectedSlot = device.masters[0]?.slot ?? 0
+          const next = device.masters[0]?.slot ?? 0
+          forgetSlotsUnless(next)
+          device.selectedSlot = next
         }
         // Knowing the master npub is all we need to dress the signer's screen.
         void autoSyncIdentityMeta()
@@ -3564,13 +3568,14 @@ export async function refreshMasters() {
   }
 }
 
-/** Drop the app list when another identity is chosen. Slots are numbered per
+/** Drop the app list and waiting apps when another identity is chosen. Slots are numbered per
  *  identity, so a row or cached link left over from the last one would act on
  *  a different app. Call before changing `selectedSlot`. */
 export function forgetSlotsUnless(slot: number): void {
   if (device.selectedSlot === slot) return
   device.slots = []
   device.slotUris = {}
+  device.pendingClients = []
 }
 
 export async function refreshSlots(slot?: number) {
@@ -4059,42 +4064,45 @@ async function serialListSlots(masterSlot: number): Promise<unknown[]> {
 /** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
 export async function serialCreateClient(
   label: string,
+  ms = device.selectedSlot,
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number }> {
   await ensureBridgeAuth()
-  const ms = device.selectedSlot
   const resp = await serialTransport.sendAndReceive(buildConnSlotCreate(ms, label), [FrameType.CONNSLOT_CREATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
   if (resp.type !== FrameType.CONNSLOT_CREATE_RESP) throw new SlotCreateError(new TextDecoder().decode(resp.payload).trim())
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as { slot_index: number; secret: string }
-  const bunker_uri = await serialGetUri(info.slot_index).catch(() => '')
+  const bunker_uri = await serialGetUri(info.slot_index, ms).catch(() => '')
   await refreshSlots()
   notePairingBackupStale()
   return { bunker_uri, secret: info.secret, signing_approved: false, slot_index: info.slot_index }
 }
 
+// `master` is fixed when each of these is called: slots are numbered per
+// identity, so one chosen while the signer is busy has a different app there.
+
 /** Revoke a client slot over USB. */
-export async function serialRevokeClient(slotIndex: number): Promise<void> {
+export async function serialRevokeClient(slotIndex: number, master = device.selectedSlot): Promise<void> {
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(device.selectedSlot, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(master, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
   if (resp.type !== FrameType.CONNSLOT_REVOKE_RESP) throw new Error('Revoke rejected')
   await refreshSlots()
   notePairingBackupStale()
 }
 
 /** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device. */
-export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string): Promise<void> {
-  await ensureBridgeAuth()
+export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<void> {
   const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
+  await ensureBridgeAuth()
   const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
-    serialTransport.sendAndReceive(buildConnSlotUpdate(device.selectedSlot, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
+    serialTransport.sendAndReceive(buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
   if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error(holdRefusal(resp.payload))
   await refreshSlots()
   notePairingBackupStale()
 }
 
 /** Fetch the bunker URI for a slot over USB (relays from the last wifi flash). */
-export async function serialGetUri(slotIndex: number): Promise<string> {
+export async function serialGetUri(slotIndex: number, master = device.selectedSlot): Promise<string> {
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotUri(device.selectedSlot, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  const resp = await serialTransport.sendAndReceive(buildConnSlotUri(master, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
   if (resp.type !== FrameType.CONNSLOT_URI_RESP) throw new Error('URI fetch failed')
   return new TextDecoder().decode(resp.payload)
 }
@@ -4134,10 +4142,9 @@ function selectedMasterHex(): string {
  *  listing thereafter. Left alone they accumulate, and once the table fills,
  *  every persona action fails at the pairing step — including removing a
  *  persona to make room, which is the one action that should still work. */
-async function createManagerSlot(client: string): Promise<{ secret: string; slot_index: number }> {
-  const masterSlot = device.selectedSlot
+async function createManagerSlot(client: string, masterSlot: number): Promise<{ secret: string; slot_index: number }> {
   try {
-    return await serialCreateClient(MANAGER_SLOT_LABEL)
+    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
   } catch (error) {
     if (!(error instanceof SlotCreateError) || !error.full) throw error
     // Confirm the table really is full before revoking anything: a bare NACK
@@ -4157,9 +4164,9 @@ async function createManagerSlot(client: string): Promise<{ secret: string; slot
       )
     }
     for (const slot of stale) {
-      try { await serialRevokeClient(slot.slot_index) } catch { /* best effort */ }
+      try { await serialRevokeClient(slot.slot_index, masterSlot) } catch { /* best effort */ }
     }
-    return await serialCreateClient(MANAGER_SLOT_LABEL)
+    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
   }
 }
 
@@ -4167,6 +4174,7 @@ async function createManagerSlot(client: string): Promise<{ secret: string; slot
  *  the master's hex pubkey. One button press on the device the first time. */
 export async function ensureSapwoodPairing(): Promise<string> {
   const masterHex = selectedMasterHex()
+  const master = device.selectedSlot
   // The encrypted request path (0x10) needs the per-boot bridge session even
   // when the pairing itself already exists — without this, the first persona
   // action after reopening Sapwood (or rebooting the signer) is refused.
@@ -4184,12 +4192,12 @@ export async function ensureSapwoodPairing(): Promise<string> {
   // pubkey, not by the (once-only) secret. Adopt it rather than minting a
   // second slot — an identity holds a limited number, and a full table is exactly
   // what turns "remove this persona" into a create failure.
-  const existing = (await serialFetchSlots(device.selectedSlot)).find(
+  const existing = (await serialFetchSlots(master)).find(
     (slot) => slot.current_pubkey === client,
   )
   if (existing) {
     if (!MANAGER_METHODS.every((method) => existing.allowed_methods.includes(method))) {
-      await serialUpdateClient(existing.slot_index, managerClientPolicy(), existing.label)
+      await serialUpdateClient(existing.slot_index, managerClientPolicy(), existing.label, master)
     }
     localStorage.setItem(
       pairingKey(masterHex),
@@ -4197,14 +4205,14 @@ export async function ensureSapwoodPairing(): Promise<string> {
     )
     return masterHex
   }
-  const created = await createManagerSlot(client)
+  const created = await createManagerSlot(client, master)
   try {
-    await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL)
+    await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL, master)
     await nip46UsbConnect(masterHex, created.secret)
   } catch (error) {
     // Leave no half pairing behind: a slot without its ceiling (or without a
     // bound client) is dead weight the operator would have to clean up.
-    try { await serialRevokeClient(created.slot_index) } catch { /* best effort */ }
+    try { await serialRevokeClient(created.slot_index, master) } catch { /* best effort */ }
     throw error
   }
   localStorage.setItem(
@@ -4277,7 +4285,9 @@ async function ensureManagerCeiling(masterHex: string): Promise<void> {
   let slotIndex: number | undefined
   try { slotIndex = (JSON.parse(stored) as { slotIndex?: number }).slotIndex } catch { return }
   if (typeof slotIndex !== 'number') return
+  const master = device.selectedSlot
   await refreshSlots()
+  if (device.selectedSlot !== master) return // the list is another identity's
   const slot = device.slots.find((s) => s.slot_index === slotIndex)
   if (!slot) return
   if (MANAGER_METHODS.every((method) => slot.allowed_methods.includes(method))) return
@@ -4316,18 +4326,19 @@ export async function mgmtCreateClient(
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }> {
   let res: { bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }
   assertLabelFits(label)
+  const master = device.selectedSlot
   if (device.mode === 'relay') {
     res = await relayCreateClient(label, policy, identityHex)
   } else if (device.mode === 'serial') {
-    res = await serialCreateClient(label)
+    res = await serialCreateClient(label, master)
     try {
       // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
       // the first sign_event still needs the device button.
       // A persona is recorded on the slot under the same hold, as the relay
       // path does, or nothing could later say which one the app uses.
-      await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label)
+      await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
     } catch (error) {
-      try { await serialRevokeClient(res.slot_index) } catch { /* leave no visible credential */ }
+      try { await serialRevokeClient(res.slot_index, master) } catch { /* leave no visible credential */ }
       throw error
     }
     // Persona-addressed pairing over the cable (D2): the slot is
@@ -4341,7 +4352,7 @@ export async function mgmtCreateClient(
   // USB can use its same-session cache as a compatibility fallback. Relay URI
   // reissue must always round-trip with a current credential fingerprint; never
   // cache a bearer URI under a compactable numeric slot index.
-  if (device.mode !== 'relay' && res.bunker_uri && res.slot_index >= 0) {
+  if (device.mode !== 'relay' && device.selectedSlot === master && res.bunker_uri && res.slot_index >= 0) {
     device.slotUris[res.slot_index] = res.bunker_uri
   }
   return res
@@ -4431,7 +4442,14 @@ export async function mgmtNostrconnect(params: {
  */
 export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
   const slot = device.slots.find((s) => s.slot_index === slotIndex)
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
   const uri = await reissueClientUri(slotIndex, expectedFingerprint)
+  // The link carries the old identity's app secret. Naming the identity now
+  // selected would pair the two, so a link overtaken by a switch is discarded.
+  if (device.connectionGeneration !== generation || device.selectedSlot !== master) {
+    throw new Error('The identity changed while the link was being fetched, so the link was discarded. Try again.')
+  }
   // The signer reissues every link addressed to the main identity. Name the
   // app's own identity instead, or it would reconnect as the wrong one.
   const identity = slot && linkIdentity(appIdentity(slot, device.masters, device.selectedSlot))

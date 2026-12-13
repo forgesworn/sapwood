@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { nip19 } from 'nostr-tools'
 
 // Mock the transports so device state logic runs without hardware, and the
 // avatar/profile modules so no canvas or relay is needed. The serial mock
 // captures the listener device.svelte.ts registers at import, which is the
 // only way to feed frames into its (unexported) handleFrame.
-const { serialMock, httpOn, resolveMock, loadAvatarMock, placeholderMock, buildMetaMock, relayRequestMock, relayRepublishRequestMock, relayInstances, nip46Mock } = vi.hoisted(() => ({
+const { serialMock, httpListeners, resolveMock, loadAvatarMock, placeholderMock, buildMetaMock, relayRequestMock, relayRepublishRequestMock, relayInstances, nip46Mock } = vi.hoisted(() => ({
   nip46Mock: {
     clientPubkeyHex: vi.fn(() => 'c'.repeat(64)),
     connectWithSecret: vi.fn(async () => {}),
@@ -25,7 +25,7 @@ const { serialMock, httpOn, resolveMock, loadAvatarMock, placeholderMock, buildM
     write: vi.fn(),
     sendAndReceive: vi.fn(),
   },
-  httpOn: vi.fn(),
+  httpListeners: [] as ((event: unknown) => void)[],
   resolveMock: vi.fn(),
   loadAvatarMock: vi.fn(),
   placeholderMock: vi.fn(),
@@ -45,7 +45,7 @@ vi.mock('./nip46-usb.js', () => ({
     error instanceof Error && (error as { unpaired?: unknown }).unpaired === true,
 }))
 vi.mock('./http.js', () => ({
-  httpTransport: { on: httpOn, connect: vi.fn(), disconnect: vi.fn() },
+  httpTransport: { on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn() },
   HttpTransport: class {},
 }))
 vi.mock('./profiles.js', async (orig) => {
@@ -4315,6 +4315,74 @@ describe('adopting a bridge secret set from this browser', () => {
     localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
     expect(() => adoptUsbPairing('xyz')).toThrow(/64 hex/)
     expect(localStorage.getItem('heartwood.bridgeSecret')).toBe('ab'.repeat(32))
+  })
+})
+
+describe('switching identity while the signer is busy', () => {
+  const MAIN = 'a'.repeat(64)
+  const OTHER = 'd'.repeat(64)
+  const uriOf = (secret: string) => ({
+    type: FrameType.CONNSLOT_URI_RESP,
+    payload: new TextEncoder().encode(`bunker://${MAIN}?relay=wss://r&secret=${secret}`),
+  })
+  const switchTo = (slot: number) => { forgetSlotsUnless(slot); device.selectedSlot = slot }
+  beforeEach(() => {
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    device.masters = [
+      { slot: 0, label: 'one', mode: 1, npub: MAIN } as MasterInfo,
+      { slot: 1, label: 'two', mode: 1, npub: OTHER } as MasterInfo,
+    ]
+    device.selectedSlot = 0
+    device.slots = [{ slot_index: 3, label: 'Damus' } as ConnectSlot]
+  })
+  afterEach(() => { device.mode = 'none'; device.connected = false; switchTo(0); device.masters = [] })
+
+  it('discards a link that arrives late, rather than naming the new identity in it', async () => {
+    let answer!: (frame: unknown) => void
+    serialMock.sendAndReceive.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+    const link = mgmtClientUri(3)
+    const refused = expect(link).rejects.toThrow(/identity changed while the link was being fetched/)
+    await vi.waitFor(() => expect(answer).toBeTruthy())
+    switchTo(1)
+    answer(uriOf('old'))
+    await refused
+  })
+
+  it('asks for, updates and cleans up a new connection only on the identity it was made for', async () => {
+    const asked: [number, number][] = []
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      const { type, payload } = parseFrame(bytes)
+      if (type !== FrameType.CONNSLOT_LIST) asked.push([type, payload[0]!])
+      if (type === FrameType.CONNSLOT_CREATE) {
+        return { type: FrameType.CONNSLOT_CREATE_RESP, payload: new TextEncoder().encode('{"slot_index":3,"secret":"s"}') }
+      }
+      if (type === FrameType.CONNSLOT_URI) { switchTo(1); return uriOf('new') }
+      if (type === FrameType.CONNSLOT_REVOKE) return { type: FrameType.CONNSLOT_REVOKE_RESP, payload: new Uint8Array() }
+      return { type: FrameType.NACK, payload: new Uint8Array() } // the hold is missed
+    })
+    await expect(mgmtCreateClient('Damus', fullClientPolicy(false))).rejects.toThrow(/Not approved on the signer/)
+    // Slot 3 of the other identity is a different app: revoking it needs no button.
+    expect(asked).toEqual([
+      [FrameType.CONNSLOT_CREATE, 0], [FrameType.CONNSLOT_URI, 0],
+      [FrameType.CONNSLOT_UPDATE, 0], [FrameType.CONNSLOT_REVOKE, 0],
+    ])
+  })
+
+  it('bridge: clears waiting apps on a switch and drops a late list of them', () => {
+    const emit = (masterSlot: number, pubkey: string) => {
+      for (const fn of httpListeners) fn({ kind: 'pending-clients', masterSlot, clients: [{ pubkey, firstSeen: '', lastSeen: '', attempts: 1 }] })
+    }
+    device.mode = 'http'
+    emit(0, 'old')
+    expect(device.pendingClients.map((c) => c.pubkey)).toEqual(['old'])
+    switchTo(1)
+    expect(device.pendingClients).toEqual([])
+    emit(0, 'old')
+    expect(device.pendingClients).toEqual([])
+    emit(1, 'new')
+    expect(device.pendingClients.map((c) => c.pubkey)).toEqual(['new'])
   })
 })
 

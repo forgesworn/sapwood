@@ -90,7 +90,7 @@ export type HttpEvent =
   | { kind: 'disconnected' }
   /** `masterSlot` says which identity an app list is for. */
   | { kind: 'frame'; frame: Frame; masterSlot?: number }
-  | { kind: 'pending-clients'; clients: PendingClientInfo[] }
+  | { kind: 'pending-clients'; clients: PendingClientInfo[]; masterSlot: number }
   | { kind: 'log'; line: string }
   | { kind: 'error'; message: string }
   /** The bridge answered 401: it needs a token we do not have, or rejected the
@@ -532,7 +532,7 @@ export class HttpTransport {
         lastSeen: (info as Record<string, unknown>).lastSeen as string ?? '',
         attempts: (info as Record<string, unknown>).attempts as number ?? 0,
       }))
-      this.emit({ kind: 'pending-clients', clients: pending })
+      this.emit({ kind: 'pending-clients', clients: pending, masterSlot: slot })
     } catch (e) {
       this.handleError(e)
     }

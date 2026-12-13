@@ -136,13 +136,20 @@
       linkPanel = { slot: slot.slot_index, view: 'qr' }
       return
     }
+    // A link that arrives after switching identity belongs to an app no longer
+    // on screen: never copy it, and never mark the new identity's row.
+    const generation = device.connectionGeneration
+    const identity = device.selectedSlot
+    const current = () => device.connectionGeneration === generation && device.selectedSlot === identity
     try {
       const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
-      if (await copyText(uri)) {
+      if (!current()) return
+      if (await copyText(uri) && current()) {
         copiedSlot = slot.slot_index
         setTimeout(() => { if (copiedSlot === slot.slot_index) copiedSlot = null }, 1800)
       }
     } catch (e) {
+      if (!current()) return
       device.error = e instanceof Error ? e.message : 'Could not fetch the connection link.'
     }
   }

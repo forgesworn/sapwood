@@ -114,6 +114,28 @@ describe('Home', () => {
     expect(vi.mocked(copyText)).toHaveBeenCalledWith('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
   })
 
+  it('copies nothing, and reports nothing, when the identity is switched before the link arrives', async () => {
+    const d = device as { slots: unknown[]; selectedSlot?: number; error: string | null }
+    const slot = { slot_index: 4, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT }
+    for (const settle of ['resolve', 'reject'] as const) {
+      d.selectedSlot = 0
+      d.slots = [slot]
+      let finish!: () => void
+      vi.mocked(mgmtClientUri).mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => (settle === 'resolve' ? resolve('bunker://abc?relay=wss%3A%2F%2Fr&secret=old') : reject(new Error('discarded')))
+      }))
+      const view = render(Home)
+      await fireEvent.click(screen.getByText('Copy link'))
+      d.selectedSlot = 1
+      finish()
+      await new Promise((done) => setTimeout(done))
+      expect(copyText).not.toHaveBeenCalled()
+      expect(d.error).toBeFalsy()
+      view.unmount()
+    }
+    delete d.selectedSlot
+  })
+
   it('recovers an existing automatic connection without granting or revoking permissions', async () => {
     ;(device as { slots: unknown[] }).slots = [{
       slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,

@@ -350,18 +350,21 @@
     if (reviewBusy) return
     replacingSlot = slot.slot_index
     uriError = null
+    const identity = device.selectedSlot
     try {
       // A name set before the 64-byte limit may be longer; the new pairing
       // gets it cut to fit, on a whole character.
       const label = clampLabel(slot.label || `app ${slot.slot_index}`)
       const res = await mgmtCreateClient(label, exactPolicyFromSlot(slot))
+      // Switched identity meanwhile: that slot number is now another app's.
+      if (device.selectedSlot !== identity) return
       // Best-effort: drop the stale pending slot so it doesn't linger.
       try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) } catch { /* leave the orphan */ }
       created = { bunker_uri: res.bunker_uri, secret: res.secret, signing_approved: res.signing_approved }
       uriForSlot = null
       await refreshSlots()
     } catch (e) {
-      uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
+      if (device.selectedSlot === identity) uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
     } finally {
       replacingSlot = null
     }

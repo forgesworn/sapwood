@@ -37,6 +37,19 @@ function jsonResponse(data: unknown, status = 200): Response {
 
 describe('HttpTransport', () => {
   describe('connect', () => {
+    it('Pi bridge: says which identity its apps and waiting apps belong to', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({}, 404))
+      mockFetch.mockResolvedValueOnce(jsonResponse({ running: true }))
+      const transport = new HttpTransport()
+      await transport.connect('pi:3100')
+      const events: { kind: string; masterSlot?: number }[] = []
+      transport.on((e) => events.push(e as never))
+      mockFetch.mockImplementation(async () => jsonResponse({ approved: {}, pending: { ab: { attempts: 1 } } }))
+      await transport.fetchSlots(1)
+      expect(events.filter((e) => e.kind === 'frame' || e.kind === 'pending-clients').map((e) => [e.kind, e.masterSlot]))
+        .toEqual([['frame', 1], ['pending-clients', 1]])
+    })
+
     it('connects via heartwoodd /api/info and saves address', async () => {
       // Heartwoodd path: /api/info returns 200 → bridge probe is skipped.
       mockFetch.mockResolvedValueOnce(jsonResponse({ tier: 'main', mode: 'device-decrypts' }))
