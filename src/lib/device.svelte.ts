@@ -338,6 +338,7 @@ serialTransport.on((event: SerialEvent) => {
       device.connectionGeneration += 1
       device.connected = true
       device.mode = 'serial'
+      device.slotUris = {}
       device.relayDevicePub = ''
       device.portInfo = event.port
       device.error = null
@@ -358,6 +359,7 @@ serialTransport.on((event: SerialEvent) => {
         device.masters = []
         device.slots = []
         device.selectedSlot = 0
+        device.slotUris = {} // A cable pull bypasses disconnect().
         device.signerActivity = []
         device.bridgeAuthed = false
         device.usbPairingRefused = false
@@ -4061,17 +4063,30 @@ async function serialListSlots(masterSlot: number): Promise<unknown[]> {
   return page.clients
 }
 
+// The same slot numbers can name unrelated apps after a reconnect. Check
+// again after waiting for authentication, a reply or a button hold.
+function assertSameConnection(generation: number): void {
+  if (device.connectionGeneration !== generation) {
+    throw new Error('The signer connection changed. Check the app list before trying again.')
+  }
+}
+
 /** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
 export async function serialCreateClient(
   label: string,
   ms = device.selectedSlot,
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number }> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
+  assertSameConnection(generation)
   const resp = await serialTransport.sendAndReceive(buildConnSlotCreate(ms, label), [FrameType.CONNSLOT_CREATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_CREATE_RESP) throw new SlotCreateError(new TextDecoder().decode(resp.payload).trim())
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as { slot_index: number; secret: string }
   const bunker_uri = await serialGetUri(info.slot_index, ms).catch(() => '')
+  assertSameConnection(generation)
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
   return { bunker_uri, secret: info.secret, signing_approved: false, slot_index: info.slot_index }
 }
@@ -4081,28 +4096,39 @@ export async function serialCreateClient(
 
 /** Revoke a client slot over USB. */
 export async function serialRevokeClient(slotIndex: number, master = device.selectedSlot): Promise<void> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
+  assertSameConnection(generation)
   const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(master, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_REVOKE_RESP) throw new Error('Revoke rejected')
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
 }
 
 /** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device. */
 export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<void> {
   const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
+  assertSameConnection(generation)
   const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
     serialTransport.sendAndReceive(buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error(holdRefusal(resp.payload))
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
 }
 
 /** Fetch the bunker URI for a slot over USB (relays from the last wifi flash). */
 export async function serialGetUri(slotIndex: number, master = device.selectedSlot): Promise<string> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
+  assertSameConnection(generation)
   const resp = await serialTransport.sendAndReceive(buildConnSlotUri(master, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_URI_RESP) throw new Error('URI fetch failed')
   return new TextDecoder().decode(resp.payload)
 }
@@ -4326,11 +4352,13 @@ export async function mgmtCreateClient(
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }> {
   let res: { bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }
   assertLabelFits(label)
+  const generation = device.connectionGeneration
   const master = device.selectedSlot
   if (device.mode === 'relay') {
     res = await relayCreateClient(label, policy, identityHex)
   } else if (device.mode === 'serial') {
     res = await serialCreateClient(label, master)
+    assertSameConnection(generation)
     try {
       // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
       // the first sign_event still needs the device button.
@@ -4338,6 +4366,8 @@ export async function mgmtCreateClient(
       // path does, or nothing could later say which one the app uses.
       await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
     } catch (error) {
+      // A refused hold can only be rolled back on the original signer.
+      assertSameConnection(generation)
       try { await serialRevokeClient(res.slot_index, master) } catch { /* leave no visible credential */ }
       throw error
     }
@@ -4349,10 +4379,14 @@ export async function mgmtCreateClient(
     }
   }
   else throw new Error('not connected')
+  assertSameConnection(generation)
+  if (device.selectedSlot !== master) {
+    throw new Error('The identity changed while the connection was being created. Check the original identity’s app list.')
+  }
   // USB can use its same-session cache as a compatibility fallback. Relay URI
   // reissue must always round-trip with a current credential fingerprint; never
   // cache a bearer URI under a compactable numeric slot index.
-  if (device.mode !== 'relay' && device.selectedSlot === master && res.bunker_uri && res.slot_index >= 0) {
+  if (device.mode === 'serial' && res.bunker_uri && res.slot_index >= 0) {
     device.slotUris[res.slot_index] = res.bunker_uri
   }
   return res

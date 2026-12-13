@@ -275,6 +275,57 @@ describe('signer hold prompts over USB', () => {
     expect(device.awaitingButton).toBeNull()
   })
 
+  it('keeps a successful hold under the original identity without returning its link after a switch', async () => {
+    const original = device.selectedSlot
+    const seen = signer(() => {
+      device.selectedSlot = original + 1
+      return { type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }
+    })
+    try {
+      await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/identity changed/i)
+      expect(device.slotUris[3]).toBeUndefined()
+      expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(false)
+    } finally {
+      device.selectedSlot = original
+    }
+  })
+
+  it('forgets a cached link when the USB cable is pulled without pressing Disconnect', async () => {
+    signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    const result = await mgmtCreateClient('Fixture', policy)
+    expect(device.slotUris[3]).toBe(result.bunker_uri)
+    for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+    expect(device.slotUris).toEqual({})
+  })
+
+  it('discards a successful hold from the previous USB connection without caching its link', async () => {
+    signer(() => {
+      device.connectionGeneration++
+      return { type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/connection changed/i)
+    expect(device.slotUris[3]).toBeUndefined()
+  })
+
+  it('never rolls a failed hold back on a newly connected signer', async () => {
+    const seen = signer(() => {
+      device.connectionGeneration++
+      return { type: FrameType.NACK, payload: new Uint8Array() }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow()
+    expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(false)
+  })
+
+  it('stops before requesting a link or a hold if USB reconnects during creation', async () => {
+    const seen = signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    serialMock.sendAndReceive.mockImplementationOnce(async () => {
+      device.connectionGeneration++
+      return { type: FrameType.CONNSLOT_CREATE_RESP, payload: enc({ slot_index: 3, secret: 's' }) }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/connection changed/i)
+    expect(seen).toEqual([])
+  })
+
   it('says the hold was missed, removes the half-made connection and clears the prompt', async () => {
     const seen = signer(() => ({ type: FrameType.NACK, payload: new Uint8Array() }))
     await expect(mgmtCreateClient('Damus', policy)).rejects.toThrow(/Not approved on the signer/)

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import AppsPanel from './AppsPanel.svelte'
 import {
   device,
+  httpTransport,
   refreshSlots,
   mgmtCreateClient,
   mgmtRevokeClient,
@@ -26,7 +28,7 @@ vi.mock('../lib/device.svelte.js', () => ({
     relays: [],
   },
   refreshSlots: vi.fn(),
-  httpTransport: {},
+  httpTransport: { createSlot: vi.fn(), getSlotUri: vi.fn() },
   mgmtCreateClient: vi.fn(),
   mgmtApproveSigning: vi.fn(),
   mgmtRevokeClient: vi.fn(),
@@ -136,6 +138,119 @@ describe('AppsPanel pairing QR', () => {
 })
 
 describe('AppsPanel identity picker', () => {
+  const uri = 'bunker://fixture?relay=wss%3A%2F%2Fr&secret=s'
+  const result = { slot_index: 1, bunker_uri: uri, secret: 's', signing_approved: false }
+
+  async function create() {
+    device.masters = MASTERS
+    render(AppsPanel)
+    await fireEvent.input(screen.getByPlaceholderText(/Name this connection/), { target: { value: 'Fixture' } })
+    await fireEvent.click(screen.getByText('New connection'))
+  }
+
+  async function select(slot: number) {
+    await fireEvent.change(screen.getByLabelText('Identity apps sign as'), { target: { value: String(slot) } })
+    expect(device.selectedSlot).toBe(slot)
+  }
+
+  // Hold a transport reply until the picker or connection has changed.
+  function delayed<T>(reply: T) {
+    let finish!: () => void
+    const value = new Promise<T>((resolve) => { finish = () => resolve(reply) })
+    return {
+      value,
+      async release() {
+        finish()
+        await value
+        await tick()
+      },
+    }
+  }
+
+  it.each(['serial', 'relay'] as const)('drops a late new connection after switching identity over %s', async (mode) => {
+    device.mode = mode
+    const reply = delayed(result)
+    vi.mocked(mgmtCreateClient).mockReturnValueOnce(reply.value)
+    await create()
+    expect(mgmtCreateClient).toHaveBeenCalledOnce()
+    await select(1)
+    await reply.release()
+    expect(screen.queryByText('Connection ready')).toBeNull()
+    expect(screen.queryByText(uri)).toBeNull()
+  })
+
+  it('keeps errors from the previous identity out of the new form', async () => {
+    const reply = delayed(undefined)
+    vi.mocked(mgmtCreateClient).mockImplementationOnce(async () => {
+      await reply.value
+      throw new Error('Refusal for the original identity')
+    })
+    await create()
+    await select(1)
+    await reply.release()
+    expect(screen.getByText('New connection')).toBeTruthy()
+    expect(screen.queryByText('Refusal for the original identity')).toBeNull()
+  })
+
+  it('never looks up a new bridge slot under a different identity', async () => {
+    device.mode = 'http'
+    const reply = delayed({ slot_index: 1, secret: 's' })
+    vi.mocked(httpTransport.createSlot).mockReturnValueOnce(reply.value)
+    await create()
+    expect(httpTransport.createSlot).toHaveBeenCalledWith(0, 'Fixture')
+    await select(1)
+    await reply.release()
+    expect(httpTransport.getSlotUri).not.toHaveBeenCalled()
+    expect(screen.queryByText('Connection ready')).toBeNull()
+  })
+
+  it('discards a late bridge link even if the picker has switched back', async () => {
+    device.mode = 'http'
+    const reply = delayed(uri)
+    vi.mocked(httpTransport.createSlot).mockResolvedValueOnce({ slot_index: 1, secret: 's' })
+    vi.mocked(httpTransport.getSlotUri).mockReturnValueOnce(reply.value)
+    await create()
+    expect(httpTransport.getSlotUri).toHaveBeenCalledWith(0, 1)
+    await select(1)
+    await select(0)
+    await reply.release()
+    expect(screen.queryByText(uri)).toBeNull()
+  })
+
+  it('still shows the new bridge link while the original identity is selected', async () => {
+    device.mode = 'http'
+    vi.mocked(httpTransport.createSlot).mockResolvedValueOnce({ slot_index: 1, secret: 's' })
+    vi.mocked(httpTransport.getSlotUri).mockResolvedValueOnce(uri)
+    await create()
+    expect(httpTransport.getSlotUri).toHaveBeenCalledWith(0, 1)
+    expect(await screen.findByText(uri)).toBeTruthy()
+  })
+
+  it('drops the previous connection’s result after reconnecting on the same slot', async () => {
+    const reply = delayed(result)
+    vi.mocked(mgmtCreateClient).mockReturnValueOnce(reply.value)
+    await create()
+    device.connectionGeneration++
+    await reply.release()
+    expect(screen.queryByText(uri)).toBeNull()
+  })
+
+  it('drops a replacement link if the identity changes while retiring the stale slot', async () => {
+    device.masters = MASTERS
+    device.slots = [strictSignedSlot({ current_pubkey: null, slot_index: 2 }) as never]
+    const reply = delayed(undefined)
+    vi.mocked(mgmtClientUri).mockRejectedValueOnce(new Error('unavailable'))
+    vi.mocked(mgmtCreateClient).mockResolvedValueOnce(result)
+    vi.mocked(mgmtRevokeClient).mockReturnValueOnce(reply.value)
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('Show QR and link'))
+    await fireEvent.click(await screen.findByText('Replace with a fresh link'))
+    expect(mgmtRevokeClient).toHaveBeenCalledWith(2, 'fp1')
+    await select(1)
+    await reply.release()
+    expect(screen.queryByText(uri)).toBeNull()
+  })
+
   it('shows the picker over USB when the signer holds more than one identity', () => {
     // The regression: the picker was gated to bridge mode, so a second
     // identity added over USB could never be chosen for new app connections.

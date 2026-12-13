@@ -208,30 +208,46 @@
     if (pubkeys.length) ensureProfiles(pubkeys)
   })
 
+  // Slot numbers belong to one signer and identity. Switching away and
+  // back also dismisses the pending result, just like a visible link.
+  let selectionVersion = 0
+  function captureSelection() {
+    const version = selectionVersion
+    const { selectedSlot, connectionGeneration, mode } = device
+    const current = () => version === selectionVersion && device.connected
+      && device.connectionGeneration === connectionGeneration
+      && device.mode === mode && device.selectedSlot === selectedSlot
+    return { selectedSlot, current }
+  }
+
   async function handleCreate() {
     const label = newLabel.trim()
     if (!label) { createError = 'Name is required.'; return }
+    const { selectedSlot, current } = captureSelection()
     creating = true
     createError = null
     created = null
     try {
       if (overBridge) {
-        const result = await httpTransport.createSlot(device.selectedSlot, label)
+        const result = await httpTransport.createSlot(selectedSlot, label)
+        if (!current()) return
         let uri = (result.bunker_uri as string) ?? ''
         // heartwoodd returns { slot_index, secret, npub } without bunker_uri —
         // fetch the full URI from the slot endpoint.
         if (!uri && result.slot_index !== undefined) {
-          try { uri = await httpTransport.getSlotUri(device.selectedSlot, result.slot_index as number) }
+          try { uri = await httpTransport.getSlotUri(selectedSlot, result.slot_index as number) }
           catch { /* non-fatal */ }
+          if (!current()) return
         }
         created = { bunker_uri: uri, secret: result.secret as string | undefined }
       } else {
         const res = await mgmtCreateClient(label, fullClientPolicy(canApprove && preApprove))
+        if (!current()) return
         created = { bunker_uri: res.bunker_uri, secret: res.secret, signing_approved: res.signing_approved }
       }
       newLabel = ''
     } catch (e) {
-      createError = e instanceof Error ? e.message : 'Could not create the connection.'
+      if (current()) createError = e instanceof Error ? e.message : 'Could not create the connection.'
     } finally {
       creating = false
     }
@@ -350,21 +366,21 @@
     if (reviewBusy) return
     replacingSlot = slot.slot_index
     uriError = null
-    const identity = device.selectedSlot
+    const { current } = captureSelection()
     try {
       // A name set before the 64-byte limit may be longer; the new pairing
       // gets it cut to fit, on a whole character.
       const label = clampLabel(slot.label || `app ${slot.slot_index}`)
       const res = await mgmtCreateClient(label, exactPolicyFromSlot(slot))
-      // Switched identity meanwhile: that slot number is now another app's.
-      if (device.selectedSlot !== identity) return
+      if (!current()) return
       // Best-effort: drop the stale pending slot so it doesn't linger.
       try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) } catch { /* leave the orphan */ }
+      if (!current()) return
       created = { bunker_uri: res.bunker_uri, secret: res.secret, signing_approved: res.signing_approved }
       uriForSlot = null
       await refreshSlots()
     } catch (e) {
-      if (device.selectedSlot === identity) uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
+      if (current()) uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
     } finally {
       replacingSlot = null
     }
@@ -372,10 +388,12 @@
 
   function handleIdentityChange(e: Event) {
     const next = parseInt((e.target as HTMLSelectElement).value)
+    selectionVersion++
     forgetSlotsUnless(next)
     device.selectedSlot = next
     uriRequest++
     created = null
+    createError = null
     uriForSlot = null
     // Closing the review on identity switch is safe: the backend re-checks the
     // pinned context anyway.
