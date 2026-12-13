@@ -12,6 +12,7 @@ import {
 
 // Mock the transport layer; the panel's rendering logic is real.
 vi.mock('../lib/device.svelte.js', () => ({
+  forgetSlotsUnless: vi.fn(),
   device: {
     mode: 'serial',
     connected: true,

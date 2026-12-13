@@ -15,6 +15,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // The factory is hoisted, so it must not reference top-level consts — masters
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', () => ({
+  forgetSlotsUnless: vi.fn(),
   device: { connected: true, mode: 'relay', error: null, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
@@ -150,6 +151,34 @@ describe('Home', () => {
     expect(mgmtClientUri).toHaveBeenCalledWith(4, FINGERPRINT)
     await fireEvent.click(screen.getByText('Hide QR'))
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
+  it('shows an app its persona, and asks for it rather than copying a link that may be wrong', async () => {
+    const PERSONA = 'b'.repeat(64)
+    ;(device as { masters: unknown[] }).masters = [
+      { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: NPUB },
+      { slot: 0, label: 'work', mode: -1, modeLabel: 'WIFI', npub: nip19.npubEncode(PERSONA), persona: true },
+    ]
+    ;(device as { selectedSlot?: number }).selectedSlot = 0
+    const slot = { current_pubkey: null, signing_approved: false, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT }
+    ;(device as { slots: unknown[] }).slots = [
+      { ...slot, slot_index: 1, label: 'Known', bound_identity: PERSONA },
+      { ...slot, slot_index: 2, label: 'Unknown' },
+    ]
+    vi.mocked(mgmtClientUri).mockResolvedValue(`bunker://${HEX}?relay=wss%3A%2F%2Fr&secret=s`)
+    render(Home)
+    expect(screen.getByText('Uses work (persona).')).toBeTruthy()
+    const card = screen.getByText('Unknown').closest('.app-card') as HTMLElement
+    expect(within(card).getByText(/Persona not recorded/)).toBeTruthy()
+
+    await fireEvent.click(within(card).getByText('Copy link'))
+    expect(copyText).not.toHaveBeenCalled()
+    const pick = await within(card).findByLabelText('This link connects as')
+    await fireEvent.change(pick, { target: { value: PERSONA } })
+    await fireEvent.click(within(card).getByText('Copy pairing link'))
+    expect(copyText).toHaveBeenCalledWith(`bunker://${PERSONA}?relay=wss%3A%2F%2Fr&secret=s`)
+    vi.mocked(mgmtClientUri).mockResolvedValue('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
+    delete (device as { selectedSlot?: number }).selectedSlot
   })
 
   it('does not offer a recovery QR when the existing link has no relay', async () => {

@@ -6,10 +6,11 @@
   // key, update old firmware — and offers the phone handoff. The advanced
   // console is one tap away via `onadvanced`.
   import {
-    device, refreshSlots, refreshMasters, disconnect, connectSerial, connectRelay, reconnectRelay,
+    device, forgetSlotsUnless, refreshSlots, refreshMasters, disconnect, connectSerial, connectRelay, reconnectRelay,
     mgmtRevokeClient, mgmtApproveSigning, mgmtUpdateClient, mgmtCanApproveSigning,
     mgmtClientUri, getFirmwareVersion,
   } from '../lib/device.svelte.js'
+  import { appIdentity, describeAppIdentity, linkIdentity } from '../lib/app-identity.js'
   import { copyText } from '../lib/clipboard.js'
   import {
     npubShort, npubToHex, getDeviceLabel, setDeviceLabel,
@@ -128,6 +129,13 @@
   // firmware re-issues it; over WiFi it comes from this session's cache.
   let copiedSlot = $state<number | null>(null)
   async function copyAppLink(slot: ConnectSlot) {
+    // Nobody can say which persona the link should name but the owner, so show
+    // the choice instead of copying a link that may be wrong.
+    const app = appIdentity(slot, device.masters, device.selectedSlot)
+    if (app.choices.length > 1 && !linkIdentity(app)) {
+      linkPanel = { slot: slot.slot_index, view: 'qr' }
+      return
+    }
     try {
       const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
       if (await copyText(uri)) {
@@ -556,7 +564,7 @@
           class="field-input apps-identity"
           aria-label="Identity whose apps are shown"
           value={device.selectedSlot}
-          onchange={(e) => { device.selectedSlot = parseInt((e.target as HTMLSelectElement).value); refreshSlots(device.selectedSlot) }}
+          onchange={(e) => { const next = parseInt((e.target as HTMLSelectElement).value); forgetSlotsUnless(next); device.selectedSlot = next; refreshSlots(next) }}
         >
           {#each device.masters.filter((m) => !m.persona) as m (identityKey(m))}
             <option value={m.slot}>{m.label ?? `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
@@ -568,7 +576,9 @@
     </div>
 
     {#if device.slots.length === 0}
-      <p class="empty">No apps connected yet. Use “Connect an app” above to add your first.</p>
+      <p class="empty">{device.masters.some((m) => !m.persona && m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
+        ? 'Reading this identity’s apps…'
+        : 'No apps connected yet. Use “Connect an app” above to add your first.'}</p>
     {:else}
       {#each device.slots as slot (slot.slot_index)}
         <div class="card app-card">
@@ -587,6 +597,7 @@
                   <span class="app-badge waiting">waiting</span>
                 {/if}
               </span>
+              <span class="app-state">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
               <span class="app-state">
                 {#if !slot.current_pubkey}
                   Waiting for the app to connect with the link.

@@ -3,6 +3,7 @@
   // link, or with the steps for reconnecting a reinstalled app.
   import { onMount } from 'svelte'
   import PairingQr from './PairingQr.svelte'
+  import PairingIdentity from './PairingIdentity.svelte'
   import { device, mgmtClientUri } from '../lib/device.svelte.js'
   import { copyText } from '../lib/clipboard.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
@@ -55,6 +56,7 @@
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if uri}
+    <PairingIdentity {slot} bind:uri />
     <PairingQr {uri} />
     {#if !instructions}<div class="uri-box"><code>{uri}</code></div>{/if}
     <button class="btn btn-secondary btn-sm" onclick={copy}>{copied ? 'Pairing link copied' : 'Copy pairing link'}</button>

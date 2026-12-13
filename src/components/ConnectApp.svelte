@@ -6,7 +6,7 @@
   // and client-presets.ts (both pure + unit-tested); this holds the reactive UI.
   import { qrSvg } from '../lib/qr.js'
   import {
-    device, mgmtCreateClient, mgmtNostrconnect, supportsPairingIdentity,
+    device, forgetSlotsUnless, mgmtCreateClient, mgmtNostrconnect, supportsPairingIdentity,
   } from '../lib/device.svelte.js'
   import { COMMON_KINDS, kindLabel, riskColour } from '../lib/kinds.js'
   import { nameError, canCreate, type ConnectStep } from '../lib/connect-flow.js'
@@ -73,7 +73,7 @@
     const row = identities.find((m) => identityKey(m) === key)
     // Persona rows carry the OWNING master's slot, so this always lands the
     // management session on the right master.
-    if (row) device.selectedSlot = row.slot
+    if (row) { forgetSlotsUnless(row.slot); device.selectedSlot = row.slot }
   }
   const identityLabel = (m: { label?: string | null; slot: number; persona?: boolean; npub: string }) =>
     m.persona

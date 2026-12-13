@@ -1,3 +1,4 @@
+import { appIdentity, linkIdentity } from './app-identity.js'
 import { HOLD_MISSED, holdPrompt, holdRefusal, updateCard } from './button-prompt.js'
 import { parseClientApprovals } from './client-consent.js'
 import { awayApprovalNotApplied } from './away-approval.js'
@@ -1951,6 +1952,8 @@ export type ClientUpdate = {
   allowed_kinds?: number[]
   auto_approve?: boolean
   escalate?: boolean
+  /** The persona this app uses (64 lowercase hex). Approves it for the app. */
+  bound_identity?: string
 }
 
 /** Update a client slot (label / kind perms / auto-approve) over the relay. */
@@ -3548,6 +3551,15 @@ export async function refreshMasters() {
   }
 }
 
+/** Drop the app list when another identity is chosen. Slots are numbered per
+ *  identity, so a row or cached link left over from the last one would act on
+ *  a different app. Call before changing `selectedSlot`. */
+export function forgetSlotsUnless(slot: number): void {
+  if (device.selectedSlot === slot) return
+  device.slots = []
+  device.slotUris = {}
+}
+
 export async function refreshSlots(slot?: number) {
   if (!device.connected) return
   if (device.mode === 'relay') {
@@ -3564,7 +3576,8 @@ export async function refreshSlots(slot?: number) {
       if (usbPagingApplies(await usbClientSlotLimit())) {
         const generation = device.connectionGeneration
         const entries = await serialListSlots(s)
-        if (device.connectionGeneration === generation && device.mode === 'serial') {
+        // Nor may a slow answer for one identity stand in for the next one's.
+        if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
           device.slots = entries as ConnectSlot[]
         }
       } else {
@@ -4303,7 +4316,9 @@ export async function mgmtCreateClient(
     try {
       // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
       // the first sign_event still needs the device button.
-      await serialUpdateClient(res.slot_index, policy, label)
+      // A persona is recorded on the slot under the same hold, as the relay
+      // path does, or nothing could later say which one the app uses.
+      await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label)
     } catch (error) {
       try { await serialRevokeClient(res.slot_index) } catch { /* leave no visible credential */ }
       throw error
@@ -4408,6 +4423,15 @@ export async function mgmtNostrconnect(params: {
  * A slot URI is reusable and the signer remembers multiple client keys for it.
  */
 export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
+  const slot = device.slots.find((s) => s.slot_index === slotIndex)
+  const uri = await reissueClientUri(slotIndex, expectedFingerprint)
+  // The signer reissues every link addressed to the main identity. Name the
+  // app's own identity instead, or it would reconnect as the wrong one.
+  const identity = slot && linkIdentity(appIdentity(slot, device.masters, device.selectedSlot))
+  return identity && /^bunker:\/\/[0-9a-f]{64}\?/i.test(uri) ? bunkerUriWithEndpoint(uri, identity.hex) : uri
+}
+
+async function reissueClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
   // The signer's refusal is kept so that, with no cached copy to fall back on,
   // the owner sees why (a different USB pairing, say) instead of a generic
   // "could not fetch" that sends them off to create a connection that would

@@ -118,7 +118,7 @@ import {
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
-  refreshSlots, getFirmwareVersion, clientSlotLimit,
+  refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
@@ -280,6 +280,27 @@ describe('signer hold prompts over USB', () => {
     await expect(mgmtCreateClient('Damus', policy)).rejects.toThrow(/Not approved on the signer/)
     expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(true)
     expect(device.awaitingButton).toBeNull()
+  })
+
+  it('records the persona on the signer, and reissues its link for that persona', async () => {
+    const persona = 'b'.repeat(64)
+    const updates: Record<string, unknown>[] = []
+    signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    const answer = serialMock.sendAndReceive.getMockImplementation()!
+    serialMock.sendAndReceive.mockImplementation(async (...args: unknown[]) => {
+      const frame = args[0] as Uint8Array
+      if (frame[2] === FrameType.CONNSLOT_UPDATE) updates.push(JSON.parse(new TextDecoder().decode(parseFrame(frame).payload.slice(1))))
+      if (frame[2] === FrameType.CONNSLOT_URI) {
+        return { type: FrameType.CONNSLOT_URI_RESP, payload: new TextEncoder().encode(`bunker://${'a'.repeat(64)}?relay=wss://r&secret=s`) }
+      }
+      return answer(...args)
+    })
+    const created = await mgmtCreateClient('Damus', policy, persona)
+    expect(updates).toEqual([expect.objectContaining({ slot_index: 3, bound_identity: persona })])
+
+    device.slots = [{ slot_index: 3, label: 'Damus', bound_identity: persona } as ConnectSlot]
+    expect(await mgmtClientUri(3)).toBe(created.bunker_uri)
+    expect(created.bunker_uri).toContain(`bunker://${persona}?`)
   })
 
   it('clears the prompt when the cable goes mid-hold', async () => {
@@ -3975,6 +3996,17 @@ describe('paged app list', () => {
     await refreshSlots()
     expect(sent).toEqual([[2, 0], [2, 8], [2, 16]])
     expect(device.slots.map((s) => s.slot_index)).toEqual(table)
+  })
+
+  it('drops the app list and cached links only when the identity changes', () => {
+    device.selectedSlot = 0
+    device.slots = usbSlots([0]) as ConnectSlot[]
+    device.slotUris = { 0: 'bunker://cached' }
+    forgetSlotsUnless(0)
+    expect(device.slots).toHaveLength(1)
+    forgetSlotsUnless(1)
+    expect(device.slots).toEqual([])
+    expect(device.slotUris).toEqual({})
   })
 
   it('USB: a page frame arriving on the listener never replaces the slot list', () => {

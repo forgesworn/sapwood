@@ -5,7 +5,7 @@
   // (pending approvals and per-app links exist only on the bridge; pre-approval
   // needs operator authority), never the vocabulary.
   import {
-    device, refreshSlots, httpTransport,
+    device, forgetSlotsUnless, refreshSlots, httpTransport,
     mgmtCreateClient, mgmtApproveSigning, mgmtRevokeClient, mgmtUpdateClient,
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
     mgmtSetAwayApproval, whileAwaitingHold,
@@ -16,9 +16,11 @@
   import ApprovalQueue from './ApprovalQueue.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
   import PairingQr from './PairingQr.svelte'
+  import PairingIdentity from './PairingIdentity.svelte'
   import AwayApproval from './AwayApproval.svelte'
   import { awayApprovalAvailability, awayApprovalOffered } from '../lib/away-approval.js'
   import type { ConnectSlot } from '../lib/types.js'
+  import { appIdentity, describeAppIdentity } from '../lib/app-identity.js'
   import { identityKey } from '../lib/identity-key.js'
   import { ensureProfiles, profileName } from '../lib/profiles.svelte.js'
   import { HOLD_MISSED, holdPrompt, updateCard } from '../lib/button-prompt.js'
@@ -366,7 +368,9 @@
   }
 
   function handleIdentityChange(e: Event) {
-    device.selectedSlot = parseInt((e.target as HTMLSelectElement).value)
+    const next = parseInt((e.target as HTMLSelectElement).value)
+    forgetSlotsUnless(next)
+    device.selectedSlot = next
     uriRequest++
     created = null
     uriForSlot = null
@@ -566,7 +570,9 @@
   {:else if noIdentityUsb}
     <!-- The no-identity notice above already says what to do; don't also claim there's a form here. -->
   {:else if device.slots.length === 0 && device.pendingClients.length === 0 && !created}
-    <p class="empty centred">No apps connected yet. Create a connection above and paste the link into your app.</p>
+    <p class="empty centred">{identities.some((m) => m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
+      ? 'Reading this identity’s apps…'
+      : 'No apps connected yet. Create a connection above and paste the link into your app.'}</p>
   {:else if device.slots.length > 0}
     <section>
       <h3 class="section-label">Connected</h3>
@@ -600,6 +606,7 @@
               {:else}
                 <span class="app-pk waiting">waiting for the app to connect</span>
               {/if}
+              <span class="app-pk">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
             </div>
             <div class="app-actions">
               {#if slot.signing_approved}
@@ -639,6 +646,7 @@
           </div>
 
           {#if uriForSlot === slot.slot_index && uriValue && bunkerHasRelay(uriValue)}
+            <PairingIdentity {slot} bind:uri={uriValue} />
             <PairingQr uri={uriValue} />
             <div class="uri-box">
               <code>{uriValue}</code>
