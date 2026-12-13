@@ -136,6 +136,22 @@ describe('Home', () => {
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
   })
 
+  it('shows the pairing QR and link of an existing app again, and hides them', async () => {
+    ;(device as { slots: unknown[] }).slots = [{
+      slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,
+      allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT,
+    }]
+    render(Home)
+    await fireEvent.click(screen.getByText('Show QR'))
+    const panel = screen.getByRole('region', { name: 'Pairing code for Cambium' })
+    await waitFor(() => expect(within(panel).getByRole('img', { name: 'Pairing QR code' }).querySelector('svg')).toBeTruthy())
+    expect(within(panel).getByText('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')).toBeTruthy()
+    expect(within(panel).queryByText(/hold its button/)).toBeNull()
+    expect(mgmtClientUri).toHaveBeenCalledWith(4, FINGERPRINT)
+    await fireEvent.click(screen.getByText('Hide QR'))
+    expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
   it('does not offer a recovery QR when the existing link has no relay', async () => {
     ;(device as { slots: unknown[] }).slots = [{
       slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,

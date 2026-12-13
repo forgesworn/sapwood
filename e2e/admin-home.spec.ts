@@ -336,3 +336,16 @@ test.describe('mobile', () => {
     expect(overflow).toBeLessThanOrEqual(1)
   })
 })
+
+test('Manage relays on Home opens the relay editor in view', async ({ page }) => {
+  await enableAdminTestSeam(page)
+  await page.goto('/#/')
+  await fakeConnect(page)
+  await page.getByRole('button', { name: 'Manage relays' }).click()
+  await expect(page.locator('[data-section="relays"]')).toBeInViewport()
+
+  // The shortcut is for that arrival only: the tab opens normally afterwards.
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
+  await page.getByRole('button', { name: 'Device', exact: true }).click()
+  await expect(page.locator('[data-section="relays"]')).toBeHidden()
+})

@@ -1,3 +1,4 @@
+import { HOLD_MISSED, holdPrompt, holdRefusal, updateCard } from './button-prompt.js'
 import { parseClientApprovals } from './client-consent.js'
 import { awayApprovalNotApplied } from './away-approval.js'
 // Reactive device state shared across all components.
@@ -2959,11 +2960,11 @@ export async function generateIdentity(label = 'default', words: 12 | 24 = 12): 
  */
 export async function removeIdentity(slot: number): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Removing an identity needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('REMOVE IDENTITY'), () => serialTransport.sendAndReceive(
     buildProvisionRemove(slot),
     [FrameType.ACK, FrameType.NACK],
     90_000, // the owner needs time to read the OLED and hold the button
-  )
+  ))
   if (resp.type !== FrameType.ACK) {
     throw new Error('Removal was cancelled on the device (or that slot is empty).')
   }
@@ -3009,12 +3010,13 @@ export async function restoreIdentity(
  */
 export async function provisionSecret(secret: Uint8Array, label: string, mode: ProvisionMode): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Adding a key to the signer needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('Add identity?'), () => serialTransport.sendAndReceive(
     buildProvisionFrame(secret, label, mode),
     [FrameType.ACK, FrameType.NACK],
-    30_000,
-  )
+    HOLD_TIMEOUT_MS,
+  ))
   if (resp.type !== FrameType.ACK) {
+    if (/^denied$/i.test(new TextDecoder().decode(resp.payload).trim())) throw new Error(HOLD_MISSED)
     throw new Error('The device rejected the key (CRC error or storage write failure). Try again.')
   }
   // Best-effort: a WiFi signer reboots straight after a first provision, so this
@@ -3895,14 +3897,15 @@ export async function serialDeriveIdentity(
   parentSlot: number,
   name: string,
 ): Promise<{ slot: number; label: string; npub: string; existing: boolean }> {
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('Derive identity?'), () => serialTransport.sendAndReceive(
     buildDeriveIdentity(parentSlot, name),
     [FrameType.DERIVE_IDENTITY_RESPONSE, FrameType.NACK],
-    SERIAL_RTT_MS,
-  )
+    HOLD_TIMEOUT_MS,
+  ))
   if (resp.type !== FrameType.DERIVE_IDENTITY_RESPONSE) {
     const reason = new TextDecoder().decode(resp.payload)
     // An older firmware replies NACK to any unknown frame type with no reason.
+    if (/^denied$/i.test(reason.trim())) throw new Error(HOLD_MISSED)
     throw new Error(reason || 'This firmware cannot derive identities on-device. Update the signer, or enter the phrase or nsec instead.')
   }
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as {
@@ -3979,6 +3982,16 @@ export async function relayDeriveIdentity(
 
 export { SlotCreateError }
 
+/** Tell the owner the signer is waiting for its button for as long as `run`
+ *  takes. The banner shows on every screen, so no caller needs its own. */
+export async function whileAwaitingHold<T>(prompt: string, run: () => Promise<T>): Promise<T> {
+  device.awaitingButton = prompt
+  try { return await run() } finally { device.awaitingButton = null }
+}
+
+/** Longer than the signer keeps a card up (30 s), so a late hold still counts. */
+const HOLD_TIMEOUT_MS = 45_000
+
 /** Read the connection slots for a master and WAIT for the answer.
  *  `refreshSlots` fires CONNSLOT_LIST and lets the frame handler catch up
  *  later, which is fine for repainting a list but not for a decision taken on
@@ -4048,10 +4061,12 @@ export async function serialRevokeClient(slotIndex: number): Promise<void> {
 }
 
 /** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device. */
-export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate): Promise<void> {
+export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string): Promise<void> {
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotUpdate(device.selectedSlot, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], 35_000)
-  if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error('Update denied on the device')
+  const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
+  const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
+    serialTransport.sendAndReceive(buildConnSlotUpdate(device.selectedSlot, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
+  if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error(holdRefusal(resp.payload))
   await refreshSlots()
   notePairingBackupStale()
 }
@@ -4164,7 +4179,7 @@ export async function ensureSapwoodPairing(): Promise<string> {
   }
   const created = await createManagerSlot(client)
   try {
-    await serialUpdateClient(created.slot_index, managerClientPolicy())
+    await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL)
     await nip46UsbConnect(masterHex, created.secret)
   } catch (error) {
     // Leave no half pairing behind: a slot without its ceiling (or without a
@@ -4288,7 +4303,7 @@ export async function mgmtCreateClient(
     try {
       // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
       // the first sign_event still needs the device button.
-      await serialUpdateClient(res.slot_index, policy)
+      await serialUpdateClient(res.slot_index, policy, label)
     } catch (error) {
       try { await serialRevokeClient(res.slot_index) } catch { /* leave no visible credential */ }
       throw error
@@ -4756,11 +4771,11 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
 
     try {
       if (ctx.mode === 'serial') {
-        const resp = await serialTransport.sendAndReceive(
+        const resp = await whileAwaitingHold(holdPrompt(updateCard(snapshot.label)), () => serialTransport.sendAndReceive(
           buildConnSlotUpdate(ctx.selectedSlot, { slot_index: snapshot.slot_index, ...changes }),
           [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK],
-          35000,
-        )
+          HOLD_TIMEOUT_MS,
+        ))
         assertContext()
         if (resp.type === FrameType.NACK) throw new Error(`${what} denied by device`)
       } else if (ctx.mode === 'relay') {
@@ -4816,7 +4831,10 @@ export async function configureNetwork(cfg: NetConfig): Promise<boolean> {
   }
   const frame = buildSetNetConfig(cfg)
   // 60s: must exceed the device's 30s button-approval window so a late confirm isn't lost.
-  const resp = await serialTransport.sendAndReceive(frame, [FrameType.ACK, FrameType.NACK], 60_000)
+  const resp = await whileAwaitingHold(
+    'Look at your signer. Check the change on its screen, then hold its button for 2 seconds to approve. A short press refuses.',
+    () => serialTransport.sendAndReceive(frame, [FrameType.ACK, FrameType.NACK], 60_000),
+  )
   return resp.type === FrameType.ACK
 }
 

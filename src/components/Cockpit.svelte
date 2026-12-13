@@ -13,25 +13,33 @@
   interface Props {
     /** Which section to open on — Home's nudges deep-link here (e.g. firmware → device). */
     initialTab?: Tab
+    /** A setting within that section to open and scroll to. */
+    initialSection?: 'relays'
   }
-  let { initialTab = 'apps' }: Props = $props()
+  let { initialTab = 'apps', initialSection }: Props = $props()
 
   // svelte-ignore state_referenced_locally — the initial tab is read once by design;
   // the console remounts whenever Home hands over, so it always lands correctly.
   let currentTab = $state<Tab>(initialTab)
+  // svelte-ignore state_referenced_locally — same: used for the first landing only.
+  let section = $state(initialSection)
+  function openTab(tab: Tab) {
+    currentTab = tab
+    section = undefined
+  }
 </script>
 
 <nav>
-  <button class:active={currentTab === 'apps'} onclick={() => currentTab = 'apps'}>
+  <button class:active={currentTab === 'apps'} onclick={() => openTab('apps')}>
     Apps
   </button>
-  <button class:active={currentTab === 'identity'} onclick={() => currentTab = 'identity'}>
+  <button class:active={currentTab === 'identity'} onclick={() => openTab('identity')}>
     Identity
   </button>
-  <button class:active={currentTab === 'device'} onclick={() => currentTab = 'device'}>
+  <button class:active={currentTab === 'device'} onclick={() => openTab('device')}>
     Device
   </button>
-  <button class:active={currentTab === 'logs'} onclick={() => currentTab = 'logs'}>
+  <button class:active={currentTab === 'logs'} onclick={() => openTab('logs')}>
     Logs
   </button>
 </nav>
@@ -42,7 +50,7 @@
   {:else if currentTab === 'identity'}
     <IdentityPanel />
   {:else if currentTab === 'device'}
-    <DevicePanel />
+    <DevicePanel initialSection={section} />
   {:else if currentTab === 'logs'}
     <LogMonitor />
   {/if}

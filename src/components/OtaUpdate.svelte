@@ -128,6 +128,7 @@
         const sigHex = signature
           ? Array.from(signature, (b) => b.toString(16).padStart(2, '0')).join('')
           : undefined
+        device.awaitingButton = message
         await httpTransport.otaUpload(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer, sigHex)
         status = 'done'
         message = 'Done. Your signer is restarting with the new firmware.'
@@ -136,9 +137,11 @@
       await streamOta(serialTransport, data, {
         onPhase: (phase) => {
           status = phase
+          device.awaitingButton = null
           if (phase === 'waiting') {
             message =
               'Your signer is showing the update size. Hold its button for 2 seconds to approve (the lower front button on a two-button board).'
+            device.awaitingButton = message
           } else if (phase === 'verifying') {
             message = 'Checking the firmware arrived safely…'
           }
@@ -153,6 +156,8 @@
       message = e instanceof Error ? e.message : 'The update could not be completed.'
       suggestUsb =
         e instanceof OtaError && e.status === OtaStatus.ERR_WRITE && BOARDS.some((b) => b.id === boardKey)
+    } finally {
+      device.awaitingButton = null
     }
   }
 

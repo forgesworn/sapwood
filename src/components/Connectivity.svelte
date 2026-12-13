@@ -617,7 +617,7 @@
       {:else if overRelay}
         <p class="hint-sm">This signer's firmware predates the fallback-network list. Update it over USB to use one.</p>
       {/if}
-      <div class="field">
+      <div class="field" data-section="relays">
         <div class="relay-head">
           <span class="field-label">Relays</span>
           {#if relaySetWord}<span class="relay-set">{relaySetWord}</span>{/if}

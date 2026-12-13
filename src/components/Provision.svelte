@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { device, serialTransport, refreshMasters, serialDeriveIdentity, relayDeriveIdentity, relayProvisionIdentity, generateIdentity, getFirmwareVersion } from '../lib/device.svelte.js'
+  import { device, serialTransport, refreshMasters, serialDeriveIdentity, relayDeriveIdentity, relayProvisionIdentity, generateIdentity, getFirmwareVersion, whileAwaitingHold } from '../lib/device.svelte.js'
+  import { HOLD_MISSED, holdPrompt } from '../lib/button-prompt.js'
   import { FrameType } from '../lib/frame.js'
   import {
     deriveFromMnemonic,
@@ -313,11 +314,11 @@
         rememberProvisioned(res.npub, res.label)
       } else {
         const frame = buildProvisionFrame(pendingSecret, label, provisionMode)
-        const resp = await serialTransport.sendAndReceive(
+        const resp = await whileAwaitingHold(holdPrompt('Add identity?'), () => serialTransport.sendAndReceive(
           frame,
           [FrameType.ACK, FrameType.NACK],
-          30_000,
-        )
+          45_000, // longer than the signer keeps the card up (30 s)
+        ))
 
         if (resp.type === FrameType.ACK) {
           status = 'done'
@@ -328,7 +329,9 @@
           await refreshMasters()
         } else {
           status = 'error'
-          message = 'Device rejected the provision (CRC error or NVS write failure).'
+          message = /^denied$/i.test(new TextDecoder().decode(resp.payload).trim())
+            ? HOLD_MISSED
+            : 'Device rejected the provision (CRC error or NVS write failure).'
         }
       }
     } catch (e) {

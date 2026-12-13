@@ -241,6 +241,54 @@ beforeEach(() => {
   nip46Mock.removePersona.mockResolvedValue(undefined)
 })
 
+describe('signer hold prompts over USB', () => {
+  const policy = fullClientPolicy(false)
+  const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+  // A signer that is paired, creates slot 3, and answers its card with `card`.
+  function signer(card: () => { type: number; payload: Uint8Array }) {
+    const seen: { type: number; prompt: string | null }[] = []
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array) => {
+      seen.push({ type: frame[2]!, prompt: device.awaitingButton })
+      switch (frame[2]) {
+        case FrameType.CONNSLOT_CREATE:
+          return { type: FrameType.CONNSLOT_CREATE_RESP, payload: enc({ slot_index: 3, secret: 's' }) }
+        case FrameType.CONNSLOT_URI:
+          return { type: FrameType.CONNSLOT_URI_RESP, payload: new TextEncoder().encode('bunker://x?relay=wss://r') }
+        case FrameType.CONNSLOT_REVOKE:
+          return { type: FrameType.CONNSLOT_REVOKE_RESP, payload: new Uint8Array() }
+        case FrameType.CONNSLOT_UPDATE: return card()
+        default: return { type: FrameType.NACK, payload: new Uint8Array() }
+      }
+    })
+    return seen
+  }
+
+  it('asks for the hold while a new connection waits on the signer, and only then', async () => {
+    const seen = signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    await mgmtCreateClient('Damus on my phone', policy)
+    expect(seen.find((s) => s.type === FrameType.CONNSLOT_CREATE)!.prompt).toBeNull()
+    expect(seen.find((s) => s.type === FrameType.CONNSLOT_UPDATE)!.prompt).toContain('“Update Damus on my ?”')
+    expect(device.awaitingButton).toBeNull()
+  })
+
+  it('says the hold was missed, removes the half-made connection and clears the prompt', async () => {
+    const seen = signer(() => ({ type: FrameType.NACK, payload: new Uint8Array() }))
+    await expect(mgmtCreateClient('Damus', policy)).rejects.toThrow(/Not approved on the signer/)
+    expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(true)
+    expect(device.awaitingButton).toBeNull()
+  })
+
+  it('clears the prompt when the cable goes mid-hold', async () => {
+    signer(() => { throw new Error('Disconnected') })
+    await expect(mgmtUpdateClient(3, { auto_approve: true })).rejects.toThrow('Disconnected')
+    expect(device.awaitingButton).toBeNull()
+  })
+})
+
 describe('transport guards', () => {
   it('configureNetwork refuses off-serial with guidance instead of touching the serial port', async () => {
     for (const mode of ['none', 'http', 'relay'] as const) {

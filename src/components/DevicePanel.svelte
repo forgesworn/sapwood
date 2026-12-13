@@ -4,17 +4,18 @@
   // after-a-power-cut recovery (modes, phones, vault key, boot PIN), firmware,
   // backup, network (incl. the bridge secret), display and light, diagnostics,
   // bridge, and the danger zone.
-  import { tick } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import {
     device, serialTransport, httpTransport, bridgeRestart, mgmtRevokeClient,
     relaySetLogQuiet, ensureBridgeAuth, usbDisplayFlip, setDisplayFlip,
-    refreshUsbMoveState, setUsbMoveRequiresOperator,
+    refreshUsbMoveState, setUsbMoveRequiresOperator, whileAwaitingHold,
   } from '../lib/device.svelte.js'
   import {
     deviceSummaryRows, attentionRows, type DeviceSummaryInput, type AttentionRowId,
   } from '../lib/device-summary.js'
   import { FrameType, buildSetPin, buildSetBridgeSecret, buildFactoryReset } from '../lib/frame.js'
   import { getFirmwareVersion, adoptUsbPairing } from '../lib/device.svelte.js'
+  import { holdPrompt } from '../lib/button-prompt.js'
   import { storageGauge } from '../lib/storage-gauge.js'
   import { describeReset, formatUptime, formatBytes } from '../lib/reset-reason.js'
   import { npubToHex } from '../lib/known-devices.js'
@@ -37,6 +38,12 @@
   import ConfirmButton from './ConfirmButton.svelte'
   import VaultUnlock from './VaultUnlock.svelte'
   import TogglePair from './TogglePair.svelte'
+
+  interface Props {
+    /** Open and scroll to this setting on arrival. */
+    initialSection?: 'relays'
+  }
+  let { initialSection }: Props = $props()
 
   const overUsb = $derived(device.mode === 'serial')
   const overBridge = $derived(device.mode === 'http')
@@ -205,11 +212,11 @@
     pinPending = true
     pinStatus = null
     try {
-      const frame = await serialTransport.sendAndReceive(
+      const frame = await whileAwaitingHold(holdPrompt(pinValue ? 'Set PIN?' : 'Remove PIN?'), () => serialTransport.sendAndReceive(
         buildSetPin(pinValue),
         [FrameType.ACK, FrameType.NACK],
         60_000,
-      )
+      ))
       pinStatus = frame.type === FrameType.ACK
         ? (pinValue ? 'PIN set.' : 'PIN cleared. The signer stores its keys in plaintext again, and no phone can unlock it.')
         // The signer names why it refused (for example, keeping at-rest on
@@ -250,11 +257,11 @@
     secretPending = true
     secretStatus = null
     try {
-      const frame = await serialTransport.sendAndReceive(
+      const frame = await whileAwaitingHold(holdPrompt('Set bridge secret?'), () => serialTransport.sendAndReceive(
         buildSetBridgeSecret(secretValue),
         [FrameType.ACK, FrameType.NACK],
         60_000,
-      )
+      ))
       if (frame.type === FrameType.ACK) {
         // The signer now takes USB management from this secret only, so this
         // browser must present it too, or it would lock itself out.
@@ -327,12 +334,7 @@
     vaultStatus = null
     try {
       await ensureBridgeAuth()
-      device.awaitingButton = 'Confirm on your signer: it shows “Encrypt at rest?”. Press its button within 30 seconds.'
-      try {
-        await serialVaultSet(serialTransport, key)
-      } finally {
-        device.awaitingButton = null
-      }
+      await whileAwaitingHold(holdPrompt('Enable vault?'), () => serialVaultSet(serialTransport, key))
       vaultStored = key
       vaultEscrowKey = null
       vaultShowKey = true
@@ -357,12 +359,7 @@
     vaultStatus = null
     try {
       await ensureBridgeAuth()
-      device.awaitingButton = 'Confirm on your signer: it shows “Disable encryption?”. Press its button within 30 seconds.'
-      try {
-        await serialVaultSet(serialTransport, null)
-      } finally {
-        device.awaitingButton = null
-      }
+      await whileAwaitingHold(holdPrompt('Disable vault?'), () => serialVaultSet(serialTransport, null))
       removeVaultKey(vaultDeviceKey)
       vaultStored = null
       vaultShowKey = false
@@ -611,6 +608,7 @@
   let modesOpen = $state(false)
   let backupOpen = $state(false)
   let networkOpen = $state(false)
+  let networkSection = $state<HTMLElement | null>(null)
   let displayOpen = $state(false)
   let diagnosticsOpen = $state(false)
   let bridgeOpen = $state(false)
@@ -641,6 +639,14 @@
     else if (id === 'backup') void openAndScroll(() => { backupOpen = true }, () => backupSection)
     else void openAndScroll(() => { diagnosticsOpen = true }, () => diagnosticsSection) // storage, health
   }
+
+  onMount(() => {
+    if (initialSection !== 'relays') return
+    void openAndScroll(
+      () => { networkOpen = true },
+      () => networkSection?.querySelector<HTMLElement>('[data-section="relays"]') ?? networkSection,
+    )
+  })
 
   const locked = $derived(overUsb && device.masters.some((m) => m.locked === true))
 
@@ -1040,7 +1046,7 @@
     {/if}
 
     <!-- Network mode -->
-    <details class="section-row" bind:open={networkOpen}>
+    <details class="section-row" bind:this={networkSection} bind:open={networkOpen}>
       <summary>
         <h3 class="section-row-title">Network</h3>
         <span class="section-row-state">{networkStateWord}</span>

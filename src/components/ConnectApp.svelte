@@ -21,14 +21,17 @@
   import {
     PERMISSION_PRESETS, resolvePolicy, type PresetId,
   } from '../lib/client-presets.js'
+  import { updateCard } from '../lib/button-prompt.js'
   import { copyText } from '../lib/clipboard.js'
-  import { bunkerHasRelay } from '../lib/bunker.js'
+  import { bunkerHasRelay, bunkerRelayHosts } from '../lib/bunker.js'
 
   interface Props {
     /** Called after the operator finishes (dismisses the result). */
     ondone?: () => void
+    /** Open the signer's relay settings. Omitted where they cannot be changed. */
+    onrelays?: () => void
   }
-  let { ondone }: Props = $props()
+  let { ondone, onrelays }: Props = $props()
 
   let open = $state(false)
   let step = $state<ConnectStep | 'nc-paste' | 'nc-done'>('name')
@@ -345,7 +348,7 @@
       {/if}
 
       {#if overUsb}
-        <p class="hint-sm flow-note">Over USB the first signature is approved by a physical button press on the device.</p>
+        <p class="hint-sm flow-note">Your signer asks you to approve this. When it shows “{updateCard(name.trim())}”, hold its button for 2 seconds. The app's first signature is approved the same way.</p>
       {/if}
       {#if identityCount > 1 && activeIdentity}
         <!-- Echo the choice made on the first step so it is visible at the
@@ -356,7 +359,7 @@
       <div class="flow-actions">
         <button class="btn btn-ghost" onclick={() => { error = null; step = 'name' }} disabled={creating}>Back</button>
         <button class="btn btn-primary" onclick={create} disabled={creating}>
-          {creating ? 'Creating…' : 'Create connection'}
+          {creating ? (device.awaitingButton ? 'Waiting for your signer…' : 'Creating…') : 'Create connection'}
         </button>
       </div>
 
@@ -375,12 +378,15 @@
         <p class="hint-sm">Treat this link like a password: it lets this one app connect and sign within
           the permissions you set, nothing else on your signer. You can copy it again from the app's
           card below; the signer remembers each client key that connects with it.</p>
+        <p class="hint-sm">The app reaches your signer through {bunkerRelayHosts(created.bunker_uri).join(', ')}.
+          {#if onrelays}<button class="btn-link" onclick={onrelays}>Manage relays</button>{/if}</p>
       {:else}
         <p class="warn-text">
           Created, but the link names no relay, so a remote app like Primal cannot reach the signer
           (it reports “no relays specified”). Set the signer's relays under Advanced › Device › Network,
           then reopen the connection. The secret is
           <code class="inline-secret">{created.secret}</code>.
+          {#if onrelays}<button class="btn-link" onclick={onrelays}>Manage relays</button>{/if}
         </p>
       {/if}
       <div class="flow-actions">

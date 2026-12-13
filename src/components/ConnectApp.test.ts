@@ -228,3 +228,23 @@ describe('ConnectApp — happy path', () => {
     expect(mockNostrconnect).not.toHaveBeenCalled()
   })
 })
+
+describe('ConnectApp approval signpost', () => {
+  async function toPermissions() {
+    const { container } = render(ConnectApp)
+    await fireEvent.click(screen.getByText('Connect an app'))
+    await fireEvent.input(container.querySelector('input')!, { target: { value: 'Damus' } })
+    await fireEvent.click(screen.getByText('Continue'))
+  }
+
+  it('says before creating over USB that the signer needs a hold', async () => {
+    ;(device as { mode: string }).mode = 'serial'
+    await toPermissions()
+    expect(screen.getByText(/“Update Damus\?”, hold its button for 2 seconds/)).toBeTruthy()
+  })
+
+  it('does not ask for a hold over WiFi, where none is needed', async () => {
+    await toPermissions()
+    expect(screen.queryByText(/hold its button/)).toBeNull()
+  })
+})

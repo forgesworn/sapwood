@@ -8,18 +8,20 @@
     device, refreshSlots, httpTransport,
     mgmtCreateClient, mgmtApproveSigning, mgmtRevokeClient, mgmtUpdateClient,
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
-    mgmtSetAwayApproval,
+    mgmtSetAwayApproval, whileAwaitingHold,
   } from '../lib/device.svelte.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
   import ClientConsent from './ClientConsent.svelte'
   import ApprovalQueue from './ApprovalQueue.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
+  import PairingQr from './PairingQr.svelte'
   import AwayApproval from './AwayApproval.svelte'
   import { awayApprovalAvailability, awayApprovalOffered } from '../lib/away-approval.js'
   import type { ConnectSlot } from '../lib/types.js'
   import { identityKey } from '../lib/identity-key.js'
   import { ensureProfiles, profileName } from '../lib/profiles.svelte.js'
+  import { HOLD_MISSED, holdPrompt, updateCard } from '../lib/button-prompt.js'
   import { copyText } from '../lib/clipboard.js'
   import { clampLabel, labelCounter } from '../lib/slot-label.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
@@ -73,6 +75,9 @@
   let uriForSlot = $state<number | null>(null)
   let uriValue = $state('')
   let uriError = $state<string | null>(null)
+  // Only the newest request may fill the panel: a slow reply for one app must
+  // not appear as another app's QR.
+  let uriRequest = 0
   let replacingSlot = $state<number | null>(null)
 
   // --- Additive app-preset permission review (USB/relay only) ---
@@ -265,7 +270,8 @@
     updatingSlot = slot.slot_index
     try {
       if (overBridge) {
-        await httpTransport.updateSlot(device.selectedSlot, slot.slot_index, changes)
+        await whileAwaitingHold(holdPrompt(updateCard(slot.label)), () =>
+          httpTransport.updateSlot(device.selectedSlot, slot.slot_index, changes))
         await refreshSlots()
       } else {
         // The mgmt layer expects an explicit list; empty means unrestricted.
@@ -278,7 +284,7 @@
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Update failed'
-      device.error = /denied/i.test(msg) ? 'Update denied on device.'
+      device.error = /denied/i.test(msg) ? HOLD_MISSED
         : /timeout/i.test(msg) ? 'Timed out waiting for the device to confirm.'
         : msg
     } finally {
@@ -311,6 +317,7 @@
 
   async function toggleUri(slot: ConnectSlot) {
     if (reviewBusy) return
+    const request = ++uriRequest
     if (uriForSlot === slot.slot_index) {
       uriForSlot = null
       uriValue = ''
@@ -320,8 +327,11 @@
     uriForSlot = slot.slot_index
     uriValue = ''
     uriError = null
-    try { uriValue = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint) }
-    catch {
+    try {
+      const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
+      if (request === uriRequest) uriValue = uri
+    } catch {
+      if (request !== uriRequest) return
       // Older WiFi firmware may not be able to re-show a link after a reload.
       // Current firmware can reissue it because the slot secret is reusable.
       uriError = slot.current_pubkey
@@ -357,6 +367,7 @@
 
   function handleIdentityChange(e: Event) {
     device.selectedSlot = parseInt((e.target as HTMLSelectElement).value)
+    uriRequest++
     created = null
     uriForSlot = null
     // Closing the review on identity switch is safe: the backend re-checks the
@@ -462,7 +473,8 @@
         <button class="btn-link" onclick={dismissCreated}>Dismiss</button>
       </div>
       {#if created.bunker_uri && bunkerHasRelay(created.bunker_uri)}
-        <p class="hint">Paste this link into the app (or scan it there). It carries the connection secret, shown once.</p>
+        <p class="hint">Scan this in the app, or paste the link there. It carries the connection secret, so keep it private.</p>
+        <PairingQr uri={created.bunker_uri} />
         <div class="uri-box">
           <code>{created.bunker_uri}</code>
           <button class="btn btn-secondary btn-sm" onclick={() => copy(created!.bunker_uri, 'created')}>
@@ -477,7 +489,7 @@
       {/if}
       {#if created.signing_approved === false}
         <p class="warn-text">Signing is not allowed yet. The app can connect, but its first signature needs
-          {overUsb ? 'one press of the button on the device' : 'approval (use “Allow signing” below)'}.</p>
+          {overUsb ? 'a 2-second hold of the button on the signer' : 'approval (use “Allow signing” below)'}.</p>
       {/if}
     {:else}
       <form class="create-form" onsubmit={(e) => { e.preventDefault(); handleCreate() }}>
@@ -490,7 +502,7 @@
           disabled={creating}
         />
         <button type="submit" class="btn btn-primary" disabled={creating || !newLabel.trim()}>
-          {creating ? 'Creating…' : 'New connection'}
+          {creating ? (device.awaitingButton ? 'Waiting for your signer…' : 'Creating…') : 'New connection'}
         </button>
       </form>
       <p class="hint-bytes">{labelCounter(newLabel)}</p>
@@ -501,8 +513,8 @@
             <span>Allow any event to be signed straight away (unrestricted). Use the guided connection above for a narrower policy.</span>
           </label>
         {:else}
-          <p class="hint-sm usb-note">Over USB the first management action, and each app's first signature,
-            are approved with a press of the button on the device.</p>
+          <p class="hint-sm usb-note">Over USB, changes to apps are approved on the signer. When you create
+            a connection it asks you to hold its button for 2 seconds, and again for the app's first signature.</p>
         {/if}
       {/if}
       {#if createError}<p class="error-text">{createError}</p>{/if}
@@ -613,7 +625,7 @@
                 </button>
               {/if}
               <button class="btn btn-secondary btn-sm" disabled={reviewBusy} onclick={() => toggleUri(slot)}>
-                {uriForSlot === slot.slot_index ? 'Hide link' : 'Link'}
+                {uriForSlot === slot.slot_index ? 'Hide QR and link' : 'Show QR and link'}
               </button>
               <ConfirmButton
                 label="Disconnect"
@@ -627,7 +639,8 @@
           </div>
 
           {#if uriForSlot === slot.slot_index && uriValue && bunkerHasRelay(uriValue)}
-            <div class="uri-box slot-uri">
+            <PairingQr uri={uriValue} />
+            <div class="uri-box">
               <code>{uriValue}</code>
               <button class="btn btn-secondary btn-sm" onclick={() => copy(uriValue, `slot-${slot.slot_index}`)}>
                 {copied === `slot-${slot.slot_index}` ? 'Copied ✓' : 'Copy'}
@@ -823,7 +836,6 @@
   .allow { color: var(--green); border-color: var(--green-dim); }
   .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
 
-  .slot-uri { margin-top: 0.75rem; }
   .slot-uri-note { margin-top: 0.45rem; }
   .link-gone { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; }
 

@@ -598,7 +598,7 @@
     <div class="fi-actions">
       <button class="btn btn-secondary" onclick={cancelConfirm} disabled={status === 'sending'}>Back</button>
       <button class="btn btn-primary" onclick={sendPaste} disabled={status === 'sending'}>
-        {status === 'sending' ? 'Sending to device…' : 'Send to my signer →'}
+        {status === 'sending' ? (device.awaitingButton ? 'Waiting for your signer…' : 'Sending to device…') : 'Send to my signer →'}
       </button>
     </div>
 

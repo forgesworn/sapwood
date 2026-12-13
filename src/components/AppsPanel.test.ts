@@ -6,6 +6,7 @@ import {
   refreshSlots,
   mgmtCreateClient,
   mgmtRevokeClient,
+  mgmtClientUri,
   mgmtApplyPresetPermissions,
 } from '../lib/device.svelte.js'
 
@@ -97,6 +98,40 @@ beforeEach(() => {
   device.connectionGeneration = 0
   device.slots = []
   device.pendingClients = []
+})
+
+describe('AppsPanel pairing QR', () => {
+  const uri = (name: string) => `bunker://${name}?relay=wss%3A%2F%2Fr&secret=s`
+
+  it('shows an existing app its QR and link again', async () => {
+    device.masters = [MASTERS[0]!]
+    device.slots = [strictSignedSlot() as never]
+    vi.mocked(mgmtClientUri).mockResolvedValueOnce(uri('damus'))
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('Show QR and link'))
+    await waitFor(() => expect(screen.getByRole('img', { name: 'Pairing QR code' }).querySelector('svg')).toBeTruthy())
+    expect(screen.getByText(uri('damus'))).toBeTruthy()
+    await fireEvent.click(screen.getByText('Hide QR and link'))
+    expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
+  it('never shows a late reply under a different app', async () => {
+    device.masters = [MASTERS[0]!]
+    device.slots = [strictSignedSlot() as never, strictSignedSlot({ slot_index: 2, label: 'Other', secret_fingerprint: 'fp2' }) as never]
+    let late!: (value: string) => void
+    vi.mocked(mgmtClientUri)
+      .mockImplementationOnce(() => new Promise((done) => { late = done }))
+      .mockResolvedValueOnce(uri('other'))
+    render(AppsPanel)
+    const [first, second] = screen.getAllByText('Show QR and link')
+    await fireEvent.click(first!)
+    await fireEvent.click(second!)
+    await waitFor(() => expect(screen.getByText(uri('other'))).toBeTruthy())
+    late(uri('damus'))
+    await new Promise((done) => setTimeout(done))
+    expect(screen.getByText(uri('other'))).toBeTruthy()
+    expect(screen.queryByText(uri('damus'))).toBeNull()
+  })
 })
 
 describe('AppsPanel identity picker', () => {

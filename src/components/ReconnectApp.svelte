@@ -1,18 +1,19 @@
 <script lang="ts">
+  // An existing app's pairing link, shown again on request: as a plain QR and
+  // link, or with the steps for reconnecting a reinstalled app.
   import { onMount } from 'svelte'
-  import { qrSvg } from '../lib/qr.js'
+  import PairingQr from './PairingQr.svelte'
   import { device, mgmtClientUri } from '../lib/device.svelte.js'
   import { copyText } from '../lib/clipboard.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
   import type { ConnectSlot } from '../lib/types.js'
 
-  let { slot, onclose }: { slot: ConnectSlot; onclose: () => void } = $props()
+  let { slot, onclose, instructions = true }: { slot: ConnectSlot; onclose: () => void; instructions?: boolean } = $props()
   const generation = device.connectionGeneration
   const identity = device.selectedSlot
   let uri = $state('')
   let error = $state('')
   let copied = $state(false)
-  const qr = $derived(uri ? qrSvg(uri) : '')
 
   $effect(() => {
     if (!device.connected || device.connectionGeneration !== generation || device.selectedSlot !== identity) onclose()
@@ -23,7 +24,7 @@
     void mgmtClientUri(slot.slot_index, slot.secret_fingerprint).then(value => {
       if (!active || !device.connected || device.connectionGeneration !== generation || device.selectedSlot !== identity) return
       if (!bunkerHasRelay(value)) {
-        error = 'This pairing link has no relay. Check Advanced → Device → Network, then reopen these instructions.'
+        error = 'This pairing link has no relay. Check Advanced → Device → Network, then try again.'
       } else uri = value
     }).catch(e => {
       if (active) error = e instanceof Error ? e.message : 'Could not get the pairing link. Reconnect Sapwood and try again.'
@@ -37,8 +38,9 @@
   }
 </script>
 
-<section class="reconnect" aria-label={`Reconnect ${slot.label || 'app'}`}>
-  <h4>Reconnect {slot.label || 'app'}</h4>
+<section class="reconnect" aria-label={`${instructions ? 'Reconnect' : 'Pairing code for'} ${slot.label || 'app'}`}>
+  <h4>{instructions ? 'Reconnect' : 'Pairing code for'} {slot.label || 'app'}</h4>
+  {#if instructions}
   <p>After reinstalling an app or moving to another device, its connection key can change.
     Heartwood may still show the old device as automatic while refusing the new one.</p>
   <ol>
@@ -48,15 +50,19 @@
     <li>Return to the app and retry the action that failed. Signing in alone does not prove it can decrypt.</li>
   </ol>
   <p>This reuses the existing connection and its permissions. You do not need to disconnect it first.</p>
+  {:else if uri}
+  <p>Scan this in the app, or copy the link. Showing it again does not change the pairing.</p>
+  {/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if uri}
-    <div class="qr" role="img" aria-label="Pairing QR code">{@html qr}</div>
+    <PairingQr {uri} />
+    {#if !instructions}<div class="uri-box"><code>{uri}</code></div>{/if}
     <button class="btn btn-secondary btn-sm" onclick={copy}>{copied ? 'Pairing link copied' : 'Copy pairing link'}</button>
     <p class="hint">Keep this link private: it contains the connection's pairing secret.</p>
   {:else if !error}
     <p role="status">Getting the existing pairing link…</p>
   {/if}
-  <button class="btn btn-secondary btn-sm" onclick={onclose}>Close reconnect instructions</button>
+  <button class="btn btn-secondary btn-sm" onclick={onclose}>{instructions ? 'Close reconnect instructions' : 'Close'}</button>
 </section>
 
 <style>
@@ -65,7 +71,6 @@
   p, li { line-height: 1.55; }
   ol { padding-left: 2rem; }
   li + li { margin-top: 0.5rem; }
-  .qr { width: 196px; max-width: 100%; box-sizing: border-box; padding: 12px; background: white; border-radius: 6px; margin: 1rem 0; }
-  .qr :global(svg) { display: block; width: 100%; height: auto; }
+  .uri-box { margin-bottom: 0.75rem; }
   .hint { font-size: 0.85rem; }
 </style>

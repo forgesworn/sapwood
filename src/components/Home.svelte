@@ -38,10 +38,11 @@
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
   interface Props {
-    /** Switch to the advanced console, optionally on a specific tab. */
-    onadvanced?: (tab?: AdvancedTab) => void
+    /** Switch to the advanced console, optionally on a specific tab and setting. */
+    onadvanced?: (tab?: AdvancedTab, section?: 'relays') => void
   }
   let { onadvanced }: Props = $props()
+  const openRelays = () => onadvanced?.('device', 'relays')
 
   // A brand-new device (just flashed) has no identity until it's set up.
   // Until then, Home leads with the guided setup.
@@ -65,7 +66,11 @@
   let nameInput = $state('')
   let busySlot = $state<number | null>(null)
   let updatingSlot = $state<number | null>(null)
-  let reconnectSlot = $state<number | null>(null)
+  // The one app showing its pairing link: the QR alone, or the reconnect steps.
+  let linkPanel = $state<{ slot: number; view: 'qr' | 'reconnect' } | null>(null)
+  function toggleLinkPanel(slot: number, view: 'qr' | 'reconnect') {
+    linkPanel = linkPanel?.slot === slot && linkPanel.view === view ? null : { slot, view }
+  }
 
   // Re-read the saved label whenever the connected device changes.
   $effect(() => {
@@ -526,7 +531,11 @@
   {/if}
 
   <!-- The one thing most people come here to do -->
-  <ConnectApp ondone={() => refreshSlots()} />
+  <ConnectApp ondone={() => refreshSlots()} onrelays={canManageInline ? openRelays : undefined} />
+  {#if canManageInline}
+    <p class="relays-line">Apps reach your signer through its relays.
+      <button class="btn-link" onclick={openRelays}>Manage relays</button></p>
+  {/if}
 
   <!-- Firmware nudge (USB only — the cable is the only place updates happen) -->
   {#if fwUpdateAvailable}
@@ -599,7 +608,10 @@
               <button class="btn btn-secondary btn-sm" onclick={() => copyAppLink(slot)}>
                 {copiedSlot === slot.slot_index ? 'Link copied ✓' : 'Copy link'}
               </button>
-              <button class="btn btn-secondary btn-sm" onclick={() => { reconnectSlot = reconnectSlot === slot.slot_index ? null : slot.slot_index }}>
+              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'qr')}>
+                {linkPanel?.slot === slot.slot_index && linkPanel.view === 'qr' ? 'Hide QR' : 'Show QR'}
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'reconnect')}>
                 Reconnect app
               </button>
               {#if slot.current_pubkey && !slot.signing_approved && canApprove && !slot.strict_permissions}
@@ -626,9 +638,9 @@
               />
             </div>
           </div>
-          {#if reconnectSlot === slot.slot_index}
+          {#if linkPanel?.slot === slot.slot_index}
             {#key slot.secret_fingerprint}
-              <ReconnectApp {slot} onclose={() => { reconnectSlot = null }} />
+              <ReconnectApp {slot} instructions={linkPanel.view === 'reconnect'} onclose={() => { linkPanel = null }} />
             {/key}
           {/if}
           {#if canManageInline}
@@ -661,6 +673,7 @@
 
 <style>
   .home { display: flex; flex-direction: column; gap: 1.6rem; }
+  .relays-line { margin: -0.8rem 0 0; font-size: 0.85rem; color: var(--text-dim); }
 
   .home-error {
     margin: 0;
