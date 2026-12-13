@@ -636,7 +636,7 @@
               </button>
               <ConfirmButton
                 label="Disconnect"
-                question="Disconnect “{slot.label || `app ${slot.slot_index}`}”?"
+                question="Disconnect “{slot.label || `app ${slot.slot_index}`}”? It loses access straight away. No button press is needed. To use it again, you’ll have to pair it again."
                 confirmLabel="Yes, disconnect"
                 busyLabel="Disconnecting…"
                 busy={revokingSlot === slot.slot_index}

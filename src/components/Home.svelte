@@ -640,7 +640,7 @@
               {/if}
               <ConfirmButton
                 label="Disconnect"
-                question="Disconnect this app?"
+                question="Disconnect this app? It loses access straight away. No button press is needed. To use it again, you’ll have to pair it again."
                 confirmLabel="Yes, disconnect"
                 busyLabel="Disconnecting…"
                 busy={busySlot === slot.slot_index}

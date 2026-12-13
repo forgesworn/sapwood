@@ -63,6 +63,13 @@ test('no horizontal overflow on the connected Home; app actions stay inside thei
   expect(copyBox.x).toBeGreaterThanOrEqual(cardBox.x)
   expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
 
+  // The disconnect question is a full sentence; it must wrap, not overflow.
+  await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  await expect(card.getByText(/No button press is needed/)).toBeVisible()
+  expect(await overflow(page)).toBeLessThanOrEqual(1)
+  await card.screenshot({ path: testInfo.outputPath('disconnect-mobile.png') })
+  await card.getByRole('button', { name: 'Cancel' }).click()
+
   await card.getByRole('button', { name: 'Reconnect app' }).click()
   const recovery = card.getByRole('region')
   await expect(recovery).toBeVisible()

@@ -233,7 +233,7 @@ describe('Home', () => {
     const card = screen.getByText('Amethyst').closest('.app-card') as HTMLElement
     await fireEvent.click(within(card).getByText('Disconnect'))
     // Inline confirmation appears; nothing is revoked until confirmed.
-    expect(screen.getByText('Disconnect this app?')).toBeTruthy()
+    expect(screen.getByText(/Disconnect this app\?.*No button press is needed.*pair it again/)).toBeTruthy()
     expect(vi.mocked(mgmtRevokeClient)).not.toHaveBeenCalled()
     await fireEvent.click(screen.getByText('Yes, disconnect'))
     expect(vi.mocked(mgmtRevokeClient)).toHaveBeenCalledWith(2, FINGERPRINT)
