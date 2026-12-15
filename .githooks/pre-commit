@@ -37,3 +37,10 @@ if [ "$fail" -ne 0 ]; then
   echo "Commit blocked by .githooks/pre-commit (the '$banned' identity is banned)."
   exit 1
 fi
+
+# The developer's own global hooks, if they have any: pointing core.hooksPath
+# at .githooks switches them off for this repository, so hand over to them here.
+global="$(git config --global --type=path --get core.hooksPath 2>/dev/null || true)"
+if [ -n "$global" ] && [ -x "$global/pre-commit" ] && ! [ "$global/pre-commit" -ef "$0" ]; then
+  exec "$global/pre-commit" "$@"
+fi
