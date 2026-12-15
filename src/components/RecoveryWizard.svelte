@@ -18,6 +18,7 @@
     type EnrolmentPlan, type EnrolmentRowResult,
   } from '../lib/recovery.js'
   import { parseRelays, relayError } from '../lib/wizard.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
 
   type Stage = 'intro' | 'natural-person' | 'fetch' | 'roster' | 'enrolling' | 'report'
 
@@ -122,7 +123,7 @@
     </p>
     {#if guardian}
       <p class="hint-sm">
-        Recovering against <strong>{guardian.label || guardian.npub.slice(0, 16) + '…'}</strong>
+        Recovering against <strong>{identityName(guardian) || guardian.npub.slice(0, 16) + '…'}</strong>
         (slot {guardian.slot}). This must be the identity provisioned from the guardian's recovery
         words; if it is not on the signer yet, add it first under "Add an identity to this signer"
         using the recovery phrase mode.

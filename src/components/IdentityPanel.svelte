@@ -8,6 +8,7 @@
   } from '../lib/device.svelte.js'
   import { httpTransport } from '../lib/http.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName, localIdentityName, setIdentityName, IDENTITY_NAME_MAX } from '../lib/identity-names.svelte.js'
   import Provision from './Provision.svelte'
   import RecoveryWizard from './RecoveryWizard.svelte'
   import OperatorKey from './OperatorKey.svelte'
@@ -42,6 +43,22 @@
     } finally {
       removeBusy = false
     }
+  }
+
+  // --- Naming a main identity (kept in this browser) ---
+  // The signer fixes a main identity's label when it is made and cannot
+  // change it, so the name the owner gives it here is Sapwood's own.
+  let naming = $state<string | null>(null)
+  let nameValue = $state('')
+
+  function startNaming(npub: string, current: string) {
+    naming = npub
+    nameValue = current
+    confirmingSlot = null
+  }
+  function saveName(npub: string) {
+    setIdentityName(npub, nameValue)
+    naming = null
   }
 
   // --- Personas (registry entries; the signer derives, stores metadata only) ---
@@ -205,7 +222,22 @@
             <span class="id-slot">{master.persona ? `FROM SLOT ${master.slot}` : `SLOT ${master.slot}`}</span>
             <span class="id-mode">{master.persona ? 'DERIVED' : master.modeLabel ?? MODE_LABELS[master.mode ?? -1] ?? `MODE ${master.mode}`}</span>
           </div>
-          {#if master.label}<div class="id-label">{master.label}</div>{/if}
+          {#if naming === master.npub}
+            <form class="name-edit" onsubmit={(e) => { e.preventDefault(); saveName(master.npub) }}>
+              <!-- svelte-ignore a11y_autofocus -->
+              <input class="field-input" aria-label="Name for this identity" maxlength={IDENTITY_NAME_MAX} placeholder={master.label || 'Name this identity'}
+                bind:value={nameValue} autofocus onkeydown={(e) => { if (e.key === 'Escape') naming = null }} />
+              <div class="remove-actions">
+                <button class="btn btn-secondary btn-sm" type="submit">Save name</button>
+                <button class="btn btn-secondary btn-sm" type="button" onclick={() => { naming = null }}>Cancel</button>
+              </div>
+              <p class="hint-sm">Saved in this browser only, to keep your identities apart. The signer keeps
+                showing {master.label ? `“${master.label}”` : 'its own label'}. Leave it empty to use that again.</p>
+            </form>
+          {:else if identityName(master)}<div class="id-label">{identityName(master)}</div>{/if}
+          {#if !master.persona && localIdentityName(master.npub) && naming !== master.npub}
+            <div class="hint-sm id-signer-label">Named in this browser. On the signer: {master.label || 'no label'}</div>
+          {/if}
           <div class="id-npub">{master.npub}</div>
           <!-- Removal: masters only (personas disappear with their tree). USB or
                heartwoodd — and in Hard mode the signer itself shows this npub and
@@ -215,7 +247,7 @@
             {#if confirmingPersona === master.npub}
               <div class="remove-confirm">
                 <p class="hint-sm">
-                  Removing <strong>{master.label || master.npub.slice(0, 12) + '…'}</strong> only clears it
+                  Removing <strong>{identityName(master) || master.npub.slice(0, 12) + '…'}</strong> only clears it
                   from the signer's registry: apps paired to it stop working, but deriving the same name
                   again reproduces the identity exactly.
                 </p>
@@ -253,7 +285,7 @@
             {#if confirmingSlot === master.slot}
               <div class="remove-confirm">
                 <p class="hint-sm">
-                  Without a recovery phrase or backup, <strong>{master.label || master.npub.slice(0, 12) + '…'}</strong>
+                  Without a recovery phrase or backup, <strong>{identityName(master) || master.npub.slice(0, 12) + '…'}</strong>
                   is gone for good. Check the npub on the signer's screen, then hold its button to confirm.
                 </p>
                 {#if removeError}<p class="error-text">{removeError}</p>{/if}
@@ -266,9 +298,14 @@
                   </button>
                 </div>
               </div>
-            {:else}
-              <button class="btn-link remove-link" onclick={() => { confirmingSlot = master.slot; removeError = null }}>Remove…</button>
+            {:else if naming !== master.npub}
+              <div class="persona-actions">
+                <button class="btn-link remove-link" onclick={() => startNaming(master.npub, identityName(master))}>Rename…</button>
+                <button class="btn-link remove-link" onclick={() => { confirmingSlot = master.slot; removeError = null; naming = null }}>Remove…</button>
+              </div>
             {/if}
+          {:else if !master.persona && naming !== master.npub}
+            <button class="btn-link remove-link" onclick={() => startNaming(master.npub, identityName(master))}>Rename…</button>
           {/if}
         </div>
       {/each}
@@ -367,6 +404,9 @@
   .id-slot { font-weight: 700; color: var(--green); font-size: 0.95rem; letter-spacing: 0.08em; }
   .id-mode { font-size: 0.78rem; color: var(--text-muted); letter-spacing: 0.1em; }
   .id-label { font-size: 1.15rem; font-weight: 500; color: #fff; margin-bottom: 0.4rem; }
+  .id-signer-label { margin: -0.2rem 0 0.4rem; }
+  .name-edit { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.6rem; }
+  .name-edit .hint-sm { margin: 0; }
   .id-npub { font-size: 0.82rem; color: var(--text-dim); word-break: break-all; line-height: 1.4; user-select: all; }
 
   .relay-error .err-lead { color: var(--amber); font-weight: 600; margin: 0 0 0.6rem; }

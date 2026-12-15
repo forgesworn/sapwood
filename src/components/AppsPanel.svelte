@@ -12,6 +12,7 @@
   } from '../lib/device.svelte.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import ClientConsent from './ClientConsent.svelte'
   import ApprovalQueue from './ApprovalQueue.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
@@ -440,7 +441,7 @@
       try {
         const decoded = nip19.decode(m.npub)
         if (decoded.type === 'npub' && (decoded.data as string).toLowerCase().startsWith(tag.toLowerCase())) {
-          return m.label || m.npub.slice(0, 12)
+          return identityName(m) || m.npub.slice(0, 12)
         }
       } catch { /* unparsable npub: skip */ }
     }
@@ -482,7 +483,7 @@
       <span class="identity-bar-label">Apps below connect and sign as</span>
       <select class="field-input identity-pick" aria-label="Identity apps sign as" value={device.selectedSlot} onchange={handleIdentityChange}>
         {#each identities as master (identityKey(master))}
-          <option value={master.slot}>{master.label ?? master.slot}{typeof master.apps === 'number' ? ` · ${master.apps} app${master.apps === 1 ? '' : 's'}` : ''}</option>
+          <option value={master.slot}>{identityName(master) || master.slot}{typeof master.apps === 'number' ? ` · ${master.apps} app${master.apps === 1 ? '' : 's'}` : ''}</option>
         {/each}
       </select>
     </section>

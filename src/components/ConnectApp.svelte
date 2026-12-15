@@ -17,6 +17,7 @@
     requestedKindRows, sharedRelay,
   } from '../lib/nostrconnect.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { nip19 } from 'nostr-tools'
   import {
     PERMISSION_PRESETS, resolvePolicy, type PresetId,
@@ -77,8 +78,8 @@
   }
   const identityLabel = (m: { label?: string | null; slot: number; persona?: boolean; npub: string }) =>
     m.persona
-      ? `${m.label || m.npub.slice(0, 12)} — persona`
-      : m.label ?? `slot ${m.slot}`
+      ? `${identityName(m) || m.npub.slice(0, 12)} — persona`
+      : identityName(m) || `slot ${m.slot}`
   // The nostrconnect flow cannot re-address locally (the signer must AUTHOR
   // the connect ACK as the persona), so personas are offered there only on
   // pairing_identity_v1 firmware.

@@ -24,6 +24,7 @@
   } from '../lib/recovery-words.js'
   import { rememberDevice } from '../lib/known-devices.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { nip19 } from 'nostr-tools'
   import PasswordReveal from './PasswordReveal.svelte'
   import { compareVersions } from '../lib/version.js'
@@ -534,7 +535,7 @@
           <span class="field-label">Derive from</span>
           <select class="field-input" bind:value={parentSlot} disabled={status === 'deriving'}>
             {#each signerParents as parent (identityKey(parent))}
-              <option value={parent.slot}>{parent.label ?? `slot ${parent.slot}`}</option>
+              <option value={parent.slot}>{identityName(parent) || `slot ${parent.slot}`}</option>
             {/each}
           </select>
         </label>

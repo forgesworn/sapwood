@@ -33,6 +33,7 @@
   import ConfirmButton from './ConfirmButton.svelte'
   import type { ConnectSlot } from '../lib/types.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { isUpgrade } from '../lib/version.js'
   import { bundledFirmwareVersion } from '../lib/update-check.js'
   import { fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets.js'
@@ -574,7 +575,7 @@
           onchange={(e) => { const next = parseInt((e.target as HTMLSelectElement).value); forgetSlotsUnless(next); device.selectedSlot = next; refreshSlots(next) }}
         >
           {#each device.masters.filter((m) => !m.persona) as m (identityKey(m))}
-            <option value={m.slot}>{m.label ?? `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
+            <option value={m.slot}>{identityName(m) || `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
           {/each}
         </select>
       {:else if device.slots.length > 0}
