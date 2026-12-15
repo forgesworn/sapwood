@@ -5,6 +5,7 @@
 // USB before Sapwood wrote that binding have none: the persona was only ever
 // in the link, so it can be unknown, and must not be guessed.
 import type { ConnectSlot, MasterInfo } from './types.js'
+import { identityName } from './identity-names.svelte.js'
 import { npubToHex } from './known-devices.js'
 
 export interface IdentityChoice { hex: string; label: string; persona: boolean }
@@ -25,7 +26,7 @@ const tagOf = (hex: string) => hex.toLowerCase().slice(0, 16)
 export function appIdentity(slot: ConnectSlot, masters: MasterInfo[], masterSlot: number): AppIdentity {
   const choices = masters.filter((m) => m.slot === masterSlot).flatMap((m): IdentityChoice[] => {
     const hex = npubToHex(m.npub)
-    return hex ? [{ hex, label: m.label || `${m.npub.slice(0, 12)}…`, persona: !!m.persona }] : []
+    return hex ? [{ hex, label: identityName(m) || `${m.npub.slice(0, 12)}…`, persona: !!m.persona }] : []
   }).sort((a, b) => Number(a.persona) - Number(b.persona))
 
   const boundHex = slot.bound_identity?.toLowerCase()
@@ -33,7 +34,7 @@ export function appIdentity(slot: ConnectSlot, masters: MasterInfo[], masterSlot
   const other = boundHex ? masters.find((m) => npubToHex(m.npub) === boundHex) : undefined
   const bound = boundHex
     ? choices.find((c) => c.hex === boundHex)
-      ?? { hex: boundHex, label: other?.label || `identity ${boundHex.slice(0, 8)}…`, persona: !!other?.persona }
+      ?? { hex: boundHex, label: (other && identityName(other)) || `identity ${boundHex.slice(0, 8)}…`, persona: !!other?.persona }
     : null
 
   const tags = new Set([

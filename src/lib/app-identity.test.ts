@@ -54,3 +54,13 @@ describe('which identity an app uses', () => {
     expect(describeAppIdentity(of({}, [row(MAIN, 'main'), row('d'.repeat(64), 'other', false, 1)]))).toBe('Uses main.')
   })
 })
+
+describe('names given in this browser', () => {
+  it('names an app’s identity the way the rest of Sapwood does', async () => {
+    const { setIdentityName } = await import('./identity-names.svelte.js')
+    setIdentityName(MAIN, 'Alice')
+    try {
+      expect(describeAppIdentity(of({}, [row(MAIN, 'default'), row('d'.repeat(64), 'other', false, 1)]))).toBe('Uses Alice.')
+    } finally { setIdentityName(MAIN, '') }
+  })
+})
