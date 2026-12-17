@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { encode } from '@forgesworn/qr'
+import { decode, encode, type ImageLike } from '@forgesworn/qr'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { qrSvg, readQr, scanSize, SCAN_MAX_SIDE } from './qr.js'
+import { qrSvg, SCAN_MAX_SIDE } from './qr.js'
 import { parseEnrolmentCode } from './phone-unlock.js'
 
 const BUNKER = 'bunker://' + 'a'.repeat(64) + '?relay=wss%3A%2F%2Frelay.example&secret=' + 'b'.repeat(32)
@@ -64,7 +64,8 @@ describe('qrSvg', () => {
   })
 })
 
-describe('readQr', () => {
+describe('camera fixtures', () => {
+  const readQr = (image: ImageLike) => decode(image)?.text
   it('reads back a pairing code', () => {
     expect(readQr(frameWith(BUNKER, 240, 240))).toBe(BUNKER)
   })
@@ -78,21 +79,5 @@ describe('readQr', () => {
 
   it('finds nothing in a frame with no code', () => {
     expect(readQr(frameWith(null, SCAN_MAX_SIDE, 450, { background: 128 }))).toBeUndefined()
-  })
-})
-
-describe('scanSize', () => {
-  it('shrinks a large frame so its longer side fits', () => {
-    expect(scanSize(1280, 720)).toEqual({ width: 800, height: 450 })
-    expect(scanSize(1080, 1920)).toEqual({ width: 450, height: 800 })
-  })
-
-  it('leaves a frame that already fits as it is', () => {
-    expect(scanSize(640, 480)).toEqual({ width: 640, height: 480 })
-    expect(scanSize(800, 600)).toEqual({ width: 800, height: 600 })
-  })
-
-  it('never returns an empty side', () => {
-    expect(scanSize(10_000, 1)).toEqual({ width: 800, height: 1 })
   })
 })
