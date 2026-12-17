@@ -861,6 +861,11 @@
   .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
   /* Home's app rows read calmer with a borderless disconnect. */
   .app-actions :global(.btn-danger.borderless) { border-color: transparent; }
+  /* While a disconnect question is open, the actions take a line of their own:
+     the full-sentence question otherwise widens the no-shrink action row past
+     the card and squeezes the app's details into a thin column. */
+  .app-row:has(:global(.confirm-inline)) { flex-wrap: wrap; }
+  .app-actions:has(:global(.confirm-inline)) { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 
   .footer { border-top: 1px solid var(--border); padding-top: 1.2rem; }
   .footer-link {

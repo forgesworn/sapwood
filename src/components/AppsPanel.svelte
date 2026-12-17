@@ -868,6 +868,11 @@
   .app-pk.waiting { font-style: italic; }
   .profile-name { font-size: 0.8rem; color: var(--green-dim); }
   .app-actions { display: flex; gap: 0.4rem; flex-shrink: 0; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  /* While a disconnect question is open, the actions take a line of their own:
+     the full-sentence question otherwise widens the no-shrink action row past
+     the card and squeezes the app's details into a thin column. */
+  .app-row:has(:global(.confirm-inline)) { flex-wrap: wrap; }
+  .app-actions:has(:global(.confirm-inline)) { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
   .allow { color: var(--green); border-color: var(--green-dim); }
   .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
 
