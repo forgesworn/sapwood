@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { nip19 } from 'nostr-tools'
 
 // Mock the transports so device state logic runs without hardware, and the
 // avatar/profile modules so no canvas or relay is needed. The serial mock
 // captures the listener device.svelte.ts registers at import, which is the
 // only way to feed frames into its (unexported) handleFrame.
-const { serialMock, httpOn, resolveMock, loadAvatarMock, placeholderMock, buildMetaMock, relayRequestMock, relayRepublishRequestMock, relayInstances, nip46Mock } = vi.hoisted(() => ({
+const { serialMock, httpListeners, resolveMock, loadAvatarMock, placeholderMock, buildMetaMock, relayRequestMock, relayRepublishRequestMock, relayInstances, nip46Mock } = vi.hoisted(() => ({
   nip46Mock: {
     clientPubkeyHex: vi.fn(() => 'c'.repeat(64)),
     connectWithSecret: vi.fn(async () => {}),
@@ -25,7 +25,7 @@ const { serialMock, httpOn, resolveMock, loadAvatarMock, placeholderMock, buildM
     write: vi.fn(),
     sendAndReceive: vi.fn(),
   },
-  httpOn: vi.fn(),
+  httpListeners: [] as ((event: unknown) => void)[],
   resolveMock: vi.fn(),
   loadAvatarMock: vi.fn(),
   placeholderMock: vi.fn(),
@@ -45,7 +45,7 @@ vi.mock('./nip46-usb.js', () => ({
     error instanceof Error && (error as { unpaired?: unknown }).unpaired === true,
 }))
 vi.mock('./http.js', () => ({
-  httpTransport: { on: httpOn, connect: vi.fn(), disconnect: vi.fn() },
+  httpTransport: { on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn() },
   HttpTransport: class {},
 }))
 vi.mock('./profiles.js', async (orig) => {
@@ -118,7 +118,7 @@ import {
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
-  refreshSlots, getFirmwareVersion, clientSlotLimit,
+  refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
@@ -239,6 +239,133 @@ beforeEach(() => {
   nip46Mock.connectWithSecret.mockResolvedValue(undefined)
   nip46Mock.removePersona.mockReset()
   nip46Mock.removePersona.mockResolvedValue(undefined)
+})
+
+describe('signer hold prompts over USB', () => {
+  const policy = fullClientPolicy(false)
+  const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+  // A signer that is paired, creates slot 3, and answers its card with `card`.
+  function signer(card: () => { type: number; payload: Uint8Array }) {
+    const seen: { type: number; prompt: string | null }[] = []
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array) => {
+      seen.push({ type: frame[2]!, prompt: device.awaitingButton })
+      switch (frame[2]) {
+        case FrameType.CONNSLOT_CREATE:
+          return { type: FrameType.CONNSLOT_CREATE_RESP, payload: enc({ slot_index: 3, secret: 's' }) }
+        case FrameType.CONNSLOT_URI:
+          return { type: FrameType.CONNSLOT_URI_RESP, payload: new TextEncoder().encode('bunker://x?relay=wss://r') }
+        case FrameType.CONNSLOT_REVOKE:
+          return { type: FrameType.CONNSLOT_REVOKE_RESP, payload: new Uint8Array() }
+        case FrameType.CONNSLOT_UPDATE: return card()
+        default: return { type: FrameType.NACK, payload: new Uint8Array() }
+      }
+    })
+    return seen
+  }
+
+  it('asks for the hold while a new connection waits on the signer, and only then', async () => {
+    const seen = signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    await mgmtCreateClient('Damus on my phone', policy)
+    expect(seen.find((s) => s.type === FrameType.CONNSLOT_CREATE)!.prompt).toBeNull()
+    expect(seen.find((s) => s.type === FrameType.CONNSLOT_UPDATE)!.prompt).toContain('“Update Damus on my ?”')
+    expect(device.awaitingButton).toBeNull()
+  })
+
+  it('keeps a successful hold under the original identity without returning its link after a switch', async () => {
+    const original = device.selectedSlot
+    const seen = signer(() => {
+      device.selectedSlot = original + 1
+      return { type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }
+    })
+    try {
+      await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/identity changed/i)
+      expect(device.slotUris[3]).toBeUndefined()
+      expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(false)
+    } finally {
+      device.selectedSlot = original
+    }
+  })
+
+  it('forgets a cached link when the USB cable is pulled without pressing Disconnect', async () => {
+    signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    const result = await mgmtCreateClient('Fixture', policy)
+    expect(device.slotUris[3]).toBe(result.bunker_uri)
+    for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+    expect(device.slotUris).toEqual({})
+  })
+
+  it('discards a successful hold from the previous USB connection without caching its link', async () => {
+    signer(() => {
+      device.connectionGeneration++
+      return { type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/connection changed/i)
+    expect(device.slotUris[3]).toBeUndefined()
+  })
+
+  it('never rolls a failed hold back on a newly connected signer', async () => {
+    const seen = signer(() => {
+      device.connectionGeneration++
+      return { type: FrameType.NACK, payload: new Uint8Array() }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow()
+    expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(false)
+  })
+
+  it('stops before requesting a link or a hold if USB reconnects during creation', async () => {
+    const seen = signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    serialMock.sendAndReceive.mockImplementationOnce(async () => {
+      device.connectionGeneration++
+      return { type: FrameType.CONNSLOT_CREATE_RESP, payload: enc({ slot_index: 3, secret: 's' }) }
+    })
+    await expect(mgmtCreateClient('Fixture', policy)).rejects.toThrow(/connection changed/i)
+    expect(seen).toEqual([])
+  })
+
+  it('says the hold was missed, removes the half-made connection and clears the prompt', async () => {
+    const seen = signer(() => ({ type: FrameType.NACK, payload: new Uint8Array() }))
+    await expect(mgmtCreateClient('Damus', policy)).rejects.toThrow(/Not approved on the signer/)
+    expect(seen.some((s) => s.type === FrameType.CONNSLOT_REVOKE)).toBe(true)
+    expect(device.awaitingButton).toBeNull()
+  })
+
+  it('records the persona on the signer, and reissues its link for that persona', async () => {
+    const persona = 'b'.repeat(64)
+    const updates: Record<string, unknown>[] = []
+    signer(() => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }))
+    const answer = serialMock.sendAndReceive.getMockImplementation()!
+    serialMock.sendAndReceive.mockImplementation(async (...args: unknown[]) => {
+      const frame = args[0] as Uint8Array
+      if (frame[2] === FrameType.CONNSLOT_UPDATE) updates.push(JSON.parse(new TextDecoder().decode(parseFrame(frame).payload.slice(1))))
+      if (frame[2] === FrameType.CONNSLOT_URI) {
+        return { type: FrameType.CONNSLOT_URI_RESP, payload: new TextEncoder().encode(`bunker://${'a'.repeat(64)}?relay=wss://r&secret=s`) }
+      }
+      return answer(...args)
+    })
+    const created = await mgmtCreateClient('Damus', policy, persona)
+    expect(updates).toEqual([expect.objectContaining({ slot_index: 3, bound_identity: persona })])
+
+    device.selectedSlot = 0
+    const main = { slot: 0, label: 'main', mode: 1, npub: 'a'.repeat(64) } as MasterInfo
+    device.masters = [main, { ...main, label: 'work', npub: persona, persona: true }]
+    device.slots = [{ slot_index: 3, label: 'Damus', bound_identity: persona } as ConnectSlot]
+    expect(await mgmtClientUri(3)).toBe(created.bunker_uri)
+    expect(created.bunker_uri).toContain(`bunker://${persona}?`)
+
+    // Once the persona is removed nothing answers for it, so never name it.
+    device.masters = [main]
+    expect(await mgmtClientUri(3)).toContain(`bunker://${'a'.repeat(64)}?`)
+  })
+
+  it('clears the prompt when the cable goes mid-hold', async () => {
+    signer(() => { throw new Error('Disconnected') })
+    await expect(mgmtUpdateClient(3, { auto_approve: true })).rejects.toThrow('Disconnected')
+    expect(device.awaitingButton).toBeNull()
+  })
 })
 
 describe('transport guards', () => {
@@ -2852,7 +2979,7 @@ describe('identity card auto-sync on serial master list', () => {
     try {
       const review = kmReview(before, { mode: 'serial', masterSlot: 0 })
       await expect(mgmtApplyPresetPermissions(review)).rejects.toThrow(
-        /KithMoot private rooms permission update denied by device/,
+        /KithMoot private rooms permission update: Not approved on the signer/,
       )
       expect(updateSent).toBe(1)
       // Only the pre-read happened; a denied write must not trigger a verifying read.
@@ -3929,6 +4056,17 @@ describe('paged app list', () => {
     expect(device.slots.map((s) => s.slot_index)).toEqual(table)
   })
 
+  it('drops the app list and cached links only when the identity changes', () => {
+    device.selectedSlot = 0
+    device.slots = usbSlots([0]) as ConnectSlot[]
+    device.slotUris = { 0: 'bunker://cached' }
+    forgetSlotsUnless(0)
+    expect(device.slots).toHaveLength(1)
+    forgetSlotsUnless(1)
+    expect(device.slots).toEqual([])
+    expect(device.slotUris).toEqual({})
+  })
+
   it('USB: a page frame arriving on the listener never replaces the slot list', () => {
     device.slots = usbSlots([0, 1, 2]) as ConnectSlot[]
     for (const fn of serialMock.listeners) {
@@ -3959,13 +4097,71 @@ describe('paged app list', () => {
     device.connected = true
     device.selectedSlot = 4
     device.maxClientSlots = 16
-    serialMock.write.mockResolvedValue(undefined)
-    serialMock.write.mockClear()
+    serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.CONNSLOT_LIST_RESP, payload: enc(usbSlots([0, 1])) })
     await refreshSlots()
-    expect(serialMock.write).toHaveBeenCalledTimes(1)
-    expect(serialMock.write.mock.calls[0]![0]).toEqual(buildConnSlotList(4))
-    expect([...parseFrame(serialMock.write.mock.calls[0]![0] as Uint8Array).payload]).toEqual([4])
-    expect(serialMock.sendAndReceive).not.toHaveBeenCalled()
+    expect(serialMock.sendAndReceive).toHaveBeenCalledTimes(1)
+    const sent = serialMock.sendAndReceive.mock.calls[0]![0] as Uint8Array
+    expect(sent).toEqual(buildConnSlotList(4))
+    expect([...parseFrame(sent).payload]).toEqual([4])
+    expect(device.slots).toHaveLength(2)
+  })
+
+  it.each([16, 32])('USB: a slow list for the last identity never lands under the next one (cap %i)', async (cap) => {
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 0
+    device.maxClientSlots = cap
+    const slow = { type: FrameType.CONNSLOT_LIST_RESP, payload: enc(usbSlots([0, 1, 2])) }
+    let answer!: (frame: unknown) => void
+    serialMock.sendAndReceive.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+    const pending = refreshSlots()
+    await Promise.resolve()
+    forgetSlotsUnless(1)
+    device.selectedSlot = 1
+    for (const fn of serialMock.listeners) fn({ kind: 'frame', frame: slow })
+    answer(slow)
+    await pending
+    expect(device.slots).toEqual([])
+  })
+
+  it('relay: switching identity mid-refresh drops the old list and fetches the new one at once', async () => {
+    const { pubHex } = freshMaster()
+    const other = freshMaster().pubHex
+    resolveMock.mockResolvedValue(new Map())
+    let hold: Promise<void> | null = null
+    relayRequestMock.mockImplementation(async (method: unknown, _params: unknown, _timeout: unknown, target: unknown) => {
+      if (method === 'get_status') return status(pubHex)
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_identities') {
+        return { identities: [
+          { kind: 'master', slot: 0, label: 'one', npub_hex: pubHex, addressed: true },
+          { kind: 'master', slot: 1, label: 'two', npub_hex: other, addressed: false },
+        ] }
+      }
+      if (method === 'list_clients') {
+        if (target === other) return { clients: [summary(7)] }
+        await hold
+        return { clients: [summary(1), summary(2)] }
+      }
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.slots.map((s) => s.slot_index)).toEqual([1, 2])
+      let release!: () => void
+      hold = new Promise((done) => { release = done })
+      const before = relayRequestMock.mock.calls.filter((c) => c[0] === 'list_clients').length
+      const pending = refreshSlots()
+      await vi.waitFor(() => expect(relayRequestMock.mock.calls.filter((c) => c[0] === 'list_clients').length).toBe(before + 1))
+      forgetSlotsUnless(1)
+      device.selectedSlot = 1
+      await refreshSlots(1) // turned away: one is already running
+      release()
+      await pending
+      await vi.waitFor(() => expect(device.slots.map((s) => s.slot_index)).toEqual([7]))
+    } finally {
+      await disconnect()
+    }
   })
 
   it('USB: a bare array answer to a page request (firmware that ignored the cursor) ends the walk', async () => {
@@ -4033,7 +4229,8 @@ describe('paged app list', () => {
     expect(device.maxClientSlots).toBeNull()
     const infoReads = serialMock.sendAndReceive.mock.calls.filter((c) => parseFrame(c[0] as Uint8Array).type === FrameType.FIRMWARE_INFO)
     expect(infoReads).toHaveLength(1)
-    expect(serialMock.write.mock.calls.map((c) => [...parseFrame(c[0] as Uint8Array).payload])).toEqual([[6], [6]])
+    const lists = serialMock.sendAndReceive.mock.calls.map((c) => parseFrame(c[0] as Uint8Array)).filter((f) => f.type === FrameType.CONNSLOT_LIST)
+    expect(lists.map((f) => [...f.payload])).toEqual([[6], [6]])
   })
 
   it('USB: a board that fills 32 slots is reported full with its own number', async () => {
@@ -4169,6 +4366,74 @@ describe('adopting a bridge secret set from this browser', () => {
     localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
     expect(() => adoptUsbPairing('xyz')).toThrow(/64 hex/)
     expect(localStorage.getItem('heartwood.bridgeSecret')).toBe('ab'.repeat(32))
+  })
+})
+
+describe('switching identity while the signer is busy', () => {
+  const MAIN = 'a'.repeat(64)
+  const OTHER = 'd'.repeat(64)
+  const uriOf = (secret: string) => ({
+    type: FrameType.CONNSLOT_URI_RESP,
+    payload: new TextEncoder().encode(`bunker://${MAIN}?relay=wss://r&secret=${secret}`),
+  })
+  const switchTo = (slot: number) => { forgetSlotsUnless(slot); device.selectedSlot = slot }
+  beforeEach(() => {
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    device.masters = [
+      { slot: 0, label: 'one', mode: 1, npub: MAIN } as MasterInfo,
+      { slot: 1, label: 'two', mode: 1, npub: OTHER } as MasterInfo,
+    ]
+    device.selectedSlot = 0
+    device.slots = [{ slot_index: 3, label: 'Damus' } as ConnectSlot]
+  })
+  afterEach(() => { device.mode = 'none'; device.connected = false; switchTo(0); device.masters = [] })
+
+  it('discards a link that arrives late, rather than naming the new identity in it', async () => {
+    let answer!: (frame: unknown) => void
+    serialMock.sendAndReceive.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+    const link = mgmtClientUri(3)
+    const refused = expect(link).rejects.toThrow(/identity changed while the link was being fetched/)
+    await vi.waitFor(() => expect(answer).toBeTruthy())
+    switchTo(1)
+    answer(uriOf('old'))
+    await refused
+  })
+
+  it('asks for, updates and cleans up a new connection only on the identity it was made for', async () => {
+    const asked: [number, number][] = []
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      const { type, payload } = parseFrame(bytes)
+      if (type !== FrameType.CONNSLOT_LIST) asked.push([type, payload[0]!])
+      if (type === FrameType.CONNSLOT_CREATE) {
+        return { type: FrameType.CONNSLOT_CREATE_RESP, payload: new TextEncoder().encode('{"slot_index":3,"secret":"s"}') }
+      }
+      if (type === FrameType.CONNSLOT_URI) { switchTo(1); return uriOf('new') }
+      if (type === FrameType.CONNSLOT_REVOKE) return { type: FrameType.CONNSLOT_REVOKE_RESP, payload: new Uint8Array() }
+      return { type: FrameType.NACK, payload: new Uint8Array() } // the hold is missed
+    })
+    await expect(mgmtCreateClient('Damus', fullClientPolicy(false))).rejects.toThrow(/Not approved on the signer/)
+    // Slot 3 of the other identity is a different app: revoking it needs no button.
+    expect(asked).toEqual([
+      [FrameType.CONNSLOT_CREATE, 0], [FrameType.CONNSLOT_URI, 0],
+      [FrameType.CONNSLOT_UPDATE, 0], [FrameType.CONNSLOT_REVOKE, 0],
+    ])
+  })
+
+  it('bridge: clears waiting apps on a switch and drops a late list of them', () => {
+    const emit = (masterSlot: number, pubkey: string) => {
+      for (const fn of httpListeners) fn({ kind: 'pending-clients', masterSlot, clients: [{ pubkey, firstSeen: '', lastSeen: '', attempts: 1 }] })
+    }
+    device.mode = 'http'
+    emit(0, 'old')
+    expect(device.pendingClients.map((c) => c.pubkey)).toEqual(['old'])
+    switchTo(1)
+    expect(device.pendingClients).toEqual([])
+    emit(0, 'old')
+    expect(device.pendingClients).toEqual([])
+    emit(1, 'new')
+    expect(device.pendingClients.map((c) => c.pubkey)).toEqual(['new'])
   })
 })
 

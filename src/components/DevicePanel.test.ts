@@ -39,6 +39,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     device,
     serialTransport: { sendAndReceive: vi.fn() },
     httpTransport: { clearClients: vi.fn(), factoryReset: vi.fn() },
+    whileAwaitingHold: (_prompt: string, run: () => Promise<unknown>) => run(),
     bridgeRestart: vi.fn(),
     mgmtRevokeClient: vi.fn(),
     relaySetLogQuiet: vi.fn(),

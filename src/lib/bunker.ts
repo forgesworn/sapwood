@@ -12,6 +12,13 @@ export function bunkerHasRelay(uri: string): boolean {
   return /[?&]relay=/.test(uri)
 }
 
+/** The relays a bunker link names, as host names for display. */
+export function bunkerRelayHosts(uri: string): string[] {
+  return new URLSearchParams(uri.split('?')[1] ?? '').getAll('relay').map((relay) => {
+    try { return new URL(relay).host } catch { return relay }
+  })
+}
+
 /**
  * Re-address a bunker URI to a different endpoint pubkey. The connection slot
  * itself is endpoint-agnostic — the firmware routes each request by its `#p`

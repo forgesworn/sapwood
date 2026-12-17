@@ -15,6 +15,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // The factory is hoisted, so it must not reference top-level consts — masters
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', () => ({
+  forgetSlotsUnless: vi.fn(),
   device: { connected: true, mode: 'relay', error: null, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
@@ -113,6 +114,28 @@ describe('Home', () => {
     expect(vi.mocked(copyText)).toHaveBeenCalledWith('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
   })
 
+  it('copies nothing, and reports nothing, when the identity is switched before the link arrives', async () => {
+    const d = device as { slots: unknown[]; selectedSlot?: number; error: string | null }
+    const slot = { slot_index: 4, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT }
+    for (const settle of ['resolve', 'reject'] as const) {
+      d.selectedSlot = 0
+      d.slots = [slot]
+      let finish!: () => void
+      vi.mocked(mgmtClientUri).mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => (settle === 'resolve' ? resolve('bunker://abc?relay=wss%3A%2F%2Fr&secret=old') : reject(new Error('discarded')))
+      }))
+      const view = render(Home)
+      await fireEvent.click(screen.getByText('Copy link'))
+      d.selectedSlot = 1
+      finish()
+      await new Promise((done) => setTimeout(done))
+      expect(copyText).not.toHaveBeenCalled()
+      expect(d.error).toBeFalsy()
+      view.unmount()
+    }
+    delete d.selectedSlot
+  })
+
   it('recovers an existing automatic connection without granting or revoking permissions', async () => {
     ;(device as { slots: unknown[] }).slots = [{
       slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,
@@ -134,6 +157,53 @@ describe('Home', () => {
     expect(mgmtRevokeClient).not.toHaveBeenCalled()
     await fireEvent.click(within(recovery).getByText('Close reconnect instructions'))
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
+  it('shows the pairing QR and link of an existing app again, and hides them', async () => {
+    ;(device as { slots: unknown[] }).slots = [{
+      slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,
+      allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT,
+    }]
+    render(Home)
+    await fireEvent.click(screen.getByText('Show QR'))
+    const panel = screen.getByRole('region', { name: 'Pairing code for Cambium' })
+    await waitFor(() => expect(within(panel).getByRole('img', { name: 'Pairing QR code' }).querySelector('svg')).toBeTruthy())
+    expect(within(panel).getByText('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')).toBeTruthy()
+    expect(within(panel).queryByText(/hold its button/)).toBeNull()
+    expect(mgmtClientUri).toHaveBeenCalledWith(4, FINGERPRINT)
+    await fireEvent.click(screen.getByText('Hide QR'))
+    expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
+  it('shows an app its persona, and asks for it rather than copying a link that may be wrong', async () => {
+    const PERSONA = 'b'.repeat(64)
+    ;(device as { masters: unknown[] }).masters = [
+      { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: NPUB },
+      { slot: 0, label: 'work', mode: -1, modeLabel: 'WIFI', npub: nip19.npubEncode(PERSONA), persona: true },
+    ]
+    ;(device as { selectedSlot?: number }).selectedSlot = 0
+    const slot = { current_pubkey: null, signing_approved: false, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT }
+    ;(device as { slots: unknown[] }).slots = [
+      { ...slot, slot_index: 1, label: 'Known', bound_identity: PERSONA },
+      { ...slot, slot_index: 2, label: 'Unknown' },
+    ]
+    vi.mocked(mgmtClientUri).mockResolvedValue(`bunker://${HEX}?relay=wss%3A%2F%2Fr&secret=s`)
+    render(Home)
+    expect(screen.getByText('Uses work (persona).')).toBeTruthy()
+    const card = screen.getByText('Unknown').closest('.app-card') as HTMLElement
+    expect(within(card).getByText(/^Uses master, unless it was paired with a persona/)).toBeTruthy()
+
+    await fireEvent.click(within(card).getByText('Copy link'))
+    expect(copyText).not.toHaveBeenCalled()
+    const pick = await within(card).findByLabelText('This link connects as')
+    expect((pick as HTMLSelectElement).value).toBe('')
+    expect(within(card).queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+    expect(within(card).queryByText('Copy pairing link')).toBeNull()
+    await fireEvent.change(pick, { target: { value: PERSONA } })
+    await fireEvent.click(within(card).getByText('Copy pairing link'))
+    expect(copyText).toHaveBeenCalledWith(`bunker://${PERSONA}?relay=wss%3A%2F%2Fr&secret=s`)
+    vi.mocked(mgmtClientUri).mockResolvedValue('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
+    delete (device as { selectedSlot?: number }).selectedSlot
   })
 
   it('does not offer a recovery QR when the existing link has no relay', async () => {
@@ -188,7 +258,7 @@ describe('Home', () => {
     const card = screen.getByText('Amethyst').closest('.app-card') as HTMLElement
     await fireEvent.click(within(card).getByText('Disconnect'))
     // Inline confirmation appears; nothing is revoked until confirmed.
-    expect(screen.getByText('Disconnect this app?')).toBeTruthy()
+    expect(screen.getByText(/Disconnect this app\?.*No button press is needed.*pair it again/)).toBeTruthy()
     expect(vi.mocked(mgmtRevokeClient)).not.toHaveBeenCalled()
     await fireEvent.click(screen.getByText('Yes, disconnect'))
     expect(vi.mocked(mgmtRevokeClient)).toHaveBeenCalledWith(2, FINGERPRINT)

@@ -1,3 +1,5 @@
+import { appIdentity, linkIdentity } from './app-identity.js'
+import { HOLD_MISSED, holdPrompt, holdRefusal, updateCard } from './button-prompt.js'
 import { parseClientApprovals } from './client-consent.js'
 import { awayApprovalNotApplied } from './away-approval.js'
 // Reactive device state shared across all components.
@@ -336,6 +338,7 @@ serialTransport.on((event: SerialEvent) => {
       device.connectionGeneration += 1
       device.connected = true
       device.mode = 'serial'
+      device.slotUris = {}
       device.relayDevicePub = ''
       device.portInfo = event.port
       device.error = null
@@ -356,6 +359,7 @@ serialTransport.on((event: SerialEvent) => {
         device.masters = []
         device.slots = []
         device.selectedSlot = 0
+        device.slotUris = {} // A cable pull bypasses disconnect().
         device.signerActivity = []
         device.bridgeAuthed = false
         device.usbPairingRefused = false
@@ -412,10 +416,12 @@ httpTransport.on((event: HttpEvent) => {
       }
       break
     case 'frame':
-      handleFrame(event.frame)
+      handleFrame(event.frame, event.masterSlot)
       break
     case 'pending-clients':
-      device.pendingClients = event.clients
+      // Approving one acts on the selected identity, so a late answer for
+      // another identity must never be listed under it.
+      if (device.mode === 'http' && event.masterSlot === device.selectedSlot) device.pendingClients = event.clients
       break
     case 'log':
       addLog(event.line)
@@ -430,7 +436,7 @@ httpTransport.on((event: HttpEvent) => {
   }
 })
 
-function handleFrame(frame: { type: number; payload: Uint8Array }) {
+function handleFrame(frame: { type: number; payload: Uint8Array }, masterSlot?: number) {
   const decoder = new TextDecoder()
   switch (frame.type) {
     case FrameType.PROVISION_LIST_RESPONSE:
@@ -439,7 +445,9 @@ function handleFrame(frame: { type: number; payload: Uint8Array }) {
         // A selection carried over from another signer must not silently target
         // a different identity's slot table here.
         if (!device.masters.some((m) => m.slot === device.selectedSlot)) {
-          device.selectedSlot = device.masters[0]?.slot ?? 0
+          const next = device.masters[0]?.slot ?? 0
+          forgetSlotsUnless(next)
+          device.selectedSlot = next
         }
         // Knowing the master npub is all we need to dress the signer's screen.
         void autoSyncIdentityMeta()
@@ -449,9 +457,11 @@ function handleFrame(frame: { type: number; payload: Uint8Array }) {
       break
     case 0x43: // CONNSLOT_LIST_RESP
       try {
-        // Only a whole list (a bare array) lands here. A page of a paged list
-        // is `{clients, next}`: its walker owns it, and one page must never
-        // stand in for the whole list.
+        // A list does not say which identity it is for. Over USB only the
+        // request that asked knows, so `refreshSlots` takes the answer itself;
+        // the bridge says. A late list for another identity is dropped.
+        if (device.mode === 'serial') break
+        if (masterSlot !== undefined && masterSlot !== device.selectedSlot) break
         const parsed: unknown = JSON.parse(decoder.decode(frame.payload))
         if (Array.isArray(parsed)) device.slots = parsed as ConnectSlot[]
       } catch {
@@ -1423,6 +1433,8 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
   const generation = device.connectionGeneration
   const authorityEpoch = relayAuthorityEpoch
   const run = ++relayRefreshRun
+  // The identity whose apps this run lists, once it has asked.
+  let listed: number | null = null
   relayRefreshing = true
   try {
     const raw = prefetchedStatus ?? await current.request('get_status', {}, RELAY_STATUS_TIMEOUT_MS)
@@ -1496,6 +1508,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     // kept unless every page arrived; any other board gets the request it
     // always did.
     let clients: Array<Record<string, unknown>>
+    listed = device.selectedSlot
     if (relaySupportsPagedList()) {
       clients = await walkRelayClients(
         current, relayMgmtTarget(),
@@ -1506,6 +1519,8 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
       clients = (res.clients as Array<Record<string, unknown>>) ?? []
     }
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
+    // Another identity was chosen meanwhile: this list is not its list.
+    if (device.selectedSlot !== listed) return
     // Slot URIs are reusable credentials and numeric indices compact on revoke.
     // Never carry an index-keyed cache across a fresh authoritative listing;
     // remote reissue below is fingerprint-bound and can safely fetch it again.
@@ -1556,7 +1571,13 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     device.error = message
     logRelayRefreshIssue(message)
   } finally {
-    if (relayRefreshRun === run) relayRefreshing = false
+    if (relayRefreshRun === run) {
+      relayRefreshing = false
+      // The refresh asked for on switching identity was turned away while this
+      // one ran, so run it now rather than leaving it to the next poll.
+      if (listed !== null && device.selectedSlot !== listed
+        && relayRefreshIsCurrent(current, generation, authorityEpoch)) void relayRefresh()
+    }
   }
 }
 
@@ -1950,6 +1971,8 @@ export type ClientUpdate = {
   allowed_kinds?: number[]
   auto_approve?: boolean
   escalate?: boolean
+  /** The persona this app uses (64 lowercase hex). Approves it for the app. */
+  bound_identity?: string
 }
 
 /** Update a client slot (label / kind perms / auto-approve) over the relay. */
@@ -2959,11 +2982,11 @@ export async function generateIdentity(label = 'default', words: 12 | 24 = 12): 
  */
 export async function removeIdentity(slot: number): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Removing an identity needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('REMOVE IDENTITY'), () => serialTransport.sendAndReceive(
     buildProvisionRemove(slot),
     [FrameType.ACK, FrameType.NACK],
     90_000, // the owner needs time to read the OLED and hold the button
-  )
+  ))
   if (resp.type !== FrameType.ACK) {
     throw new Error('Removal was cancelled on the device (or that slot is empty).')
   }
@@ -3009,12 +3032,13 @@ export async function restoreIdentity(
  */
 export async function provisionSecret(secret: Uint8Array, label: string, mode: ProvisionMode): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Adding a key to the signer needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('Add identity?'), () => serialTransport.sendAndReceive(
     buildProvisionFrame(secret, label, mode),
     [FrameType.ACK, FrameType.NACK],
-    30_000,
-  )
+    HOLD_TIMEOUT_MS,
+  ))
   if (resp.type !== FrameType.ACK) {
+    if (/^denied$/i.test(new TextDecoder().decode(resp.payload).trim())) throw new Error(HOLD_MISSED)
     throw new Error('The device rejected the key (CRC error or storage write failure). Try again.')
   }
   // Best-effort: a WiFi signer reboots straight after a first provision, so this
@@ -3546,6 +3570,16 @@ export async function refreshMasters() {
   }
 }
 
+/** Drop the app list and waiting apps when another identity is chosen. Slots are numbered per
+ *  identity, so a row or cached link left over from the last one would act on
+ *  a different app. Call before changing `selectedSlot`. */
+export function forgetSlotsUnless(slot: number): void {
+  if (device.selectedSlot === slot) return
+  device.slots = []
+  device.slotUris = {}
+  device.pendingClients = []
+}
+
 export async function refreshSlots(slot?: number) {
   if (!device.connected) return
   if (device.mode === 'relay') {
@@ -3554,19 +3588,14 @@ export async function refreshSlots(slot?: number) {
   }
   const s = slot ?? device.selectedSlot
   if (device.mode === 'serial') {
-    // CONNSLOT_LIST needs no bridge auth (secrets redacted). A board that
-    // pages its list is walked and awaited, so device.slots only ever holds a
-    // whole list. Any other board keeps the fire-and-forget request; its 0x43
-    // response is parsed into device.slots by handleFrame.
+    // CONNSLOT_LIST needs no bridge auth (secrets redacted). The whole list is
+    // awaited, paged or not, so device.slots never holds part of one, nor a
+    // slow answer for an identity that is no longer selected.
     try {
-      if (usbPagingApplies(await usbClientSlotLimit())) {
-        const generation = device.connectionGeneration
-        const entries = await serialListSlots(s)
-        if (device.connectionGeneration === generation && device.mode === 'serial') {
-          device.slots = entries as ConnectSlot[]
-        }
-      } else {
-        await serialTransport.write(buildConnSlotList(s))
+      const generation = device.connectionGeneration
+      const entries = await serialListSlots(s)
+      if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
+        device.slots = entries as ConnectSlot[]
       }
     } catch (e) {
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
@@ -3895,14 +3924,15 @@ export async function serialDeriveIdentity(
   parentSlot: number,
   name: string,
 ): Promise<{ slot: number; label: string; npub: string; existing: boolean }> {
-  const resp = await serialTransport.sendAndReceive(
+  const resp = await whileAwaitingHold(holdPrompt('Derive identity?'), () => serialTransport.sendAndReceive(
     buildDeriveIdentity(parentSlot, name),
     [FrameType.DERIVE_IDENTITY_RESPONSE, FrameType.NACK],
-    SERIAL_RTT_MS,
-  )
+    HOLD_TIMEOUT_MS,
+  ))
   if (resp.type !== FrameType.DERIVE_IDENTITY_RESPONSE) {
     const reason = new TextDecoder().decode(resp.payload)
     // An older firmware replies NACK to any unknown frame type with no reason.
+    if (/^denied$/i.test(reason.trim())) throw new Error(HOLD_MISSED)
     throw new Error(reason || 'This firmware cannot derive identities on-device. Update the signer, or enter the phrase or nsec instead.')
   }
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as {
@@ -3979,13 +4009,23 @@ export async function relayDeriveIdentity(
 
 export { SlotCreateError }
 
+/** Tell the owner the signer is waiting for its button for as long as `run`
+ *  takes. The banner shows on every screen, so no caller needs its own. */
+export async function whileAwaitingHold<T>(prompt: string, run: () => Promise<T>): Promise<T> {
+  device.awaitingButton = prompt
+  try { return await run() } finally { device.awaitingButton = null }
+}
+
+/** Longer than the signer keeps a card up (30 s), so a late hold still counts. */
+const HOLD_TIMEOUT_MS = 45_000
+
 /** Read the connection slots for a master and WAIT for the answer.
  *  `refreshSlots` fires CONNSLOT_LIST and lets the frame handler catch up
  *  later, which is fine for repainting a list but not for a decision taken on
  *  the result. Secrets are redacted in the response, so no session is needed. */
 async function serialFetchSlots(masterSlot: number): Promise<ConnectSlot[]> {
   const slots = await serialListSlots(masterSlot) as ConnectSlot[]
-  device.slots = slots
+  if (device.selectedSlot === masterSlot) device.slots = slots
   return slots
 }
 
@@ -4023,43 +4063,72 @@ async function serialListSlots(masterSlot: number): Promise<unknown[]> {
   return page.clients
 }
 
+// The same slot numbers can name unrelated apps after a reconnect. Check
+// again after waiting for authentication, a reply or a button hold.
+function assertSameConnection(generation: number): void {
+  if (device.connectionGeneration !== generation) {
+    throw new Error('The signer connection changed. Check the app list before trying again.')
+  }
+}
+
 /** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
 export async function serialCreateClient(
   label: string,
+  ms = device.selectedSlot,
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number }> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
-  const ms = device.selectedSlot
+  assertSameConnection(generation)
   const resp = await serialTransport.sendAndReceive(buildConnSlotCreate(ms, label), [FrameType.CONNSLOT_CREATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_CREATE_RESP) throw new SlotCreateError(new TextDecoder().decode(resp.payload).trim())
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as { slot_index: number; secret: string }
-  const bunker_uri = await serialGetUri(info.slot_index).catch(() => '')
+  const bunker_uri = await serialGetUri(info.slot_index, ms).catch(() => '')
+  assertSameConnection(generation)
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
   return { bunker_uri, secret: info.secret, signing_approved: false, slot_index: info.slot_index }
 }
 
+// `master` is fixed when each of these is called: slots are numbered per
+// identity, so one chosen while the signer is busy has a different app there.
+
 /** Revoke a client slot over USB. */
-export async function serialRevokeClient(slotIndex: number): Promise<void> {
+export async function serialRevokeClient(slotIndex: number, master = device.selectedSlot): Promise<void> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(device.selectedSlot, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
+  const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(master, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_REVOKE_RESP) throw new Error('Revoke rejected')
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
 }
 
 /** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device. */
-export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate): Promise<void> {
+export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<void> {
+  const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotUpdate(device.selectedSlot, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], 35_000)
-  if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error('Update denied on the device')
+  assertSameConnection(generation)
+  const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
+    serialTransport.sendAndReceive(buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
+  assertSameConnection(generation)
+  if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error(holdRefusal(resp.payload))
   await refreshSlots()
+  assertSameConnection(generation)
   notePairingBackupStale()
 }
 
 /** Fetch the bunker URI for a slot over USB (relays from the last wifi flash). */
-export async function serialGetUri(slotIndex: number): Promise<string> {
+export async function serialGetUri(slotIndex: number, master = device.selectedSlot): Promise<string> {
+  const generation = device.connectionGeneration
   await ensureBridgeAuth()
-  const resp = await serialTransport.sendAndReceive(buildConnSlotUri(device.selectedSlot, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
+  const resp = await serialTransport.sendAndReceive(buildConnSlotUri(master, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
+  assertSameConnection(generation)
   if (resp.type !== FrameType.CONNSLOT_URI_RESP) throw new Error('URI fetch failed')
   return new TextDecoder().decode(resp.payload)
 }
@@ -4099,10 +4168,9 @@ function selectedMasterHex(): string {
  *  listing thereafter. Left alone they accumulate, and once the table fills,
  *  every persona action fails at the pairing step — including removing a
  *  persona to make room, which is the one action that should still work. */
-async function createManagerSlot(client: string): Promise<{ secret: string; slot_index: number }> {
-  const masterSlot = device.selectedSlot
+async function createManagerSlot(client: string, masterSlot: number): Promise<{ secret: string; slot_index: number }> {
   try {
-    return await serialCreateClient(MANAGER_SLOT_LABEL)
+    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
   } catch (error) {
     if (!(error instanceof SlotCreateError) || !error.full) throw error
     // Confirm the table really is full before revoking anything: a bare NACK
@@ -4122,9 +4190,9 @@ async function createManagerSlot(client: string): Promise<{ secret: string; slot
       )
     }
     for (const slot of stale) {
-      try { await serialRevokeClient(slot.slot_index) } catch { /* best effort */ }
+      try { await serialRevokeClient(slot.slot_index, masterSlot) } catch { /* best effort */ }
     }
-    return await serialCreateClient(MANAGER_SLOT_LABEL)
+    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
   }
 }
 
@@ -4132,6 +4200,7 @@ async function createManagerSlot(client: string): Promise<{ secret: string; slot
  *  the master's hex pubkey. One button press on the device the first time. */
 export async function ensureSapwoodPairing(): Promise<string> {
   const masterHex = selectedMasterHex()
+  const master = device.selectedSlot
   // The encrypted request path (0x10) needs the per-boot bridge session even
   // when the pairing itself already exists — without this, the first persona
   // action after reopening Sapwood (or rebooting the signer) is refused.
@@ -4149,12 +4218,12 @@ export async function ensureSapwoodPairing(): Promise<string> {
   // pubkey, not by the (once-only) secret. Adopt it rather than minting a
   // second slot — an identity holds a limited number, and a full table is exactly
   // what turns "remove this persona" into a create failure.
-  const existing = (await serialFetchSlots(device.selectedSlot)).find(
+  const existing = (await serialFetchSlots(master)).find(
     (slot) => slot.current_pubkey === client,
   )
   if (existing) {
     if (!MANAGER_METHODS.every((method) => existing.allowed_methods.includes(method))) {
-      await serialUpdateClient(existing.slot_index, managerClientPolicy())
+      await serialUpdateClient(existing.slot_index, managerClientPolicy(), existing.label, master)
     }
     localStorage.setItem(
       pairingKey(masterHex),
@@ -4162,14 +4231,14 @@ export async function ensureSapwoodPairing(): Promise<string> {
     )
     return masterHex
   }
-  const created = await createManagerSlot(client)
+  const created = await createManagerSlot(client, master)
   try {
-    await serialUpdateClient(created.slot_index, managerClientPolicy())
+    await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL, master)
     await nip46UsbConnect(masterHex, created.secret)
   } catch (error) {
     // Leave no half pairing behind: a slot without its ceiling (or without a
     // bound client) is dead weight the operator would have to clean up.
-    try { await serialRevokeClient(created.slot_index) } catch { /* best effort */ }
+    try { await serialRevokeClient(created.slot_index, master) } catch { /* best effort */ }
     throw error
   }
   localStorage.setItem(
@@ -4242,7 +4311,9 @@ async function ensureManagerCeiling(masterHex: string): Promise<void> {
   let slotIndex: number | undefined
   try { slotIndex = (JSON.parse(stored) as { slotIndex?: number }).slotIndex } catch { return }
   if (typeof slotIndex !== 'number') return
+  const master = device.selectedSlot
   await refreshSlots()
+  if (device.selectedSlot !== master) return // the list is another identity's
   const slot = device.slots.find((s) => s.slot_index === slotIndex)
   if (!slot) return
   if (MANAGER_METHODS.every((method) => slot.allowed_methods.includes(method))) return
@@ -4281,16 +4352,23 @@ export async function mgmtCreateClient(
 ): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }> {
   let res: { bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }
   assertLabelFits(label)
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
   if (device.mode === 'relay') {
     res = await relayCreateClient(label, policy, identityHex)
   } else if (device.mode === 'serial') {
-    res = await serialCreateClient(label)
+    res = await serialCreateClient(label, master)
+    assertSameConnection(generation)
     try {
       // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
       // the first sign_event still needs the device button.
-      await serialUpdateClient(res.slot_index, policy)
+      // A persona is recorded on the slot under the same hold, as the relay
+      // path does, or nothing could later say which one the app uses.
+      await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
     } catch (error) {
-      try { await serialRevokeClient(res.slot_index) } catch { /* leave no visible credential */ }
+      // A refused hold can only be rolled back on the original signer.
+      assertSameConnection(generation)
+      try { await serialRevokeClient(res.slot_index, master) } catch { /* leave no visible credential */ }
       throw error
     }
     // Persona-addressed pairing over the cable (D2): the slot is
@@ -4301,10 +4379,14 @@ export async function mgmtCreateClient(
     }
   }
   else throw new Error('not connected')
+  assertSameConnection(generation)
+  if (device.selectedSlot !== master) {
+    throw new Error('The identity changed while the connection was being created. Check the original identity’s app list.')
+  }
   // USB can use its same-session cache as a compatibility fallback. Relay URI
   // reissue must always round-trip with a current credential fingerprint; never
   // cache a bearer URI under a compactable numeric slot index.
-  if (device.mode !== 'relay' && res.bunker_uri && res.slot_index >= 0) {
+  if (device.mode === 'serial' && res.bunker_uri && res.slot_index >= 0) {
     device.slotUris[res.slot_index] = res.bunker_uri
   }
   return res
@@ -4393,6 +4475,22 @@ export async function mgmtNostrconnect(params: {
  * A slot URI is reusable and the signer remembers multiple client keys for it.
  */
 export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
+  const slot = device.slots.find((s) => s.slot_index === slotIndex)
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
+  const uri = await reissueClientUri(slotIndex, expectedFingerprint)
+  // The link carries the old identity's app secret. Naming the identity now
+  // selected would pair the two, so a link overtaken by a switch is discarded.
+  if (device.connectionGeneration !== generation || device.selectedSlot !== master) {
+    throw new Error('The identity changed while the link was being fetched, so the link was discarded. Try again.')
+  }
+  // The signer reissues every link addressed to the main identity. Name the
+  // app's own identity instead, or it would reconnect as the wrong one.
+  const identity = slot && linkIdentity(appIdentity(slot, device.masters, device.selectedSlot))
+  return identity && /^bunker:\/\/[0-9a-f]{64}\?/i.test(uri) ? bunkerUriWithEndpoint(uri, identity.hex) : uri
+}
+
+async function reissueClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
   // The signer's refusal is kept so that, with no cached copy to fall back on,
   // the owner sees why (a different USB pairing, say) instead of a generic
   // "could not fetch" that sends them off to create a connection that would
@@ -4754,15 +4852,19 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
           }
         : undefined
 
+    let refused: Error | null = null
     try {
       if (ctx.mode === 'serial') {
-        const resp = await serialTransport.sendAndReceive(
+        const resp = await whileAwaitingHold(holdPrompt(updateCard(snapshot.label)), () => serialTransport.sendAndReceive(
           buildConnSlotUpdate(ctx.selectedSlot, { slot_index: snapshot.slot_index, ...changes }),
           [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK],
-          35000,
-        )
+          HOLD_TIMEOUT_MS,
+        ))
         assertContext()
-        if (resp.type === FrameType.NACK) throw new Error(`${what} denied by device`)
+        if (resp.type === FrameType.NACK) {
+          refused = new Error(`${what}: ${holdRefusal(resp.payload)}`)
+          throw refused
+        }
       } else if (ctx.mode === 'relay') {
         const transport = ctx.transport
         if (!transport) throw new Error('Relay transport missing')
@@ -4773,7 +4875,7 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
         throw new Error(`${what} requires serial or relay connection`)
       }
     } catch (err) {
-      if (err instanceof Error && err.message === `${what} denied by device`) throw err
+      if (refused) throw refused
       throw new Error(`${what} may have applied; refresh review before retrying`)
     }
 
@@ -4816,7 +4918,10 @@ export async function configureNetwork(cfg: NetConfig): Promise<boolean> {
   }
   const frame = buildSetNetConfig(cfg)
   // 60s: must exceed the device's 30s button-approval window so a late confirm isn't lost.
-  const resp = await serialTransport.sendAndReceive(frame, [FrameType.ACK, FrameType.NACK], 60_000)
+  const resp = await whileAwaitingHold(
+    'Look at your signer. Check the change on its screen, then hold its button for 2 seconds to approve. A short press refuses.',
+    () => serialTransport.sendAndReceive(frame, [FrameType.ACK, FrameType.NACK], 60_000),
+  )
   return resp.type === FrameType.ACK
 }
 

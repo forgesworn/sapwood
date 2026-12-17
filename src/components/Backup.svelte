@@ -7,7 +7,9 @@
   // crypto live in lib/backup.ts; this component is the form around it.
   import {
     device, serialTransport, ensureBridgeAuth, isThisBrowsersUsbPairing, forgetBridgeAuth,
+    whileAwaitingHold,
   } from '../lib/device.svelte.js'
+  import { holdPrompt } from '../lib/button-prompt.js'
   import { npubToHex } from '../lib/known-devices.js'
   import { copyText } from '../lib/clipboard.js'
   import {
@@ -70,7 +72,10 @@
       // "confirm the prompt on its screen" -- but no prompt is ever shown, so
       // the operator holds a button against a card that does not exist.
       await ensureBridgeAuth()
-      const payload = await exportBackup(serialTransport, { onProgress: showProgress })
+      const payload = await whileAwaitingHold(holdPrompt('Export backup?'), () => exportBackup(serialTransport, {
+        // Records only move once the hold is done, so stop asking for it.
+        onProgress: (done, total) => { device.awaitingButton = null; showProgress(done, total) },
+      }))
       const envelope = encryptBackup(payload, exportPass)
       const slots = payload.masters.reduce((total, m) => total + m.connection_slots.length, 0)
       const notes = payload.note_inventory?.length ?? 0
@@ -189,6 +194,11 @@
     && !isThisBrowsersUsbPairing(preview.payload.bridge_secret),
   )
   let installBackupPairing = $state(false)
+  const restoreHold = $derived(
+    `Hold the button on the signer for 2 seconds when it shows ${matchedSlots > 0 ? `“Restore ${matchedSlots} slots?”` : 'a card to add personas'}`
+    + (matchedPersonas > 0 && matchedSlots > 0 ? ', which also says how many personas it adds' : '')
+    + (carriesOtherPairing && installBackupPairing ? ', then again for “Replace bridge secret?”' : '') + '.',
+  )
 
   async function runImport(withoutPersonas = false) {
     if (!preview) return
@@ -199,7 +209,9 @@
     try {
       await ensureBridgeAuth()
       const handOver = carriesOtherPairing && installBackupPairing
-      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress, withoutPersonas })
+      const payload = preview.payload
+      const result = await whileAwaitingHold(`Look at your signer. ${restoreHold}`, () =>
+        importBackup(serialTransport, payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress, withoutPersonas }))
       importMsg = `Restored ${plural(result.restored, 'app slot')}.`
       if (result.personas > 0) importMsg += ` Sent ${plural(result.personas, 'persona')}: the signer adds the ones it did not already hold.`
       if (result.personasLeftOut > 0) importMsg += ` ${plural(result.personasLeftOut, 'persona')} in the backup ${result.personasLeftOut === 1 ? 'was' : 'were'} not restored, so apps paired to ${result.personasLeftOut === 1 ? 'it' : 'them'} cannot reach the signer until ${result.personasLeftOut === 1 ? 'it is' : 'they are'} added again.`
@@ -267,7 +279,7 @@
     <button class="btn btn-primary" onclick={runExport} disabled={exporting}>
       {exporting ? 'Confirm on the signer…' : 'Export backup'}
     </button>
-    {#if exporting}<p class="hint-sm">Press the button on the signer to approve the export.</p>{/if}
+    {#if exporting}<p class="hint-sm">Hold the button on the signer for 2 seconds to approve the export.</p>{/if}
     {#if exporting && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
     {#if exportErr}<p class="hint-sm error-text">{exportErr}</p>{/if}
     {#if exportMsg}<p class="hint-sm success-text">{exportMsg}</p>{/if}
@@ -393,7 +405,7 @@
         {#if importing && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
         {#if importing}
           <p class="hint-sm">
-            Hold the button on the signer when it shows {matchedSlots > 0 ? `“Restore ${matchedSlots} slots?”` : 'a card to add personas'}{matchedPersonas > 0 && matchedSlots > 0 ? ', which also says how many personas it adds' : ''}{carriesOtherPairing && installBackupPairing ? ', then again for “Replace bridge secret?”' : ''}.
+            {restoreHold}
           </p>
         {/if}
       {:else}
