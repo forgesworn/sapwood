@@ -101,6 +101,30 @@ test('no horizontal overflow on any cockpit tab; bottom nav is docked and finger
   expect(box.y + box.height).toBeGreaterThan(viewport.height - 80)
 })
 
+// It used to show only at the top of the page, out of sight of the button.
+test('an error shows where the button was pressed, on Home and in Advanced', async ({ page }) => {
+  await enableAdminTestSeam(page)
+  await page.goto('/#/')
+  await fakeConnect(page)
+
+  for (const where of ['Home', 'Advanced']) {
+    if (where === 'Advanced') await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+    const card = page.locator('.app-card').last()
+    await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
+    // The test seam has no relay behind it, so the signer never gets this.
+    await card.getByRole('button', { name: 'Yes, disconnect' }).click()
+    const error = page.getByText('not connected over relay')
+    await expect(error, where).toBeInViewport({ ratio: 1 })
+    expect(await error.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), `nothing covers it on ${where}`).toBe(true)
+    expect(await overflow(page)).toBeLessThanOrEqual(1)
+    await page.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(error).toHaveCount(0)
+  }
+})
+
 // At desktop width the action row sits beside the app's details and does not
 // wrap, so an open disconnect question used to widen it past the card and
 // squeeze the details into a thin column. It must take a line of its own.

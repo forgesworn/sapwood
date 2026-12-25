@@ -3851,8 +3851,8 @@ export async function ensureBridgeAuth(): Promise<void> {
     }
     return
   }
-  device.usbPairingRefused = true
-  throw new Error(WRONG_USB_PAIRING)
+  device.usbPairingRefused = true // UsbHandover, on every page, now offers it.
+  throw new Error(`${WRONG_USB_PAIRING} You can do that at the top of this page.`)
 }
 
 /** How long the signer refuses SESSION_AUTH after a wrong one (firmware

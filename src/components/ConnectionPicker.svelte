@@ -493,7 +493,8 @@
       </form>
     {/if}
   {/if}
-  {#if device.error}
+  <!-- While connected, ErrorNotice shows it, where it can be seen. -->
+  {#if device.error && !device.connected}
     <p class="error-text error">
       {device.error}
       <button class="btn btn-link btn-sm" onclick={() => { device.error = null }}>Dismiss</button>

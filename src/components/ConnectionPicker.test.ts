@@ -47,23 +47,24 @@ beforeEach(() => {
 
 describe('ConnectionPicker', () => {
   it.each([
-    ['refused', 'no answer', ['refused', 'no answer']],
-    ['no answer', 'no answer', ['no answer']],
-  ])('shows what failed and why WiFi went quiet, the same words once: %s, %s', (error, relayStatusError, shown) => {
+    [null, ['no answer']],
+    ['refused', ['no answer']],
+    ['no answer', []],
+  ])('connected: says why WiFi went quiet, unless the error above says the same: %s', (error, shown) => {
     device.connected = true
     device.mode = 'relay'
     device.error = error
-    device.relayStatusError = relayStatusError
+    device.relayStatusError = 'no answer'
     const { container } = render(ConnectionPicker)
-    expect([...container.querySelectorAll('.error-text.error')].map((el) => el.firstChild?.textContent?.trim())).toEqual(shown)
+    expect([...container.querySelectorAll('.error-text.error')].map((el) => el.textContent)).toEqual(shown)
   })
 
-  it('lets an error be dismissed, but not a signer that went quiet', async () => {
-    device.error = 'refused'
-    device.relayStatusError = 'no answer'
+  it('disconnected: says why connecting failed, until that is dismissed', async () => {
+    device.error = 'Connection failed'
     render(ConnectionPicker)
+    expect(screen.getByText('Connection failed')).toBeTruthy()
     await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-    expect([device.error, device.relayStatusError]).toEqual([null, 'no answer'])
+    expect(device.error).toBeNull()
   })
 
   it('prefills and connects with every remembered relay for a WiFi signer', async () => {

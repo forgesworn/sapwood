@@ -4465,7 +4465,7 @@ describe('a pairing link the signer refuses', () => {
     device.connected = true
     device.bridgeAuthed = false
     serialMock.sendAndReceive.mockResolvedValue({ type: FrameType.SESSION_ACK, payload: new Uint8Array([0x01]) })
-    await expect(mgmtClientUri(0)).rejects.toThrow(/managed over USB from another browser or bridge/)
+    await expect(mgmtClientUri(0)).rejects.toThrow(/managed over USB from another browser or bridge.* at the top of this page/)
     expect(device.usbPairingRefused).toBe(true)
   })
 
