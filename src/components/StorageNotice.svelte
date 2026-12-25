@@ -1,7 +1,8 @@
 <script lang="ts">
-  // A change the signer made but could not fully save. While the page is open it
-  // stays on every screen until it is saved or dismissed: after a restart, a
-  // disconnected app may have its access back.
+  // Two warnings that an app may have access the owner took away: a change the
+  // signer made but could not fully save, which a restart may undo, and a
+  // "Disconnect all apps" that had to stop. While the page is open they stay on
+  // every screen until they are settled or dismissed.
   import { canRepeatDisconnect, device, repeatDisconnect } from '../lib/device.svelte.js'
 
   let busy = $state(false)
@@ -25,19 +26,28 @@
   }
 </script>
 
-{#if device.storageNotice}
+{#if device.storageNotice || device.revokeAllStopped}
   <section class="storage-notice" role="alert">
-    <strong>The signer could not save everything</strong>
-    <p>{device.storageNotice.message}</p>
-    {#if failed?.text && failed.notice === device.storageNotice}<p>{failed.text}</p>{/if}
-    <div class="actions">
-      {#if canRepeatDisconnect()}
-        <button class="btn btn-warn btn-sm" onclick={repeat} disabled={busy}>
-          {busy ? 'Saving…' : 'Try saving again'}
-        </button>
-      {/if}
-      <button class="btn btn-link btn-sm" onclick={() => { device.storageNotice = null }}>Dismiss</button>
-    </div>
+    {#if device.storageNotice}
+      <strong>The signer could not save everything</strong>
+      <p>{device.storageNotice.message}</p>
+      {#if failed?.text && failed.notice === device.storageNotice}<p>{failed.text}</p>{/if}
+      <div class="actions">
+        {#if canRepeatDisconnect()}
+          <button class="btn btn-warn btn-sm" onclick={repeat} disabled={busy}>
+            {busy ? 'Saving…' : 'Try saving again'}
+          </button>
+        {/if}
+        <button class="btn btn-link btn-sm" onclick={() => { device.storageNotice = null }}>Dismiss</button>
+      </div>
+    {/if}
+    {#if device.revokeAllStopped}
+      <strong>Some apps may still be connected</strong>
+      <p>{device.revokeAllStopped.message}</p>
+      <div class="actions">
+        <button class="btn btn-link btn-sm" onclick={() => { device.revokeAllStopped = null }}>Dismiss</button>
+      </div>
+    {/if}
   </section>
 {/if}
 
@@ -51,4 +61,5 @@
   }
   p { margin: 0.4rem 0 0; font-size: 0.9rem; line-height: 1.5; color: var(--text); }
   .actions { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.7rem; }
+  .actions + strong { display: block; margin-top: 1rem; }
 </style>

@@ -63,6 +63,7 @@ import {
   slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
 import { assertLabelFits, clampLabel } from './slot-label.js'
+import { identityName } from './identity-names.svelte.js'
 import { SlotCreateError } from './slot-create-error.js'
 import { plainReason, storageOutcome } from './storage-outcomes.js'
 import { markPairingBackupStale } from './pairing-backup.js'
@@ -80,6 +81,8 @@ interface ListedApp {
   slotIndex: number
   label: string
   fingerprint?: string
+  /** The key it last connected with, which is all a Pi knows it by. */
+  pubkey?: string | null
 }
 
 export interface StorageNotice {
@@ -283,6 +286,9 @@ export const device = $state({
    *  `error`, which every refresh clears: after a restart a disconnected app
    *  may have its access back. */
   storageNotice: null as StorageNotice | null,
+  /** "Disconnect all apps" that had to stop, for the identity `npub`. Kept
+   *  apart from `error` too: some of its apps may still have access. */
+  revokeAllStopped: null as { npub: string; message: string } | null,
   /** Sapwood let go of the cable after a minute with nothing happening, so
    *  other tools can open the port. The connect screen says so. */
   idleReleased: false,
@@ -1798,9 +1804,9 @@ function appendRelayAudit(entries: RelayAuditEntry[]) {
  * the target from the request's #p tag, so every identity the signer serves is
  * manageable from one session; undefined addresses the primary.
  */
-function relayMgmtTarget(): string | undefined {
+function relayMgmtTarget(master = device.selectedSlot): string | undefined {
   if (!relayTransport) return undefined
-  const m = device.masters.find((x) => !x.persona && x.slot === device.selectedSlot)
+  const m = device.masters.find((x) => !x.persona && x.slot === master)
   if (!m) return undefined
   try {
     const decoded = nip19.decode(m.npub)
@@ -1982,6 +1988,7 @@ function listedApp(slotIndex: number, master = device.selectedSlot): ListedApp {
     slotIndex,
     label: slot?.label || 'The app',
     fingerprint: slot?.secret_fingerprint,
+    pubkey: slot?.current_pubkey,
   }
 }
 
@@ -2024,7 +2031,7 @@ export async function repeatDisconnect(): Promise<void> {
   // Another app there means the list was saved since, without this one.
   if (holder && holder.secret_fingerprint !== app.fingerprint) return noteSaved(app.npub)
   try {
-    if (device.mode === 'relay') await relayRevokeClient(app.slotIndex, app.fingerprint, app)
+    if (device.mode === 'relay') await relayRevokeClient(app.slotIndex, app.fingerprint, master, app)
     else await serialRevokeClient(app.slotIndex, master, app)
   } catch (error) {
     if (!(error instanceof Error && /no such slot/i.test(error.message))) throw error
@@ -2043,7 +2050,7 @@ export async function repeatDisconnect(): Promise<void> {
 /** Revoke a client slot over the relay (operator-authorised). False when the
  *  app is off but the signer could not fully save that: see `storageNotice`. */
 export async function relayRevokeClient(
-  slotIndex: number, expectedFingerprint?: string, app = listedApp(slotIndex),
+  slotIndex: number, expectedFingerprint?: string, master = device.selectedSlot, app = listedApp(slotIndex, master),
 ): Promise<boolean> {
   if (!relayTransport) throw new Error('not connected over relay')
   const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
@@ -2052,7 +2059,7 @@ export async function relayRevokeClient(
     await relayTransport.request('revoke_client', {
       slot_index: slotIndex,
       expected_secret_fingerprint: fingerprint,
-    }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
+    }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget(master))
     noteSaved(app.npub)
   } catch (error) {
     if (!noteUnsaved(error, app.npub, `${app.label} is disconnected`, { ...app, fingerprint })) {
@@ -4230,13 +4237,13 @@ export async function serialRevokeClient(
 }
 
 /** Revoke a client slot over a bridge. False as for `serialRevokeClient`. */
-async function httpRevokeClient(slotIndex: number): Promise<boolean> {
+async function httpRevokeClient(slotIndex: number, master: number, app: ListedApp): Promise<boolean> {
   const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const app = listedApp(slotIndex)
-  const listed = () => device.slots.find((s) => s.slot_index === slotIndex)
-  const before = listed()
-  const resp = await sendOverBridge(() => httpTransport.revokeSlot(master, slotIndex, before?.current_pubkey))
+  /** Null while the list on screen is not this identity's. */
+  const listed = () => (device.connectionGeneration === generation && device.selectedSlot === master
+    ? device.slots.some((s) => s.slot_index === slotIndex) : null)
+  const wasListed = listed()
+  const resp = await sendOverBridge(() => httpTransport.revokeSlot(master, slotIndex, app.pubkey))
   assertSameConnection(generation)
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
@@ -4245,8 +4252,7 @@ async function httpRevokeClient(slotIndex: number): Promise<boolean> {
   await refreshSlots()
   if (!saved && !noted) {
     // An app that has left the list is off all the same.
-    const sameList = device.connectionGeneration === generation && device.selectedSlot === master
-    if (reason || !sameList || !before || listed()) throw disconnectRefused(reason)
+    if (reason || !wasListed || listed() !== false) throw disconnectRefused(reason)
     noteUnexplained(app.npub, `${app.label} is disconnected`, app)
   }
   return saved
@@ -4738,13 +4744,69 @@ async function reissueClientUri(slotIndex: number, expectedFingerprint?: string)
   throw new Error('Could not fetch this connection link from the signer. Refresh the signer or create a fresh connection.')
 }
 
-/** Disconnect an app. False when it is off but the signer could not fully save
- *  that; `device.storageNotice` then says what a restart means. */
-export async function mgmtRevokeClient(slotIndex: number, expectedFingerprint?: string): Promise<boolean> {
-  if (device.mode === 'relay') return relayRevokeClient(slotIndex, expectedFingerprint)
-  if (device.mode === 'serial') return serialRevokeClient(slotIndex)
-  if (device.mode === 'http') return httpRevokeClient(slotIndex)
+/** Disconnect an app: the one in that slot of the identity on screen, unless
+ *  told which. False when it is off but the signer could not fully save that;
+ *  `device.storageNotice` then says what a restart means. */
+export async function mgmtRevokeClient(
+  slotIndex: number, expectedFingerprint?: string, master = device.selectedSlot, app = listedApp(slotIndex, master),
+): Promise<boolean> {
+  if (device.mode === 'relay') return relayRevokeClient(slotIndex, expectedFingerprint, master, app)
+  if (device.mode === 'serial') return serialRevokeClient(slotIndex, master, app)
+  if (device.mode === 'http') return httpRevokeClient(slotIndex, master, app)
   throw new Error('not connected')
+}
+
+/** The identities whose apps are all being disconnected, by npub. */
+let revokingAll = $state<string[]>([])
+
+/** Whether the identity on screen is one of them. */
+export function isRevokingAll(): boolean {
+  return revokingAll.includes(identityNpub(device.selectedSlot))
+}
+
+/** Disconnect every app of the identity on screen, and say how that went. The
+ *  owner may close the page or choose another identity before it is done, so
+ *  every disconnect names the identity and app it began with, and a run that
+ *  has to stop is also kept in `device.revokeAllStopped`. */
+export async function mgmtRevokeAll(): Promise<string> {
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
+  const npub = identityNpub(master)
+  const identities = device.masters.filter((m) => !m.persona)
+  const identity = identities.length > 1 ? identities.find((m) => m.slot === master) : undefined
+  const from = identity ? ` from ${identityName(identity) || `slot ${master}`}` : ''
+  // Highest slot first, so indices stay stable as the list shrinks.
+  const apps = device.slots.map((s) => listedApp(s.slot_index)).sort((a, b) => b.slotIndex - a.slotIndex)
+  if (apps.length === 0) return 'No apps are connected.'
+  let done = 0
+  let saved = true
+  let stopped = ''
+  if (device.revokeAllStopped?.npub === npub) device.revokeAllStopped = null
+  revokingAll = [...revokingAll, npub]
+  try {
+    // Only the Pi's bridge has a bulk clear; the others refuse it unsent.
+    if (device.mode === 'http' && (await httpTransport.clearClients(master)).type === FrameType.ACK) {
+      done = apps.length
+    } else {
+      for (const app of apps) {
+        assertSameConnection(generation)
+        if (identityNpub(master) !== npub) throw new Error('The signer’s identities changed. Check the app list before trying again.')
+        saved = await mgmtRevokeClient(app.slotIndex, app.fingerprint, master, app)
+        done++
+        // The signer may need a restart, or some room, before another change.
+        if (!saved) { stopped = 'The signer could not save everything.'; break }
+      }
+    }
+  } catch (e) {
+    stopped = e instanceof Error ? e.message : 'failed'
+  } finally {
+    revokingAll = revokingAll.filter((n) => n !== npub)
+  }
+  const count = (n: number) => `${n} app${n === 1 ? '' : 's'}`
+  if (done === apps.length) return `Disconnected ${count(done)}${saved ? '' : ', but the signer could not save everything'}.`
+  const message = `Disconnected ${done} of ${count(apps.length)}${from}, then stopped: ${stopped}`
+  device.revokeAllStopped = { npub, message }
+  return message
 }
 
 export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate, expectedFingerprint?: string): Promise<boolean> {

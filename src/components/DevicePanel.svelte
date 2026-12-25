@@ -6,7 +6,7 @@
   // bridge, and the danger zone.
   import { onMount, tick } from 'svelte'
   import {
-    device, serialTransport, httpTransport, bridgeRestart, mgmtRevokeClient,
+    device, serialTransport, httpTransport, bridgeRestart, mgmtRevokeAll, isRevokingAll,
     relaySetLogQuiet, ensureBridgeAuth, usbDisplayFlip, setDisplayFlip,
     refreshUsbMoveState, setUsbMoveRequiresOperator, whileAwaitingHold,
   } from '../lib/device.svelte.js'
@@ -544,38 +544,11 @@
   // method, deliberately.
   const canReset = $derived(overUsb || overBridge)
 
-  let revokeAllPending = $state(false)
   let revokeAllResult = $state<string | null>(null)
 
   async function handleRevokeAll() {
-    const n = device.slots.length
-    if (n === 0) { revokeAllResult = 'No apps are connected.'; return }
-    revokeAllPending = true
     revokeAllResult = null
-    let done = 0
-    let saved = true
-    try {
-      // Only the Pi's bridge has a bulk clear; the others refuse it unsent.
-      if (overBridge && (await httpTransport.clearClients(device.selectedSlot)).type === FrameType.ACK) {
-        done = n
-      } else {
-        // Revoke highest slot first so indices stay stable as the list shrinks.
-        const slots = [...device.slots].sort((a, b) => b.slot_index - a.slot_index)
-        for (const slot of slots) {
-          saved = await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
-          done++
-          // The signer may need a restart, or some room, before another change.
-          if (!saved) break
-        }
-      }
-      revokeAllResult = saved
-        ? `Disconnected ${done} app${done === 1 ? '' : 's'}.`
-        : `Disconnected ${done} of ${n}, then stopped. The notice at the top says why, and what to do.`
-    } catch (e) {
-      revokeAllResult = `Disconnected ${done} of ${n}, then stopped: ${e instanceof Error ? e.message : 'failed'}`
-    } finally {
-      revokeAllPending = false
-    }
+    revokeAllResult = await mgmtRevokeAll()
   }
 
   let resetPending = $state(false)
@@ -1276,7 +1249,7 @@
           question="Disconnect all {device.slots.length} app{device.slots.length === 1 ? '' : 's'}? This cannot be undone."
           confirmLabel="Yes, disconnect all"
           busyLabel="Disconnecting…"
-          busy={revokeAllPending}
+          busy={isRevokingAll()}
           disabled={device.slots.length === 0}
           onconfirm={handleRevokeAll}
         />
