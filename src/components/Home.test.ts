@@ -64,6 +64,15 @@ describe('Home', () => {
     expect(screen.getByText(/^npub1/)).toBeTruthy()
   })
 
+  it.each([
+    ['worked', null, 'Your signer is live'],
+    ['failed', 'timeout waiting for device (get_status)', 'Last check failed'],
+  ])('says so when the last status check %s', (_how, statusError, lead) => {
+    device.statusError = statusError
+    render(Home)
+    expect(document.querySelector('.signer-lead')?.textContent).toBe(lead)
+  })
+
   it('prefers a saved device label over the default', () => {
     setDeviceLabel(HEX, "bark's signer")
     render(Home)

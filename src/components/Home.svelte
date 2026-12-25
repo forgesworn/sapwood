@@ -459,10 +459,10 @@
     {/if}
   {:else}
   <!-- Your signer -->
-  <section class="card card--live signer">
-    <span class="live-dot"></span>
+  <section class="card signer" class:card--live={!device.statusError}>
+    <span class="live-dot" class:unread={device.statusError}></span>
     <div class="signer-body">
-      <p class="signer-lead">Your signer is live</p>
+      <p class="signer-lead" class:unread={device.statusError}>{device.statusError ? 'Last check failed' : 'Your signer is live'}</p>
       {#if editing}
         <div class="rename">
           <input
@@ -774,9 +774,11 @@
     background: var(--green); box-shadow: var(--green-glow);
     animation: pulse 2.4s ease-in-out infinite;
   }
+  .live-dot.unread { background: var(--amber); box-shadow: none; animation: none; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
   .signer-body { min-width: 0; flex: 1; }
   .signer-lead { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--green-dim); margin: 0 0 0.2rem; }
+  .signer-lead.unread { color: var(--amber); }
   .signer-name { font-size: 1.4rem; font-weight: 700; color: #fff; margin: 0; display: flex; align-items: center; gap: 0.5rem; }
   .signer-addr { font-size: 0.82rem; color: var(--text-dim); margin: 0.4rem 0 0; word-break: break-all; }
   .addr-tag {

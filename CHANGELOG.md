@@ -77,6 +77,9 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   bridge's computer sleeps, could disconnect you again after you had connected
   again, and each log line could arrive twice. In Safari, Sapwood kept showing a
   bridge that had stopped as connected.
+- **Home no longer calls a quiet signer live.** Over WiFi or a bridge, it went on
+  saying "Your signer is live" after a status check had failed. It now says "Last
+  check failed" until one works.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
