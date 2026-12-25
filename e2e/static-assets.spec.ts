@@ -26,6 +26,22 @@ test('deploy routes missing hashed assets before the SPA fallback', async () => 
   expect(caddy).toMatch(/@assets\s*\{[\s\S]*path \/assets\/\*[\s\S]*file[\s\S]*\}/)
 })
 
+// A feature the policy denies fails on the live site only: the preview server
+// these tests run against sends no Permissions-Policy.
+test('deploy allows the browser features the app uses, and no others', async () => {
+  const caddy = readFileSync(new URL('../deploy/sapwood.Caddyfile', import.meta.url), 'utf8')
+  const policy = caddy.match(/^\s*Permissions-Policy "([^"]*)"$/m)?.[1] ?? ''
+  const allowed = Object.fromEntries(policy.split(', ').map((rule) => rule.split('=')))
+  expect(allowed).toEqual({
+    camera: '(self)',
+    usb: '(self)',
+    serial: '(self)',
+    microphone: '()',
+    geolocation: '()',
+    payment: '()',
+  })
+})
+
 // The support pages under /about/ are static files in public/; they must
 // deploy with the app and keep their assets self-hosted (the /about/* CSP
 // allows nothing third-party).
