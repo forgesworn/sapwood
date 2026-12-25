@@ -15,6 +15,7 @@ import {
   buildConnSlotCreate, buildConnSlotList, buildConnSlotRevoke, buildConnSlotUpdate, buildConnSlotUri,
   buildDeriveIdentity, buildProvisionRemove, slotListRefusal,
   buildUsbMoveChallenge, buildUsbMove, buildUsbMoveSetting, parseUsbMoveChallenge, type UsbMoveChallenge,
+  type Frame,
 } from './frame.js'
 import { usbMoveDigest, usbMoveSettingDigest, signWithOperator, OPERATOR_REQUIRED_REASON } from './usb-move.js'
 import type { ConnectSlot, ExactClientPolicy, MasterInfo } from './types.js'
@@ -4240,16 +4241,57 @@ async function httpRevokeClient(slotIndex: number): Promise<boolean> {
   if (saved) noteSaved(app.npub)
   await refreshSlots()
   if (!saved && !noted) {
-    // An older bridge keeps the signer's reason to itself, but an app that has
-    // left the list is off all the same.
+    // An app that has left the list is off all the same.
     if (reason || !wasListed || listed()) throw disconnectRefused(reason)
-    device.storageNotice = {
-      npub: app.npub,
-      message: `${app.label} is disconnected, but the bridge did not say whether the signer saved that. Check the app list after the next restart.`,
-      repeat: app,
-    }
+    noteUnexplained(app.npub, `${app.label} is disconnected`, app)
   }
   return saved
+}
+
+/** Update a client slot over a bridge. False as for `serialUpdateClient`. */
+async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promise<boolean> {
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
+  const app = listedApp(slotIndex)
+  const listed = () => device.slots.find((s) => s.slot_index === slotIndex)
+  const asAsked = (slot?: ConnectSlot) => !!slot && Object.entries(changes)
+    .every(([field, value]) => JSON.stringify(slot[field as keyof ClientUpdate]) === JSON.stringify(value))
+  const before = listed()
+  let resp: Frame
+  try {
+    resp = await whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), () =>
+      httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey))
+  } catch (error) {
+    // The signer may have made the change, so read what it holds now. If the
+    // bridge has gone, that also keeps the read's own error from hiding this one.
+    await refreshSlots()
+    throw error
+  }
+  assertSameConnection(generation)
+  const reason = new TextDecoder().decode(resp.payload).trim()
+  const saved = resp.type === FrameType.ACK
+  const change = `${app.label} has its new ${changes.label === undefined ? 'permissions' : 'name'}`
+  const noted = !saved && noteUnsaved(reason, app.npub, change)
+  if (saved) noteSaved(app.npub)
+  await refreshSlots()
+  if (!saved && !noted) {
+    // An app now listed as asked was changed all the same.
+    const sameList = device.connectionGeneration === generation && device.selectedSlot === master
+    const tookHold = sameList && !asAsked(before) && asAsked(listed())
+    if (reason || !tookHold) throw new Error(holdRefusal(resp.payload))
+    noteUnexplained(app.npub, change)
+  }
+  return saved
+}
+
+/** Older bridges keep the signer's reason to themselves, so only the app list
+ *  shows that a change took hold, and nothing says whether it was saved. */
+function noteUnexplained(npub: string, change: string, repeat: ListedApp | null = null): void {
+  device.storageNotice = {
+    npub,
+    message: `${change}, but the bridge did not say whether the signer saved that. Check the app list after the next restart.`,
+    repeat,
+  }
 }
 
 function disconnectRefused(reason: string): Error {
@@ -4701,6 +4743,7 @@ export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate,
   if (typeof changes.label === 'string') assertLabelFits(changes.label)
   if (device.mode === 'relay') return relayUpdateClient(slotIndex, changes, expectedFingerprint)
   if (device.mode === 'serial') return serialUpdateClient(slotIndex, changes)
+  if (device.mode === 'http') return httpUpdateClient(slotIndex, changes)
   throw new Error('not connected')
 }
 

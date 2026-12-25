@@ -253,6 +253,32 @@ describe('HttpTransport', () => {
         expect((await transport.updateSlot(0, 1, { label: 'x' })).type).toBe(0x06)
       })
 
+      it('updateSlot: a declined card is a bare NACK, whichever bridge reports it', async () => {
+        for (const reply of [jsonResponse({ error: 'request denied' }, 403), jsonResponse({ error: 'ESP32 sent NACK' }, 502)]) {
+          mockFetch.mockResolvedValueOnce(reply)
+          const frame = await transport.updateSlot(0, 1, { allowed_kinds: [1] })
+          expect(frame.type).toBe(0x15)
+          expect(frame.payload.length).toBe(0)
+        }
+      })
+
+      it.each<[string, () => Promise<Response>, RegExp]>([
+        ['is busy', async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423), /busy with another request, so nothing was changed/],
+        ['does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer did not answer, so the change may or may not have been made/],
+        ['is cut off', async () => { throw new TypeError('Failed to fetch') }, /^The connection to the bridge was lost, so the change may or may not have been made/],
+        ['is never asked', async () => jsonResponse({ error: 'daemon is locked -- unlock via Sapwood' }, 503), /could not confirm the change: daemon is locked/],
+        ['does not hold the app', async () => jsonResponse({ error: 'slot not found' }, 500), /could not confirm the change: slot not found/],
+        ['is behind a token', async () => new Response('', { status: 401 }), /could not confirm the change: HTTP 401/],
+      ])('updateSlot: does not call it a refusal when the signer %s', async (_when, reply, message) => {
+        mockFetch.mockImplementationOnce(reply)
+        await expect(transport.updateSlot(0, 1, { allowed_kinds: [1] })).rejects.toThrow(message)
+      })
+
+      it('updateSlot: refuses a field heartwoodd would drop and still answer yes to', async () => {
+        await expect(transport.updateSlot(0, 1, { escalate: true })).rejects.toThrow(/does not support that change, so nothing was changed/)
+        expect(mockFetch).not.toHaveBeenCalled()
+      })
+
       it('revokeSlot: a 422 carries the reason, an older 500 stays bare, success is ACK', async () => {
         mockFetch.mockResolvedValueOnce(refused('approval on screen'))
         const a = await transport.revokeSlot(0, 1)
@@ -325,6 +351,59 @@ describe('HttpTransport', () => {
           headers: { 'Content-Type': 'application/octet-stream' },
         }),
       )
+    })
+  })
+
+  describe('app changes through a Pi bridge', () => {
+    const APP = 'cd'.repeat(32), EARLIER = 'ab'.repeat(32)
+    let transport: HttpTransport
+    let approved: Record<string, object>
+    let approve: () => Response
+    let sent: unknown[]
+
+    beforeEach(async () => {
+      approved = { [APP]: { label: 'gossip', allowedKinds: [1, 7] } }
+      approve = () => jsonResponse({ status: 'approved' })
+      sent = []
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/api/info')) return new Response('', { status: 404 })
+        if (url.endsWith('/clients')) return jsonResponse({ approved, pending: {} })
+        if (!url.endsWith('/clients/approve')) return jsonResponse({ mode: 'bunker' })
+        sent.push(JSON.parse(String(init?.body)))
+        return approve()
+      })
+      transport = new HttpTransport()
+      await transport.connect('pi:3100')
+    })
+
+    it('a rename keeps the kind limits: approving an app replaces its whole record', async () => {
+      expect((await transport.updateSlot(0, 0, { label: 'Gossip' }, APP)).type).toBe(0x06)
+      expect(sent).toEqual([{ pubkey: APP, label: 'Gossip', allowed_kinds: [1, 7] }])
+    })
+
+    it('"all kinds" is sent as no list: the Pi reads an empty one as none', async () => {
+      await transport.updateSlot(0, 0, { allowed_kinds: [] }, APP)
+      expect(sent).toEqual([{ pubkey: APP, label: 'gossip' }])
+    })
+
+    it('leaves an app that may sign nothing that way when it is renamed', async () => {
+      approved = { [APP]: { label: 'gossip', allowedKinds: [] } }
+      await transport.updateSlot(0, 0, { label: 'Gossip' }, APP)
+      expect(sent).toEqual([{ pubkey: APP, label: 'Gossip', allowed_kinds: [] }])
+    })
+
+    it('changes the app it was asked to after the list has shifted', async () => {
+      approved = { [EARLIER]: { label: 'newcomer' }, ...approved }
+      await transport.updateSlot(0, 0, { allowed_kinds: [1] }, APP)
+      expect(sent).toEqual([{ pubkey: APP, label: 'gossip', allowed_kinds: [1] }])
+    })
+
+    it('says so when it cannot make the change', async () => {
+      await expect(transport.updateSlot(0, 0, { auto_approve: false }, APP)).rejects.toThrow(/does not support that change, so nothing was changed/)
+      await expect(transport.updateSlot(0, 0, { label: 'x' }, EARLIER)).rejects.toThrow(/no longer lists this app, so nothing was changed/)
+      expect(sent).toEqual([])
+      approve = () => jsonResponse({ error: 'failed to save client list' }, 500)
+      await expect(transport.updateSlot(0, 0, { label: 'x' }, APP)).rejects.toThrow(/could not confirm the change: failed to save client list/)
     })
   })
 

@@ -48,6 +48,15 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 - **"Disconnect all apps" over a bridge disconnects them.** Every bridge but the
   Pi's was sent nothing, and Sapwood reported success. A single refused
   disconnect over a bridge is now reported too.
+- **Permission changes over a bridge say what the signer did.** The Apps page
+  ignored the answer, so a refusal, a busy signer or a lost connection looked
+  like success. It now gives the reason, warns about a change the signer made
+  but could not save, and says when it is not known whether a change was made.
+  "Allow all" now works over heartwoodd: the signer asked for its button, then
+  changed nothing. So does renaming an app, which did nothing at all. Renaming
+  an app on a Pi now sends its kind limits too, as leaving them out could lift
+  them. Switching an app between AUTO and MANUAL on a Pi, which did nothing, now
+  says the bridge does not support it.
 - `sapwood apps revoke` no longer reports an empty slot as revoked.
 - **A refused connection list over USB now says why.** Firmware with
   heartwood-esp32 #279 names the reason when it cannot send its connection

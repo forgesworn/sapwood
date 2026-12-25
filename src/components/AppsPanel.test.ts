@@ -10,7 +10,9 @@ import {
   mgmtRevokeClient,
   mgmtClientUri,
   mgmtApplyPresetPermissions,
+  mgmtUpdateClient,
 } from '../lib/device.svelte.js'
+import { HOLD_MISSED } from '../lib/button-prompt.js'
 
 // Mock the transport layer; the panel's rendering logic is real.
 vi.mock('../lib/device.svelte.js', () => ({
@@ -28,7 +30,7 @@ vi.mock('../lib/device.svelte.js', () => ({
     relays: [],
   },
   refreshSlots: vi.fn(),
-  httpTransport: { createSlot: vi.fn(), getSlotUri: vi.fn() },
+  httpTransport: { createSlot: vi.fn(), getSlotUri: vi.fn(), approveClient: vi.fn() },
   mgmtCreateClient: vi.fn(),
   mgmtApproveSigning: vi.fn(),
   mgmtRevokeClient: vi.fn(),
@@ -285,6 +287,52 @@ describe('AppsPanel identity picker', () => {
     ]
     render(AppsPanel)
     expect(screen.queryByLabelText('Identity apps sign as')).toBeNull()
+  })
+})
+
+describe('AppsPanel app changes over a bridge', () => {
+  beforeEach(() => {
+    device.mode = 'http'
+    device.masters = [MASTERS[0]!]
+    device.slots = [strictSignedSlot() as never]
+  })
+
+  it('"Allow all" sends an empty kind list: the signer ignores a null one', async () => {
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('Allow all'))
+    expect(mgmtUpdateClient).toHaveBeenCalledWith(1, { allowed_kinds: [] }, 'fp1')
+  })
+
+  it('shows why a change failed in full, and clears it once a retry works', async () => {
+    const why = 'The bridge could not confirm the change: device serial session is out of sync after a timeout; restart heartwoodd to reconnect.'
+    vi.mocked(mgmtUpdateClient).mockRejectedValueOnce(new Error(why))
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('AUTO'))
+    await waitFor(() => expect(device.error).toBe(why))
+    await waitFor(() => expect((screen.getByText('AUTO') as HTMLButtonElement).disabled).toBe(false))
+    await fireEvent.click(screen.getByText('AUTO'))
+    expect(mgmtUpdateClient).toHaveBeenCalledTimes(2)
+    expect(device.error).toBeNull()
+  })
+
+  it('a rename goes the same way, and a refused name does not stay in the box', async () => {
+    vi.mocked(mgmtUpdateClient).mockRejectedValueOnce(new Error(HOLD_MISSED))
+    render(AppsPanel)
+    const box = screen.getByDisplayValue('Damus') as HTMLInputElement
+    await fireEvent.input(box, { target: { value: ' Renamed ' } })
+    await fireEvent.blur(box)
+    expect(mgmtUpdateClient).toHaveBeenCalledWith(1, { label: 'Renamed' }, 'fp1')
+    await waitFor(() => expect(box.value).toBe('Damus'))
+    expect(device.error).toBe(HOLD_MISSED)
+  })
+
+  it('says so when the bridge does not approve a waiting app', async () => {
+    device.slots = []
+    device.pendingClients = [{ pubkey: 'b'.repeat(64), firstSeen: '', lastSeen: '', attempts: 1 }]
+    vi.mocked(httpTransport.approveClient).mockResolvedValueOnce(false)
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('Approve'))
+    await waitFor(() => expect(device.error).toBe('The bridge did not approve the app.'))
   })
 })
 
