@@ -1,4 +1,5 @@
 import { LABEL_TOO_LONG, isLabelTooLongReason } from './slot-label.js'
+import { plainReason } from './storage-outcomes.js'
 
 /** A refused CONNSLOT_CREATE, carrying the signer's own reason. The firmware
  *  answers a full table with `slots full`; older builds send a bare NACK, so an
@@ -8,7 +9,7 @@ export class SlotCreateError extends Error {
   constructor(reason: string) {
     super(
       isLabelTooLongReason(reason) ? LABEL_TOO_LONG
-        : reason ? `The signer refused the connection: ${reason}.` : 'The signer refused the connection.',
+        : reason ? `The signer refused the connection: ${plainReason(reason)}.` : 'The signer refused the connection.',
     )
     this.name = 'SlotCreateError'
     this.reason = reason

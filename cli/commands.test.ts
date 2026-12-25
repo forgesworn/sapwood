@@ -292,6 +292,15 @@ describe('cmdAppsRevoke', () => {
     await expect(cmdAppsRevoke(t, 7, undefined, O)).rejects.toThrow('no such slot')
   })
 
+  it('does not report an empty slot as revoked', async () => {
+    // The signer answers a slot it does not hold with the success frame.
+    const t = fakeTransport({
+      [FrameType.PROVISION_LIST]: jsonFrame(FrameType.PROVISION_LIST_RESPONSE, [MASTERS[1]!]),
+      [FrameType.CONNSLOT_REVOKE]: { type: FrameType.CONNSLOT_REVOKE_RESP, payload: new TextEncoder().encode('not found') },
+    })
+    await expect(cmdAppsRevoke(t, 7, undefined, O)).rejects.toThrow("There is no app in slot 7 on 'market'.")
+  })
+
   const SECRET = 'ab'.repeat(32)
 
   it('authenticates the session before revoking when given the secret', async () => {

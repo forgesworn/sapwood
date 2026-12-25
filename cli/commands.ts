@@ -619,6 +619,10 @@ export async function cmdAppsRevoke(
     }
     throw new CommandError(reason || `The signer refused to revoke app slot ${slotIndex}.`)
   }
+  // The signer answers a slot it does not hold with the success frame.
+  if (new TextDecoder().decode(resp.payload).trim() === 'not found') {
+    throw new CommandError(`There is no app in slot ${slotIndex} on '${identity.label}'.`)
+  }
   return {
     data: { revoked: slotIndex, identity: identity.label },
     lines: [`✓ revoked app slot ${slotIndex} on '${identity.label}'`],

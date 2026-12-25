@@ -238,7 +238,7 @@ describe('AppsPanel identity picker', () => {
   it('drops a replacement link if the identity changes while retiring the stale slot', async () => {
     device.masters = MASTERS
     device.slots = [strictSignedSlot({ current_pubkey: null, slot_index: 2 }) as never]
-    const reply = delayed(undefined)
+    const reply = delayed(true)
     vi.mocked(mgmtClientUri).mockRejectedValueOnce(new Error('unavailable'))
     vi.mocked(mgmtCreateClient).mockResolvedValueOnce(result)
     vi.mocked(mgmtRevokeClient).mockReturnValueOnce(reply.value)

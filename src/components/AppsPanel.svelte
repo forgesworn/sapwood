@@ -271,12 +271,7 @@
     if (reviewBusy) return
     revokingSlot = slot.slot_index
     try {
-      if (overBridge) {
-        await httpTransport.revokeSlot(device.selectedSlot, slot.slot_index)
-        await refreshSlots()
-      } else {
-        await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
-      }
+      await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
     } catch (e) {
       device.error = e instanceof Error ? e.message : 'Disconnect failed'
     } finally {

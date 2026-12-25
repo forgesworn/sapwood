@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
-import { device, serialTransport } from '../lib/device.svelte.js'
+import { device, httpTransport, mgmtRevokeClient, serialTransport } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
@@ -160,5 +160,43 @@ describe('DevicePanel: a refused PIN change says why', () => {
     await clearPin(container)
 
     await waitFor(() => expect(screen.getByText('The device rejected the PIN change.')).toBeTruthy())
+  })
+})
+
+describe('DevicePanel: disconnect all apps', () => {
+  const app = (slot_index: number) => ({ slot_index, label: `app ${slot_index}`, secret_fingerprint: `fp${slot_index}` })
+  async function disconnectAll(mode: string) {
+    ;(device as { mode: string }).mode = mode
+    ;(device as { masters: unknown[] }).masters = [{ slot: 0, npub: NPUB }]
+    ;(device as { slots: unknown[] }).slots = [app(0), app(1), app(2)]
+    render(DevicePanel)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Disconnect all 3' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, disconnect all' }))
+    return screen.findByText(/^Disconnected \d/)
+  }
+  beforeEach(() => {
+    vi.mocked(mgmtRevokeClient).mockReset().mockResolvedValue(true)
+    vi.mocked(httpTransport.clearClients).mockReset()
+  })
+
+  it('disconnects one by one over a bridge that has no bulk clear', async () => {
+    // Every bridge but the Pi's answers a refusal here without sending anything.
+    vi.mocked(httpTransport.clearClients).mockResolvedValue({ type: FrameType.NACK, payload: new Uint8Array() })
+    const result = await disconnectAll('http')
+    expect(vi.mocked(mgmtRevokeClient).mock.calls).toEqual([[2, 'fp2'], [1, 'fp1'], [0, 'fp0']])
+    expect(result.textContent).toBe('Disconnected 3 apps.')
+  })
+
+  it('uses the bulk clear where the bridge has one', async () => {
+    vi.mocked(httpTransport.clearClients).mockResolvedValue({ type: FrameType.ACK, payload: new Uint8Array() })
+    expect((await disconnectAll('http')).textContent).toBe('Disconnected 3 apps.')
+    expect(mgmtRevokeClient).not.toHaveBeenCalled()
+  })
+
+  it('counts an app the signer could not save, then stops', async () => {
+    vi.mocked(mgmtRevokeClient).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const result = await disconnectAll('serial')
+    expect(mgmtRevokeClient).toHaveBeenCalledTimes(2)
+    expect(result.textContent).toBe('Disconnected 2 of 3, then stopped. The notice at the top says why, and what to do.')
   })
 })
