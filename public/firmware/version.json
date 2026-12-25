@@ -1,6 +1,6 @@
 {
-  "version": "0.18.0-beta.51",
-  "builtAt": "2026-12-10T11:16:09Z",
+  "version": "0.18.0-beta.52",
+  "builtAt": "2026-12-25T11:02:34Z",
   "boards": {
     "heltec-v4": {
       "version": "0.18.0-beta.39",
@@ -11,20 +11,20 @@
       "signature": "1caea97389e873de3a44f4146ab2a69942437591d53f6d1a4466df7d5868cb9fe38c71cee8ba7bf84403e153bb097e08bce17339e238143f0beda5b649258402"
     },
     "esp8266": {
-      "version": "0.18.0-beta.51",
+      "version": "0.18.0-beta.52",
       "app": "app.bin",
-      "sha256": "510a1335fbf51131b21aa4bb40a995eba3c918e6f03ef3fb638860ac6394b801",
+      "sha256": "afd75b79d5da0a93ddef04b737d37d25868326ffe31855eb49b2683da57a0290",
       "bytes": 221908,
       "ota": false,
-      "signature": "f92a17ef4ff4d96cec1761e04cde64384a8b7cb19b3b5cc1162c5afd636c5b2717772df81048563a3063b1e41d16b9a8232f62f8337fc24688e18aaf649f2a07"
+      "signature": "01608698e40cdc4bfc653427ecf9f9e20fe6f754be848f8eb6cbd60246d3ec3b9e9a98ec7bb0544044fc0ac8249b80abe023d354ed0cd3594cf0ec2d8b9e3a01"
     },
     "c6": {
-      "version": "0.18.0-beta.51",
+      "version": "0.18.0-beta.52",
       "app": "app.bin",
-      "sha256": "82c54a27d436f3eee1a1f8d7ef3683cc35c0a783499bbafb0cb905bf9f48d471",
-      "bytes": 2262336,
+      "sha256": "99e391595d7fa3f602e8c6a41297cbce09ea17a3c4c083890e5af9e8d405ab5d",
+      "bytes": 2266304,
       "ota": false,
-      "signature": "ad6c89458a40c8b163fc4e36a936d4f45646f55394a40b52ebff277876f9b3ca11be641998abaea1800844fd61f02f1043370606464e72350a86b67314f79c08"
+      "signature": "07d3f66f0b823f903b62e53b5fa9b2a1b895c563d1a8f0043241596bb8439bd0e5d08c1dced394e3ff5e41cf9fb933aa374b9bae4963a90b2f2d60e34a0b6a0e"
     },
     "heltec-v3": {
       "version": "0.18.0-beta.39",
@@ -35,12 +35,12 @@
       "signature": "89b290e5d17510266625a08e79242c1cf32f78aec1a5848c5e9a34c81456c3fe9a17cc0764c3d8985687583d5a14821b2ac032324d08b1e93f3189f89175310e"
     },
     "tdisplay": {
-      "version": "0.18.0-beta.51",
+      "version": "0.18.0-beta.52",
       "app": "app.bin",
-      "sha256": "8f8720faba5647d097a8c920b43fba95a7bfc547a7b13e08a0791cd3419f5c99",
-      "bytes": 2309344,
+      "sha256": "1697ca88124e72c0fef5b6d6a7c1a1ee17bd4a927da90a93737c8a05e607af59",
+      "bytes": 2313984,
       "ota": false,
-      "signature": "dee3d1ac8fecd0d4d4a7612de23dcc7e6abda334c503cabd0fa753a11b04a5ce659ea49ec9eb1068b9413a0f238de9ac5cf75dba42f7aa43e4d8e441dd63df07"
+      "signature": "5e151ee01bf8a41db29f70be92d4afd4b41a38f11c8628d81495c74ae8abe6b6793dc3f58038c8355b6bc7b892f43e781a2f1aeb666862e9a18a45746baa7d0d"
     }
   }
 }
