@@ -47,7 +47,7 @@ vi.mock('./nip46-usb.js', () => ({
 vi.mock('./http.js', () => ({
   httpTransport: {
     on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
-    revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchSlots: vi.fn(),
+    revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchSlots: vi.fn(), clearClients: vi.fn(),
   },
   HttpTransport: class {},
 }))
@@ -115,7 +115,7 @@ vi.mock('./relay-transport.js', () => {
 
 import {
   abortNetworkConfig, device, syncIdentityMeta, IdentityCardSkipped, configureNetwork, configureNetworkRemotely, getNetworkConfig,
-  mgmtCreateClient, mgmtRevokeClient, mgmtUpdateClient, mgmtApproveSigning, canRepeatDisconnect, repeatDisconnect,
+  mgmtCreateClient, mgmtRevokeClient, mgmtRevokeAll, isRevokingAll, mgmtUpdateClient, mgmtApproveSigning, canRepeatDisconnect, repeatDisconnect,
   mgmtClientUri, connectRelay, disconnect, refreshRelayAudit,
   patchNetworkOverUsb, refreshUsbNetworkState, setOperatorOverUsb, scanWifi,
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
@@ -4800,6 +4800,145 @@ describe('a change the signer makes but cannot save', () => {
     await expect(mgmtRevokeClient(2, FP)).rejects.toThrow('no answer')
     expect(device.slots).toEqual([])
     expect(device.storageNotice).toBeNull()
+  })
+
+  describe('disconnecting every app', () => {
+    // Two identities with apps in the same slots. Work is on screen.
+    const [work, home] = [freshMaster(), freshMaster()]
+    const masters = [{ ...work.master, label: 'Work' }, { ...home.master, slot: 1, label: 'Home' }]
+    const appsOf = (label: string, key: string) => [1, 2, 3].map((slot) => ({
+      ...app(slot, `${label} ${slot}`, `${slot}${key}`.repeat(32)), current_pubkey: `${key}${slot}`.repeat(32),
+    }))
+    const [mine, theirs] = [appsOf('mine', 'a'), appsOf('theirs', 'b')]
+    /** What identified the identity and the app in each disconnect sent. */
+    let sent: unknown[][]
+    /** Answers to give before the signer says yes to the rest. */
+    let answers: { type: number; payload: Uint8Array }[]
+    /** What the owner does while the signer handles the first one. */
+    let meanwhile: () => void
+    const chooseHome = () => { forgetSlotsUnless(1); device.selectedSlot = 1; device.slots = [...theirs] }
+
+    type Mode = 'serial' | 'http' | 'relay'
+    const inFull: Record<Mode, unknown[][]> = {
+      serial: [[0, 3], [0, 2], [0, 1]],
+      http: [2, 1, 0].map((i) => [0, mine[i]!.slot_index, mine[i]!.current_pubkey]),
+      relay: [2, 1, 0].map((i) => [undefined, mine[i]!.slot_index, mine[i]!.secret_fingerprint]),
+    }
+
+    async function connect(mode: Mode) {
+      sent = []; answers = []; meanwhile = () => {}
+      const take = (...request: unknown[]) => { if (sent.push(request) === 1) meanwhile() }
+      serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array) => {
+        const { type, payload } = parseFrame(frame)!
+        if (type === FrameType.CONNSLOT_LIST) return { type: FrameType.CONNSLOT_LIST_RESP, payload: bytes(JSON.stringify(payload[0] ? theirs : mine)) }
+        if (type !== FrameType.CONNSLOT_REVOKE) return nack('')
+        take(payload[0], payload[1])
+        return answers.shift() ?? { type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('ok') }
+      })
+      vi.mocked(httpTransport.clearClients).mockReset().mockResolvedValue(nack(''))
+      vi.mocked(httpTransport.revokeSlot).mockReset().mockImplementation(async (...request) => { take(...request); return ACK })
+      vi.mocked(httpTransport.fetchSlots).mockReset().mockImplementation(async (master) => { device.slots = master ? theirs : mine })
+      if (mode === 'relay') {
+        resolveMock.mockResolvedValue(new Map())
+        relayRequestMock.mockImplementation(async (method: unknown, params: Record<string, unknown>, _timeout: unknown, target: unknown) => {
+          if (method === 'get_status') return { master_count: 2, master_npub_hex: work.pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+          if (method === 'get_network_config') return remoteNetworkResponse()
+          if (method === 'list_identities') return { identities: [work, home].map(({ pubHex }, slot) => ({ kind: 'master', slot, label: masters[slot]!.label, npub_hex: pubHex, addressed: slot === 0 })) }
+          if (method === 'list_clients') return { clients: target === home.pubHex ? theirs : mine }
+          if (method === 'revoke_client') {
+            take(target, params.slot_index, params.expected_secret_fingerprint)
+            const answer = answers.shift()
+            if (answer?.type === FrameType.NACK) throw new Error(new TextDecoder().decode(answer.payload))
+          }
+          return { ok: true }
+        })
+        await connectRelay(work.pubHex, ['wss://r.example'])
+      } else {
+        device.mode = mode; device.connected = true; device.bridgeAuthed = true
+        device.masters = masters
+      }
+      device.selectedSlot = 0
+      device.slots = [...mine]
+    }
+    beforeEach(() => { device.revokeAllStopped = null })
+    afterEach(async () => { if (device.mode === 'relay') await disconnect() })
+
+    it.each(['serial', 'http', 'relay'] as const)('%s: finishes on its own identity when another is chosen meanwhile', async (mode) => {
+      await connect(mode)
+      const running: boolean[] = []
+      meanwhile = () => { running.push(isRevokingAll()); chooseHome(); running.push(isRevokingAll()) }
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
+      expect(sent).toEqual(inFull[mode])
+      expect(device.selectedSlot).toBe(1)
+      // Shown for the identity it is about, and only until it is done.
+      device.selectedSlot = 0
+      expect([...running, isRevokingAll()]).toEqual([true, false, false])
+    })
+
+    it('WiFi: keeps naming an identity other than the one the session is addressed to', async () => {
+      await connect('relay')
+      chooseHome()
+      meanwhile = () => { forgetSlotsUnless(0); device.selectedSlot = 0; device.slots = [...mine] }
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
+      expect(sent).toEqual([2, 1, 0].map((i) => [home.pubHex, theirs[i]!.slot_index, theirs[i]!.secret_fingerprint]))
+    })
+
+    it('Pi: clears them all at once, or its own one by one if that is refused', async () => {
+      await connect('http')
+      vi.mocked(httpTransport.clearClients).mockResolvedValueOnce(ACK)
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
+      expect(sent).toEqual([])
+      vi.mocked(httpTransport.clearClients).mockImplementationOnce(async () => { chooseHome(); return nack('') })
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
+      expect(sent).toEqual(inFull.http)
+    })
+
+    it.each([
+      ['the connection', () => { device.connectionGeneration++ }],
+      ['the identity in its slot', () => { device.masters = [{ ...masters[1]!, slot: 0 }] }],
+    ])('sends nothing more once %s has changed, and says so', async (_what, change) => {
+      await connect('http')
+      vi.mocked(httpTransport.fetchSlots).mockImplementationOnce(async () => change())
+      const result = await mgmtRevokeAll()
+      expect(sent).toHaveLength(1)
+      expect(result).toMatch(/^Disconnected 1 of 3 apps from Work, then stopped: .* changed\. Check the app list/)
+      expect(device.revokeAllStopped).toEqual({ npub: masters[0]!.npub, message: result })
+    })
+
+    it('WiFi: what is left undone outlives the refresh that clears errors, until it is tried again', async () => {
+      await connect('relay')
+      answers = [ACK, nack('no answer from the signer')]
+      const result = await mgmtRevokeAll()
+      expect(result).toBe('Disconnected 1 of 3 apps from Work, then stopped: no answer from the signer')
+      device.error = 'an earlier error'
+      await refreshSlots()
+      expect(device.error).toBeNull()
+      expect(device.revokeAllStopped?.message).toBe(result)
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
+      expect(device.revokeAllStopped).toBeNull()
+    })
+
+    it('warns about the right app when the signer cannot save one', async () => {
+      await connect('serial')
+      meanwhile = chooseHome
+      answers = [{ type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('ok') }, nack(heldUntilRestart('pairing revocation'))]
+      const result = await mgmtRevokeAll()
+      expect(result).toBe('Disconnected 2 of 3 apps from Work, then stopped: The signer could not save everything.')
+      expect(device.revokeAllStopped?.message).toBe(result)
+      expect(device.storageNotice).toMatchObject({
+        npub: masters[0]!.npub, message: expect.stringMatching(/^mine 2 is disconnected for now/),
+        repeat: { slotIndex: 2, fingerprint: mine[1]!.secret_fingerprint },
+      })
+    })
+
+    it('does not say apps are left when only the last could not be saved', async () => {
+      await connect('serial')
+      const ok = { type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('ok') }
+      answers = [ok, ok, nack(heldUntilRestart('pairing revocation'))]
+      expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps, but the signer could not save everything.')
+      expect(device.revokeAllStopped).toBeNull()
+      expect(device.storageNotice?.message).toMatch(/^mine 1 is disconnected for now/)
+    })
   })
 
   describe('permission changes over a bridge', () => {
