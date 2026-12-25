@@ -66,6 +66,17 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   stay at the top of the screen, as its button prompts do, until you dismiss
   them, try again or disconnect. "Reconnect" after a USB error is offered in
   Advanced as well as on Home.
+- **Errors over a bridge stay too.** Sapwood checks a bridge every three
+  seconds. A check that failed replaced the reason a change had failed, and came
+  back after you dismissed it. It now has a line of its own, which goes when the
+  check works again. Sapwood also says when the signer has stopped answering the
+  bridge, as with its cable pulled, or the bridge is locked. It used to show the
+  old lists and say nothing, or say the signer had no identity when it had not
+  been able to read them.
+- **A lost bridge connection ends once.** Checks left hanging, as when the
+  bridge's computer sleeps, could disconnect you again after you had connected
+  again, and each log line could arrive twice. In Safari, Sapwood kept showing a
+  bridge that had stopped as connected.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

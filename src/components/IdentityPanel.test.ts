@@ -22,7 +22,7 @@ beforeEach(() => {
 
 afterEach(() => {
   device.error = null
-  device.relayStatusError = null
+  device.statusError = null
 })
 
 async function resync() {
@@ -37,9 +37,21 @@ it('WiFi: says the signer is not answering only when a status read failed', asyn
   device.error = 'refused'
   render(IdentityPanel)
   expect(screen.getByText('Loading identities over the relay…')).toBeTruthy()
-  device.relayStatusError = 'timeout waiting for device (get_status)'
+  device.statusError = 'timeout waiting for device (get_status)'
   expect(await screen.findByText(/the signer isn't answering/)).toBeTruthy()
   expect(screen.getByText('timeout waiting for device (get_status)')).toBeTruthy()
+})
+
+it('bridge: calls the signer empty only once its identities have been read', async () => {
+  device.mode = 'http'
+  device.masters = []
+  device.identitiesRead = false
+  render(IdentityPanel)
+  expect(screen.getByText('Reading this signer’s identities…')).toBeTruthy()
+  device.statusError = 'the signer is silent'
+  expect(await screen.findByText('The identities on this signer could not be read.')).toBeTruthy()
+  device.identitiesRead = true // and it is the app list that could not be
+  expect(await screen.findByText(/^No identities yet/)).toBeTruthy()
 })
 
 describe('IdentityPanel identity card sync', () => {

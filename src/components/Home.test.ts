@@ -16,7 +16,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', () => ({
   forgetSlotsUnless: vi.fn(),
-  device: { connected: true, mode: 'relay', error: null, relayStatusError: null, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
+  device: { connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
@@ -47,7 +47,7 @@ beforeEach(() => {
   ]
   ;(device as { slots: unknown[] }).slots = []
   device.error = null
-  device.relayStatusError = null
+  device.statusError = null
   vi.mocked(refreshSlots).mockClear()
   vi.mocked(mgmtApproveSigning).mockClear()
   vi.mocked(mgmtClientUri).mockClear()
@@ -311,7 +311,7 @@ describe('Home', () => {
     ['no answer', []],
   ])('says why WiFi went quiet, unless the error above says the same: %s', (error, shown) => {
     device.error = error
-    device.relayStatusError = 'no answer'
+    device.statusError = 'no answer'
     const { container } = render(Home)
     expect([...container.querySelectorAll('.home-error-msg')].map((el) => el.textContent)).toEqual(shown)
   })
@@ -328,8 +328,24 @@ describe('Home', () => {
   it('asks for a USB cable when there is no identity and no USB link', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'http'
+    device.identitiesRead = true
+    device.statusError = 'no app list' // which says nothing of the identities
     render(Home)
     expect(screen.getByText('This signer needs an identity')).toBeTruthy()
+  })
+
+  it.each([
+    ['are still being read', null, 1],
+    ['could not be read', 'the signer is silent', 0],
+  ])('does not call a signer empty when its identities %s', (_what, statusError, reading) => {
+    ;(device as { masters: unknown[] }).masters = []
+    ;(device as { mode: string }).mode = 'http'
+    device.identitiesRead = false
+    device.statusError = statusError
+    render(Home)
+    expect(screen.queryByText('This signer needs an identity')).toBeNull()
+    expect(screen.queryAllByText('Reading this signer’s identities…')).toHaveLength(reading)
+    expect(screen.getByText('Connected over a bridge')).toBeTruthy()
   })
 
   it('shows a reaching-over-internet state (not "needs an identity") while relay status is pending', () => {
@@ -346,7 +362,7 @@ describe('Home', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { relayStatus: unknown }).relayStatus = null
-    device.relayStatusError = 'timeout waiting for device (get_status)'
+    device.statusError = 'timeout waiting for device (get_status)'
     ;(device as { portInfo: string }).portInfo = 'npub1cc…cc · wss://relay.trotters.cc'
     ;(device as { operatorPub: string }).operatorPub = '1'.repeat(64)
     render(Home, { props: { onadvanced } })
@@ -366,7 +382,7 @@ describe('Home', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { relayStatus: unknown }).relayStatus = null
-    device.relayStatusError = 'timeout waiting for device (get_status)'
+    device.statusError = 'timeout waiting for device (get_status)'
     vi.mocked(reconnectRelay).mockImplementationOnce(async () => {
       device.mode = mode
       device.connected = mode === 'serial'

@@ -316,9 +316,9 @@
 
 <div class="home">
   <VaultUnlock />
-  {#if device.relayStatusError && device.relayStatusError !== device.error}
+  {#if device.statusError && device.statusError !== device.error}
     <div class="home-error" role="status">
-      <span class="home-error-msg">⚠ {device.relayStatusError}</span>
+      <span class="home-error-msg">⚠ {device.statusError}</span>
     </div>
   {/if}
 
@@ -374,7 +374,7 @@
       <button class="btn btn-danger btn-sm state-disconnect" onclick={() => disconnect()}>Disconnect</button>
     </section>
 
-  {:else if device.mode === 'relay' && !hasIdentity && device.relayStatus === null && !device.relayStatusError}
+  {:else if device.mode === 'relay' && !hasIdentity && device.relayStatus === null && !device.statusError}
     <!-- Relay websocket is up but the device hasn't answered get_status yet.
          Never show "needs an identity" here — a wifi signer in its relay loop
          always has an identity, so an empty list only ever means "no reply yet". -->
@@ -445,6 +445,8 @@
     </div>
     {#if device.mode === 'serial'}
       <FirstIdentity onadvanced={() => onadvanced?.()} ondone={() => refreshMasters()} />
+    {:else if device.mode === 'http' && !device.identitiesRead}
+      {#if !device.statusError}<p class="hint">Reading this signer’s identities…</p>{/if}
     {:else}
       <section class="card card--warn needs-usb">
         <h2 class="state-title amber">This signer needs an identity</h2>

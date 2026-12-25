@@ -186,7 +186,7 @@
 
   // A relay signer that stopped answering status polls: what's on screen may
   // be stale, and the global status card already offers Retry/Disconnect.
-  const statusLost = $derived(device.mode === 'relay' && device.relayStatus === null && !!device.relayStatusError)
+  const statusLost = $derived(device.mode === 'relay' && device.relayStatus === null && !!device.statusError)
 
   // Quiet logging: warnings only, which also calms activity LEDs wired to the
   // log UART (the T-Display's blue light flashes with every log line).

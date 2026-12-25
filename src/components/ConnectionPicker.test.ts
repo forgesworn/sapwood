@@ -9,7 +9,7 @@ import { connectRelay, device } from '../lib/device.svelte.js'
 const HEX = 'd'.repeat(64)
 
 vi.mock('../lib/device.svelte.js', () => ({
-  device: { connected: false, mode: 'none', error: null, relayStatusError: null, portInfo: '' },
+  device: { connected: false, mode: 'none', error: null, statusError: null, portInfo: '' },
   connectSerial: vi.fn().mockResolvedValue(undefined),
   connectHttp: vi.fn().mockResolvedValue(undefined),
   connectRelay: vi.fn().mockResolvedValue(undefined),
@@ -41,7 +41,7 @@ beforeEach(() => {
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).connected = false
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).mode = 'none'
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).error = null
-  device.relayStatusError = null
+  device.statusError = null
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).portInfo = ''
 })
 
@@ -54,7 +54,7 @@ describe('ConnectionPicker', () => {
     device.connected = true
     device.mode = 'relay'
     device.error = error
-    device.relayStatusError = 'no answer'
+    device.statusError = 'no answer'
     const { container } = render(ConnectionPicker)
     expect([...container.querySelectorAll('.error-text.error')].map((el) => el.textContent)).toEqual(shown)
   })

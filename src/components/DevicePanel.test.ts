@@ -19,7 +19,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     return () => { notify = () => {} }
   })
   const state: Record<string, unknown> = {
-    connected: true, mode: 'relay', error: null, relayStatusError: null, masters: [], slots: [],
+    connected: true, mode: 'relay', error: null, statusError: null, masters: [], slots: [],
     relayStatus: null, bridgeAuthed: false, connectionGeneration: 0,
     vaultRelayTarget: null, vaultUnlockRequest: null, vaultReconnect: null,
   }
@@ -69,7 +69,7 @@ beforeEach(() => {
   ;(device as { mode: string }).mode = 'relay'
   ;(device as { relayStatus: unknown }).relayStatus = null
   device.error = null
-  device.relayStatusError = null
+  device.statusError = null
   vi.mocked(serialTransport.sendAndReceive).mockReset()
 })
 
@@ -92,7 +92,7 @@ describe('DevicePanel errors on WiFi', () => {
     device.error = 'refused'
     render(DevicePanel)
     expect(screen.queryByText(/stopped answering over WiFi/)).toBeNull()
-    device.relayStatusError = 'timeout waiting for device (get_status)'
+    device.statusError = 'timeout waiting for device (get_status)'
     expect(await screen.findByText(/stopped answering over WiFi/)).toBeTruthy()
   })
 })

@@ -1,7 +1,7 @@
 // HTTP transport tests with mocked fetch.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { HttpTransport } from './http.js'
+import { HttpTransport, type HttpEvent } from './http.js'
 import { SlotCreateError } from './slot-create-error.js'
 import { slotListRefusal } from './frame.js'
 
@@ -316,25 +316,170 @@ describe('HttpTransport', () => {
         expect((await transport.createSlot(0, 'app')).slot_index).toBe(2)
       })
 
-      it('fetchSlots: a 422 raises the same words as USB, an older 500 behaves as before, success emits the list', async () => {
+      it('fetchSlots: a 422 raises the same words as USB, success emits the list', async () => {
         const events: Array<{ kind: string; message?: string; frame?: { type: number } }> = []
         transport.on((e) => events.push(e as never))
         mockFetch.mockResolvedValueOnce(refused('slot list too large'))
         await transport.fetchSlots(0)
-        expect(events).toEqual([{ kind: 'error', message: slotListRefusal(new TextEncoder().encode('slot list too large')) }])
+        expect(events).toEqual([{ kind: 'read-failed', masterSlot: 0, message: slotListRefusal(new TextEncoder().encode('slot list too large')) }])
         expect(events[0]!.message).toMatch(/too large to send over USB/)
         events.length = 0
         mockFetch.mockResolvedValueOnce(refused('bad slot list cursor'))
         await transport.fetchSlots(0)
         expect(events[0]!.message).toMatch(/did not understand/)
         events.length = 0
-        mockFetch.mockResolvedValueOnce(older())
-        await transport.fetchSlots(0)
-        expect(events.map((e) => e.kind)).toEqual(['frame']) // as today: the body is handed on as a 0x43 frame
-        events.length = 0
         mockFetch.mockResolvedValueOnce(jsonResponse([]))
         await transport.fetchSlots(0)
         expect(events.map((e) => e.frame?.type)).toEqual([0x43])
+      })
+    })
+
+    describe('reading the lists', () => {
+      let transport: HttpTransport
+      let events: HttpEvent[]
+      const open = async () => {
+        mockFetch.mockReset().mockResolvedValueOnce(jsonResponse({ tier: 'hard' }))
+        await transport.connect('bridge:3100')
+        events = []
+      }
+      beforeEach(async () => {
+        transport = new HttpTransport()
+        transport.on((e) => events.push(e))
+        await open()
+      })
+      const LISTS: [string, () => Promise<void>, number | undefined][] = [
+        ['identities', () => transport.fetchStatus(), undefined],
+        ['apps', () => transport.fetchSlots(1), 1],
+      ]
+
+      it.each(LISTS)('says when the signer has stopped answering the bridge: %s', async (_list, read, masterSlot) => {
+        // heartwoodd says 504 once, then 503 until it is restarted, or 500 with the cable out.
+        for (const [status, error] of [
+          [504, 'device did not respond'],
+          [503, 'device serial session is out of sync after a timeout; restart heartwoodd to reconnect'],
+          [500, 'serial write failed: Input/output error (os error 5)'],
+        ] as const) {
+          mockFetch.mockResolvedValueOnce(jsonResponse({ error }, status))
+          await read()
+        }
+        const silent = { kind: 'read-failed', masterSlot, message: expect.stringMatching(/^The signer has stopped answering the bridge.*Check its cable, restart the bridge program/) }
+        expect(events).toEqual([silent, silent, silent])
+        expect(transport.connected).toBe(true)
+      })
+
+      it.each(LISTS)('says a locked bridge is locked, and not to unlock it in Sapwood: %s', async (_list, read, masterSlot) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'daemon is locked -- unlock via Sapwood' }, 503))
+        await read()
+        expect(events).toEqual([{ kind: 'read-failed', masterSlot, message: 'The bridge is locked. It needs its passphrase, which Sapwood cannot send.' }])
+      })
+
+      it.each(LISTS)('gives the bridge its own words for any other fault: %s', async (_list, read, masterSlot) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'ESP32 sent NACK' }, 500))
+        await read()
+        mockFetch.mockResolvedValueOnce(new Response('<h1>Bad Gateway</h1>', { status: 502 })) // from a proxy in front of it
+        await read()
+        expect(events).toEqual(['ESP32 sent NACK', 'HTTP 502'].map((why) => (
+          { kind: 'read-failed', masterSlot, message: `The bridge could not read the signer: ${why}.` })))
+      })
+
+      it.each(LISTS)('says nothing, and shows no list, for what passes or is told elsewhere: %s', async (_list, read) => {
+        for (const status of [423, 401, 404]) {
+          mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'why' }, status))
+          await read()
+        }
+        expect(events).toEqual([{ kind: 'auth-required', rejected: false }])
+      })
+
+      it.each([
+        ['Chromium', 'Failed to fetch'], ['Safari', 'Load failed'], ['Firefox', 'NetworkError when attempting to fetch resource.'],
+      ])('ends the session when the bridge cannot be reached, as %s puts it', async (_browser, words) => {
+        mockFetch.mockRejectedValueOnce(new TypeError(words))
+        await transport.fetchSlots(1)
+        expect(events).toEqual([
+          // Of no identity in particular: another may be selected by now.
+          { kind: 'read-failed', message: 'The bridge stopped answering. Check that it is running, then connect again.' },
+          { kind: 'disconnected' },
+        ])
+        expect(transport.connected).toBe(false)
+      })
+
+      it('drops what a read comes to after its session has ended', async () => {
+        const held: { fail: () => void; answer: () => void }[] = []
+        mockFetch.mockImplementation(() => new Promise((resolve, reject) => {
+          held.push({ fail: () => reject(new TypeError('Failed to fetch')), answer: () => resolve(jsonResponse([])) })
+        }))
+        const reads = [transport.fetchStatus(), transport.fetchSlots(0), transport.fetchSlots(0), transport.fetchSlots(0)]
+        held[0]!.fail()
+        await reads[0]
+        held[1]!.fail()
+        await reads[1]
+        expect(events.map((e) => e.kind)).toEqual(['read-failed', 'disconnected'])
+
+        await open()
+        held[2]!.fail()
+        held[3]!.answer()
+        await Promise.all(reads)
+        expect(events).toEqual([])
+        expect(transport.connected).toBe(true)
+      })
+
+      it('keeps a newer token when an ended session is told its own is wrong', async () => {
+        transport.setToken('old')
+        let refuse = () => {}
+        mockFetch.mockImplementationOnce(() => new Promise((resolve) => { refuse = () => resolve(jsonResponse({}, 401)) }))
+        const late = transport.fetchStatus()
+        await transport.disconnect()
+        await open()
+        transport.setToken('new')
+        refuse()
+        await late
+        expect(events).toEqual([])
+        mockFetch.mockResolvedValueOnce(jsonResponse({ masters: [] }))
+        await transport.fetchStatus()
+        expect(mockFetch.mock.lastCall![1].headers).toEqual({ Authorization: 'Bearer new' })
+      })
+
+      it('keeps one log socket open, and none from an earlier session', async () => {
+        vi.useFakeTimers()
+        try {
+          const sockets: { open: boolean; close: () => void }[] = []
+          const openSockets = () => sockets.map((s) => s.open)
+          vi.stubGlobal('WebSocket', class {
+            onclose = () => {}
+            open = true
+            constructor() { sockets.push(this) }
+            close() {
+              if (!this.open) return // as a browser's: it closes once
+              this.open = false
+              this.onclose()
+            }
+          })
+          await open()
+          mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+          await transport.fetchStatus()
+          expect(openSockets()).toEqual([false])
+          await open()
+          await open() // again, without disconnecting
+          vi.advanceTimersByTime(5000)
+          expect(openSockets()).toEqual([false, false, true])
+
+          sockets[2]!.close() // by the bridge
+          vi.advanceTimersByTime(5000)
+          expect(openSockets()).toEqual([false, false, false, true])
+
+          sockets[3]!.close()
+          await open() // before the retry is due
+          vi.advanceTimersByTime(5000)
+          expect(openSockets()).toEqual([false, false, false, false, true])
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('ends the session when connecting again fails', async () => {
+        mockFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+        await expect(transport.connect('bridge:3100')).rejects.toThrow()
+        expect(events.map((e) => e.kind)).toEqual(['error', 'disconnected'])
       })
     })
 
