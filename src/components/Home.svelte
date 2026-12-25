@@ -97,6 +97,7 @@
 
   async function approve(slot: ConnectSlot) {
     busySlot = slot.slot_index
+    device.error = null
     try { await mgmtApproveSigning(slot.slot_index, slot.secret_fingerprint) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Approve failed' }
     finally { busySlot = null }
@@ -104,6 +105,7 @@
 
   async function revoke(slot: ConnectSlot) {
     busySlot = slot.slot_index
+    device.error = null
     try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Disconnect failed' }
     finally { busySlot = null }
@@ -111,6 +113,7 @@
 
   async function updatePermissions(slot: ConnectSlot, kinds: number[] | null) {
     updatingSlot = slot.slot_index
+    device.error = null
     try { await mgmtUpdateClient(slot.slot_index, { allowed_kinds: kinds ?? [] }, slot.secret_fingerprint) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Update failed' }
     finally { updatingSlot = null }
@@ -121,6 +124,7 @@
   // button-gate a stream of decryptions), so a DM-reading app needs this on.
   async function setAuto(slot: ConnectSlot, auto: boolean) {
     updatingSlot = slot.slot_index
+    device.error = null
     try { await mgmtUpdateClient(slot.slot_index, { auto_approve: auto }, slot.secret_fingerprint) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Update failed' }
     finally { updatingSlot = null }

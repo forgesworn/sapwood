@@ -262,6 +262,7 @@
   async function handleApprove(slot: ConnectSlot) {
     if (reviewBusy) return
     approvingSlot = slot.slot_index
+    device.error = null
     try { await mgmtApproveSigning(slot.slot_index, slot.secret_fingerprint) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Approve failed' }
     finally { approvingSlot = null }
@@ -270,6 +271,7 @@
   async function handleRevoke(slot: ConnectSlot) {
     if (reviewBusy) return
     revokingSlot = slot.slot_index
+    device.error = null
     try {
       await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
     } catch (e) {

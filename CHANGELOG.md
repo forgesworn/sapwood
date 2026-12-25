@@ -47,7 +47,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   the same goes for narrower permissions and withdrawn consent.
 - **"Disconnect all apps" over a bridge disconnects them.** Every bridge but the
   Pi's was sent nothing, and Sapwood reported success. A single refused
-  disconnect over a bridge is now reported too.
+  disconnect over a bridge is now reported too, and it is no longer called
+  refused when the signer was busy or never answered. Trying again clears the
+  last error.
+- **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
+  place in the list, which shifts when another app is approved or removed, so a
+  list that had moved could cut off the wrong one.
 - **Permission changes over a bridge say what the signer did.** The Apps page
   ignored the answer, so a refusal, a busy signer or a lost connection looked
   like success. It now gives the reason, warns about a change the signer made

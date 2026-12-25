@@ -4774,6 +4774,32 @@ describe('a change the signer makes but cannot save', () => {
     expect(device.storageNotice?.message).toMatch(/^gossip is disconnected, but the bridge did not say/)
     expect(await revoke(FrameType.ACK, '', [])).toBe(true)
     expect(device.storageNotice).toBeNull()
+    expect(httpTransport.revokeSlot).toHaveBeenLastCalledWith(0, 2, CLIENT)
+  })
+
+  it('bridge: does not read another identity’s list, or a new connection’s, as a disconnect', async () => {
+    const refuseAfter = (moved: () => void) => {
+      device.mode = 'http'; device.connected = true; device.selectedSlot = 0
+      device.masters = [freshMaster().master]
+      device.slots = [app(2, 'gossip')]
+      vi.mocked(httpTransport.revokeSlot).mockImplementationOnce(async () => { moved(); return nack('') })
+      vi.mocked(httpTransport.fetchSlots).mockImplementation(async () => { device.slots = [] })
+      return mgmtRevokeClient(2, FP)
+    }
+    await expect(refuseAfter(() => { device.selectedSlot = 1 })).rejects.toThrow('The signer did not disconnect the app.')
+    await expect(refuseAfter(() => { device.connectionGeneration++ })).rejects.toThrow(/connection changed/)
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('bridge: a disconnect whose answer never came shows what the signer holds now', async () => {
+    device.mode = 'http'; device.connected = true; device.selectedSlot = 0
+    device.masters = [freshMaster().master]
+    device.slots = [app(2, 'gossip')]
+    vi.mocked(httpTransport.revokeSlot).mockRejectedValueOnce(new Error('no answer'))
+    vi.mocked(httpTransport.fetchSlots).mockImplementation(async () => { device.slots = [] })
+    await expect(mgmtRevokeClient(2, FP)).rejects.toThrow('no answer')
+    expect(device.slots).toEqual([])
+    expect(device.storageNotice).toBeNull()
   })
 
   describe('permission changes over a bridge', () => {

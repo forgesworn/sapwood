@@ -193,8 +193,8 @@ describe('HttpTransport', () => {
       )
     })
 
-    it('revokeSlot returns NACK on 409', async () => {
-      mockFetch.mockResolvedValueOnce(new Response('not found', { status: 409 }))
+    it('revokeSlot returns NACK when an older bridge passes on a refusal', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'ESP32 sent NACK' }, 502))
 
       const frame = await transport.revokeSlot(0, 4)
       expect(frame.type).toBe(0x15) // NACK
@@ -216,15 +216,13 @@ describe('HttpTransport', () => {
       expect(result.uptime_secs).toBe(3600)
     })
 
-    it('returns synthetic 423 response on busy', async () => {
-      // The internal fetch wrapper intercepts 423 and returns a dummy response
-      // rather than throwing -- callers silently skip busy responses.
+    it('a list read skips a busy signer without a word', async () => {
+      // The next poll reads the list again.
       mockFetch.mockResolvedValueOnce(new Response('busy', { status: 423 }))
-
-      const frame = await transport.revokeSlot(0, 5)
-      // 423 is caught by the internal wrapper and returns a synthetic {} response,
-      // which is then treated as !res.ok -> NACK.
-      expect([0x06, 0x15]).toContain(frame.type)
+      const events: unknown[] = []
+      transport.on((e) => events.push(e))
+      await transport.fetchSlots(0)
+      expect(events).toEqual([])
     })
 
     describe('board refusals through heartwoodd', () => {
@@ -263,15 +261,17 @@ describe('HttpTransport', () => {
       })
 
       it.each<[string, () => Promise<Response>, RegExp]>([
-        ['is busy', async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423), /busy with another request, so nothing was changed/],
+        ['is busy', async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423), /busy with another request, so it did not get this one/],
         ['does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer did not answer, so the change may or may not have been made/],
         ['is cut off', async () => { throw new TypeError('Failed to fetch') }, /^The connection to the bridge was lost, so the change may or may not have been made/],
         ['is never asked', async () => jsonResponse({ error: 'daemon is locked -- unlock via Sapwood' }, 503), /could not confirm the change: daemon is locked/],
         ['does not hold the app', async () => jsonResponse({ error: 'slot not found' }, 500), /could not confirm the change: slot not found/],
         ['is behind a token', async () => new Response('', { status: 401 }), /could not confirm the change: HTTP 401/],
-      ])('updateSlot: does not call it a refusal when the signer %s', async (_when, reply, message) => {
+      ])('an app change is not called refused when the signer %s', async (_when, reply, message) => {
         mockFetch.mockImplementationOnce(reply)
         await expect(transport.updateSlot(0, 1, { allowed_kinds: [1] })).rejects.toThrow(message)
+        mockFetch.mockImplementationOnce(reply)
+        await expect(transport.revokeSlot(0, 1)).rejects.toThrow(message)
       })
 
       it('updateSlot: refuses a field heartwoodd would drop and still answer yes to', async () => {
@@ -358,19 +358,19 @@ describe('HttpTransport', () => {
     const APP = 'cd'.repeat(32), EARLIER = 'ab'.repeat(32)
     let transport: HttpTransport
     let approved: Record<string, object>
-    let approve: () => Response
+    let answer: () => Response
     let sent: unknown[]
 
     beforeEach(async () => {
       approved = { [APP]: { label: 'gossip', allowedKinds: [1, 7] } }
-      approve = () => jsonResponse({ status: 'approved' })
+      answer = () => jsonResponse({ status: 'approved' })
       sent = []
       mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
         if (url.endsWith('/api/info')) return new Response('', { status: 404 })
         if (url.endsWith('/clients')) return jsonResponse({ approved, pending: {} })
-        if (!url.endsWith('/clients/approve')) return jsonResponse({ mode: 'bunker' })
+        if (!/\/clients\/(approve|revoke)$/.test(url)) return jsonResponse({ mode: 'bunker' })
         sent.push(JSON.parse(String(init?.body)))
-        return approve()
+        return answer()
       })
       transport = new HttpTransport()
       await transport.connect('pi:3100')
@@ -396,14 +396,17 @@ describe('HttpTransport', () => {
       approved = { [EARLIER]: { label: 'newcomer' }, ...approved }
       await transport.updateSlot(0, 0, { allowed_kinds: [1] }, APP)
       expect(sent).toEqual([{ pubkey: APP, label: 'gossip', allowed_kinds: [1] }])
+      expect((await transport.revokeSlot(0, 0, APP)).type).toBe(0x06)
+      expect(sent[1]).toEqual({ pubkey: APP })
     })
 
     it('says so when it cannot make the change', async () => {
       await expect(transport.updateSlot(0, 0, { auto_approve: false }, APP)).rejects.toThrow(/does not support that change, so nothing was changed/)
       await expect(transport.updateSlot(0, 0, { label: 'x' }, EARLIER)).rejects.toThrow(/no longer lists this app, so nothing was changed/)
       expect(sent).toEqual([])
-      approve = () => jsonResponse({ error: 'failed to save client list' }, 500)
+      answer = () => jsonResponse({ error: 'failed to save client list' }, 500)
       await expect(transport.updateSlot(0, 0, { label: 'x' }, APP)).rejects.toThrow(/could not confirm the change: failed to save client list/)
+      await expect(transport.revokeSlot(0, 0, APP)).rejects.toThrow(/could not confirm the change: failed to save client list/)
     })
   })
 
