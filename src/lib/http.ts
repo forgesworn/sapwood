@@ -602,33 +602,11 @@ export class HttpTransport {
     return res.json()
   }
 
-  async revokeSlot(masterSlot: number, slotIndex: number): Promise<Frame> {
-    if (this.heartwooddMode) {
-      const res = await this.fetch(`/api/slots/${masterSlot}/${slotIndex}`, { method: 'DELETE' })
-      if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
-      return this.nackWith(await this.refusalReason(res))
-    }
-    if (this.piMode) {
-      // In Pi mode, slotIndex is the index into the approved clients list.
-      // We need the pubkey to revoke. Fetch clients first, then revoke by pubkey.
-      const inst = this.instanceForSlot(masterSlot)
-      const listRes = await this.apiFetch(`${this.baseUrl}/api/instance/${inst}/clients`)
-      if (!listRes.ok) return { type: FrameType.NACK as FrameTypeValue, payload: new Uint8Array(0) }
-      const data = await listRes.json()
-      const pubkeys = Object.keys(data.approved ?? {})
-      const pubkey = pubkeys[slotIndex]
-      if (!pubkey) return { type: FrameType.NACK as FrameTypeValue, payload: new Uint8Array(0) }
-      const res = await this.apiFetch(`${this.baseUrl}/api/instance/${inst}/clients/revoke`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pubkey }),
-      })
-      const type = res.ok ? FrameType.ACK : FrameType.NACK
-      return { type: type as FrameTypeValue, payload: new Uint8Array(0) }
-    }
-    const res = await this.fetch(`/api/slots/${masterSlot}/${slotIndex}`, { method: 'DELETE' })
-    const type = res.ok ? FrameType.ACK : FrameType.NACK
-    return { type: type as FrameTypeValue, payload: new Uint8Array(0) }
+  /** Disconnect an app. Answers, and takes `pubkey`, as `updateSlot` does. */
+  async revokeSlot(masterSlot: number, slotIndex: number, pubkey?: string | null): Promise<Frame> {
+    return this.appChangeReply(this.piMode
+      ? await this.changePiApp('revoke', masterSlot, slotIndex, pubkey)
+      : await this.sendAppChange('DELETE', `/api/slots/${masterSlot}/${slotIndex}`))
   }
 
   /** Clear all approved and pending clients for a Pi instance. Not used in heartwooddMode. */
@@ -674,11 +652,21 @@ export class HttpTransport {
     if (Object.keys(changes).some((field) => !fields.includes(field))) {
       throw new Error('This bridge does not support that change, so nothing was changed.')
     }
-    const res = this.piMode
-      ? await this.reapprovePiApp(masterSlot, slotIndex, changes, pubkey)
-      : await this.sendAppChange('PUT', `/api/slots/${masterSlot}/${slotIndex}`, changes)
+    if (!this.piMode) return this.appChangeReply(await this.sendAppChange('PUT', `/api/slots/${masterSlot}/${slotIndex}`, changes))
+    // A Pi changes an app by approving it again, which replaces its whole
+    // record, and an app with no kind list may sign every kind. So what is not
+    // changing is sent back as it was.
+    return this.appChangeReply(await this.changePiApp('approve', masterSlot, slotIndex, pubkey, (app) => {
+      // Sapwood asks for every kind with an empty list. A Pi reads that as none.
+      const all = Array.isArray(changes.allowed_kinds) && changes.allowed_kinds.length === 0
+      const kinds = all ? undefined : changes.allowed_kinds ?? app.allowedKinds ?? app.allowed_kinds
+      return { label: changes.label ?? app.label, allowed_kinds: kinds ?? undefined }
+    }))
+  }
+
+  private async appChangeReply(res: Response): Promise<Frame> {
     if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
-    if (res.status === 423) throw new Error('The signer is busy with another request, so nothing was changed. Try again in a moment.')
+    if (res.status === 423) throw new Error('The signer is busy with another request, so it did not get this one. Try again in a moment.')
     if (res.status === 504) throw new Error('The signer did not answer, so the change may or may not have been made. Restart the bridge program on the computer it runs on, then check the app list.')
     const body = await res.json().catch(() => null) as { error?: unknown } | null
     const why = typeof body?.error === 'string' ? body.error : ''
@@ -689,9 +677,10 @@ export class HttpTransport {
     throw new Error(`The bridge could not confirm the change: ${why || `HTTP ${res.status}`}. Check the app list before trying again.`)
   }
 
-  private async sendAppChange(method: string, path: string, body: unknown): Promise<Response> {
+  private async sendAppChange(method: string, path: string, body?: unknown): Promise<Response> {
     try {
-      return await this.fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      return await this.fetch(path, body === undefined ? { method }
+        : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     } catch (e) {
       // `fetch` fails with a TypeError when the connection does, which may be
       // after the bridge took the request.
@@ -701,10 +690,11 @@ export class HttpTransport {
     }
   }
 
-  /** A Pi changes an app by approving it again, which replaces its whole
-   *  record, and an app with no kind list may sign every kind. So what is not
-   *  changing is sent back as it was. */
-  private async reapprovePiApp(masterSlot: number, slotIndex: number, changes: Record<string, unknown>, pubkey?: string | null): Promise<Response> {
+  /** Find an app in a Pi's list, then send the change with its key. */
+  private async changePiApp(
+    action: 'approve' | 'revoke', masterSlot: number, slotIndex: number, pubkey?: string | null,
+    fields: (app: Record<string, unknown>) => object = () => ({}),
+  ): Promise<Response> {
     const clients = `/api/instance/${this.instanceForSlot(masterSlot)}/clients`
     const list = await this.fetch(clients)
     if (!list.ok) return list
@@ -712,10 +702,7 @@ export class HttpTransport {
     const key = pubkey ?? Object.keys(approved)[slotIndex]
     const app = key ? approved[key] : undefined
     if (!app) throw new Error('The bridge no longer lists this app, so nothing was changed.')
-    // Sapwood asks for every kind with an empty list. A Pi reads that as none.
-    const all = Array.isArray(changes.allowed_kinds) && changes.allowed_kinds.length === 0
-    const kinds = all ? undefined : changes.allowed_kinds ?? app.allowedKinds ?? app.allowed_kinds
-    return this.sendAppChange('POST', `${clients}/approve`, { pubkey: key, label: changes.label ?? app.label, allowed_kinds: kinds ?? undefined })
+    return this.sendAppChange('POST', `${clients}/${action}`, { pubkey: key, ...fields(app) })
   }
 
   /** Fetch connect slots (Pi mode) — returns array of { label, secret, bunker_uri, clients }. */

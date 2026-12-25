@@ -4231,10 +4231,13 @@ export async function serialRevokeClient(
 
 /** Revoke a client slot over a bridge. False as for `serialRevokeClient`. */
 async function httpRevokeClient(slotIndex: number): Promise<boolean> {
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
   const app = listedApp(slotIndex)
-  const listed = () => device.slots.some((s) => s.slot_index === slotIndex)
-  const wasListed = listed()
-  const resp = await httpTransport.revokeSlot(device.selectedSlot, slotIndex)
+  const listed = () => device.slots.find((s) => s.slot_index === slotIndex)
+  const before = listed()
+  const resp = await sendOverBridge(() => httpTransport.revokeSlot(master, slotIndex, before?.current_pubkey))
+  assertSameConnection(generation)
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
   const noted = !saved && noteUnsaved(reason, app.npub, `${app.label} is disconnected`, app)
@@ -4242,7 +4245,8 @@ async function httpRevokeClient(slotIndex: number): Promise<boolean> {
   await refreshSlots()
   if (!saved && !noted) {
     // An app that has left the list is off all the same.
-    if (reason || !wasListed || listed()) throw disconnectRefused(reason)
+    const sameList = device.connectionGeneration === generation && device.selectedSlot === master
+    if (reason || !sameList || !before || listed()) throw disconnectRefused(reason)
     noteUnexplained(app.npub, `${app.label} is disconnected`, app)
   }
   return saved
@@ -4257,16 +4261,8 @@ async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promi
   const asAsked = (slot?: ConnectSlot) => !!slot && Object.entries(changes)
     .every(([field, value]) => JSON.stringify(slot[field as keyof ClientUpdate]) === JSON.stringify(value))
   const before = listed()
-  let resp: Frame
-  try {
-    resp = await whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), () =>
-      httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey))
-  } catch (error) {
-    // The signer may have made the change, so read what it holds now. If the
-    // bridge has gone, that also keeps the read's own error from hiding this one.
-    await refreshSlots()
-    throw error
-  }
+  const resp = await sendOverBridge(() => whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), () =>
+    httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey)))
   assertSameConnection(generation)
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
@@ -4282,6 +4278,18 @@ async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promi
     noteUnexplained(app.npub, change)
   }
   return saved
+}
+
+/** A change that fails without the signer's answer may still have been made, so
+ *  read what it holds now. If the bridge has gone, that also keeps the read's
+ *  own error from hiding this one. */
+async function sendOverBridge(send: () => Promise<Frame>): Promise<Frame> {
+  try {
+    return await send()
+  } catch (error) {
+    await refreshSlots()
+    throw error
+  }
 }
 
 /** Older bridges keep the signer's reason to themselves, so only the app list

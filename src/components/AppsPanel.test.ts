@@ -326,6 +326,21 @@ describe('AppsPanel app changes over a bridge', () => {
     expect(device.error).toBe(HOLD_MISSED)
   })
 
+  it('a disconnect that works clears the refusal before it', async () => {
+    vi.mocked(mgmtRevokeClient).mockRejectedValueOnce(new Error('The signer did not disconnect the app.')).mockResolvedValueOnce(true)
+    render(AppsPanel)
+    const disconnect = async () => {
+      await fireEvent.click(screen.getByText('Disconnect'))
+      await fireEvent.click(screen.getByText('Yes, disconnect'))
+    }
+    await disconnect()
+    await waitFor(() => expect(device.error).toBe('The signer did not disconnect the app.'))
+    await waitFor(() => expect(screen.getByText('Disconnect')).toBeTruthy())
+    await disconnect()
+    expect(mgmtRevokeClient).toHaveBeenCalledTimes(2)
+    expect(device.error).toBeNull()
+  })
+
   it('says so when the bridge does not approve a waiting app', async () => {
     device.slots = []
     device.pendingClients = [{ pubkey: 'b'.repeat(64), firstSeen: '', lastSeen: '', attempts: 1 }]

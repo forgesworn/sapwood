@@ -277,6 +277,30 @@ describe('Home', () => {
     expect(screen.queryByText('Back up your operator key')).toBeNull()
   })
 
+  it.each([
+    ['Disconnect', 'Yes, disconnect', mgmtRevokeClient],
+    ['Ask each time', null, mgmtUpdateClient],
+  ])('a retry of "%s" clears the error before it', async (label, confirm, change) => {
+    ;(device as { mode: string }).mode = 'relay'
+    ;(device as { slots: unknown[] }).slots = [
+      { slot_index: 2, label: 'Coracle', current_pubkey: 'b'.repeat(64), allowed_methods: [], allowed_kinds: [], auto_approve: true, signing_approved: true, secret_fingerprint: FINGERPRINT },
+    ]
+    device.error = null
+    vi.mocked(change).mockRejectedValueOnce(new Error('refused'))
+    const { container } = render(Home)
+    // The signer card has a Disconnect of its own.
+    const row = within(container.querySelector<HTMLElement>('.app-card')!)
+    const attempt = async () => {
+      await fireEvent.click(await row.findByText(label))
+      if (confirm) await fireEvent.click(row.getByText(confirm))
+    }
+    await attempt()
+    await waitFor(() => expect(device.error).toBe('refused'))
+    await attempt()
+    expect(change).toHaveBeenCalledTimes(2)
+    expect(device.error).toBeNull()
+  })
+
   it('leads with guided setup when the device has no identity yet (over USB)', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'serial'
