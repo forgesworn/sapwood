@@ -306,23 +306,14 @@ describe('Home', () => {
   })
 
   it.each([
-    ['refused', 'no answer', ['⚠ refused', '⚠ no answer']],
-    ['no answer', 'no answer', ['⚠ no answer']],
-    [null, 'no answer', ['⚠ no answer']],
-    ['refused', null, ['⚠ refused']],
-  ])('shows what failed and why WiFi went quiet, the same words once: %s, %s', (error, relayStatusError, shown) => {
+    [null, ['⚠ no answer']],
+    ['refused', ['⚠ no answer']],
+    ['no answer', []],
+  ])('says why WiFi went quiet, unless the error above says the same: %s', (error, shown) => {
     device.error = error
-    device.relayStatusError = relayStatusError
+    device.relayStatusError = 'no answer'
     const { container } = render(Home)
     expect([...container.querySelectorAll('.home-error-msg')].map((el) => el.textContent)).toEqual(shown)
-  })
-
-  it('lets an error be dismissed, but not a signer that went quiet', async () => {
-    device.error = 'refused'
-    device.relayStatusError = 'no answer'
-    render(Home)
-    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
-    expect([device.error, device.relayStatusError]).toEqual([null, 'no answer'])
   })
 
   it('leads with guided setup when the device has no identity yet (over USB)', () => {

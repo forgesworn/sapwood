@@ -61,6 +61,11 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   signer also stops answering, that is shown as well, not in its place. When
   "Retry connection" fails, Sapwood says why. Errors over USB and a bridge can
   be dismissed too.
+- **Errors show where you can see them.** They were only at the top of the page,
+  out of sight of a button further down. While a signer is connected they now
+  stay at the top of the screen, as its button prompts do, until you dismiss
+  them, try again or disconnect. "Reconnect" after a USB error is offered in
+  Advanced as well as on Home.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

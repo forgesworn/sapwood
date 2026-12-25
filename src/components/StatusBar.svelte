@@ -21,8 +21,6 @@
       <span class="stat">{device.bridgeInfo.mode}</span>
     {/if}
   </div>
-{:else if device.connected && (device.error ?? device.relayStatusError)}
-  <div class="card card--warn status-error">⚠ {device.error ?? device.relayStatusError}</div>
 {/if}
 
 <style>
@@ -36,12 +34,6 @@
 
   .stat { color: var(--text-dim); }
 
-  .status-error {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.85rem;
-    color: var(--amber);
-    word-break: break-word;
-  }
   .dot {
     width: 4px;
     height: 4px;

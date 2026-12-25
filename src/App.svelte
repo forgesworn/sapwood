@@ -1,5 +1,6 @@
 <script lang="ts">
   import UsbHandover from './components/UsbHandover.svelte'
+  import ErrorNotice from './components/ErrorNotice.svelte'
   import StorageNotice from './components/StorageNotice.svelte'
   import ConnectionPicker from './components/ConnectionPicker.svelte'
   import ApiTokenPrompt from './components/ApiTokenPrompt.svelte'
@@ -131,14 +132,17 @@
     <span>Use test keys only, keep an independent backup, and do not rely on this recovery flow for funds or an irreplaceable identity.</span>
   </div>
 
-  {#if device.awaitingButton}
-    <div class="pairing-banner" role="status" aria-live="polite">
-      <span class="pairing-dot"></span>
-      <p>{device.awaitingButton} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
-    </div>
-  {/if}
-
-  <StorageNotice />
+  <!-- What must not scroll out of sight. One stack, so none covers another. -->
+  <div class="notices">
+    {#if device.awaitingButton}
+      <div class="pairing-banner" role="status" aria-live="polite">
+        <span class="pairing-dot"></span>
+        <p>{device.awaitingButton} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
+      </div>
+    {/if}
+    <ErrorNotice />
+    <StorageNotice />
+  </div>
   <UsbHandover />
 
   <!-- A USB re-flash closes the console's connection before it writes, which
@@ -456,14 +460,21 @@
   }
   .import-dismiss:hover { color: var(--text); }
 
-  /* Physical-action prompt (e.g. the one-time USB pairing hold). Amber, with a
-     pulsing dot, so it reads as "the signer is waiting on you right now".
-     Sticky: a prompt that scrolls out of view is a prompt that gets missed. */
-  .pairing-banner {
+  /* Sticky: a prompt or an error that scrolls out of view gets missed. Several
+     at once scroll in half the screen. The space below is outside the box, so
+     the page can be pressed there. */
+  .notices {
     position: sticky; top: 0.75rem; z-index: 60;
+    max-height: 50dvh; overflow-y: auto; border-radius: 6px;
+  }
+  .notices:has(:global(*)) { margin-bottom: 1rem; box-shadow: 0 4px 16px #00000088; }
+  .notices > :global(:last-child) { margin-bottom: 0; }
+
+  /* Physical-action prompt (e.g. the one-time USB pairing hold). Amber, with a
+     pulsing dot, so it reads as "the signer is waiting on you right now". */
+  .pairing-banner {
     display: flex; align-items: center; gap: 0.7rem;
     background: #221a08; border: 1px solid var(--amber, #d9a441); border-radius: 6px;
-    box-shadow: 0 4px 16px #00000088;
     padding: 0.8rem 1rem; margin-bottom: 1rem;
   }
   .pairing-banner p { margin: 0; font-size: 0.9rem; color: var(--text); line-height: 1.5; }
