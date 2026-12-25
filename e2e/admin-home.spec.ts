@@ -196,7 +196,7 @@ test('relay timeout gives an operator-key recovery path', async ({ page }) => {
       mode: 'relay',
       portInfo: 'npub1cc…cc · 4 relays',
       operatorPub: '1'.repeat(64),
-      error: 'timeout waiting for device (get_status)',
+      relayStatusError: 'timeout waiting for device (get_status)',
     }),
   )
 

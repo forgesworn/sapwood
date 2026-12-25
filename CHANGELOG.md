@@ -55,6 +55,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   disconnects on that identity's apps, and over WiFi it stopped part-way without
   saying so. It now finishes where it began, even if you leave the page. If it
   has to stop, a notice on every screen says how far it got and why.
+- **Errors over WiFi no longer vanish.** When a change was refused or got no
+  answer, the reason was gone within about four seconds, at the next status
+  read. It now stays until you dismiss it, try again or disconnect. If the
+  signer also stops answering, that is shown as well, not in its place. When
+  "Retry connection" fails, Sapwood says why. Errors over USB and a bridge can
+  be dismissed too.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

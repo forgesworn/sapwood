@@ -113,6 +113,7 @@
   let flipPending = $state(false)
   async function turnScreen(flip: boolean) {
     flipPending = true
+    device.error = null
     try { usbFlip = await setDisplayFlip(flip) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Could not turn the screen.' }
     finally { flipPending = false }
@@ -185,13 +186,14 @@
 
   // A relay signer that stopped answering status polls: what's on screen may
   // be stale, and the global status card already offers Retry/Disconnect.
-  const statusLost = $derived(device.mode === 'relay' && device.relayStatus === null && !!device.error)
+  const statusLost = $derived(device.mode === 'relay' && device.relayStatus === null && !!device.relayStatusError)
 
   // Quiet logging: warnings only, which also calms activity LEDs wired to the
   // log UART (the T-Display's blue light flashes with every log line).
   let logQuietPending = $state(false)
   async function setLogQuiet(quiet: boolean) {
     logQuietPending = true
+    device.error = null
     try { await relaySetLogQuiet(quiet) }
     catch (e) { device.error = e instanceof Error ? e.message : 'Could not change the log level.' }
     finally { logQuietPending = false }
@@ -548,6 +550,7 @@
 
   async function handleRevokeAll() {
     revokeAllResult = null
+    device.error = null
     revokeAllResult = await mgmtRevokeAll()
   }
 

@@ -278,13 +278,19 @@ export const device = $state({
   selectedSlot: 0,
   logs: [] as string[],
   signerActivity: [] as SignerActivityEntry[],
+  /** Why something the owner asked for did not happen, or what the cable or
+   *  bridge reported. Stays until it is dismissed, an app or the device is
+   *  changed again, or the connection ends. */
   error: null as string | null,
+  /** WiFi: why the last status read failed, until one works. Kept apart from
+   *  `error`, so the polling neither hides nor clears it. */
+  relayStatusError: null as string | null,
   /** When set, the signer is waiting on a physical button hold and this is the
    *  instruction to show (e.g. the one-time USB pairing). Cleared when done. */
   awaitingButton: null as string | null,
   /** A change the signer made but could not fully save. Kept apart from
-   *  `error`, which every refresh clears: after a restart a disconnected app
-   *  may have its access back. */
+   *  `error`, which the next app change clears: after a restart a
+   *  disconnected app may have its access back. */
   storageNotice: null as StorageNotice | null,
   /** "Disconnect all apps" that had to stop, for the identity `npub`. Kept
    *  apart from `error` too: some of its apps may still have access. */
@@ -359,6 +365,19 @@ const MAX_LOG_LINES = 500
 const MAX_ACTIVITY_LINES = 100
 let signerActivitySeq = 0
 
+/** A new connection, or none, starts with nothing wrong. */
+function clearErrors(): void {
+  device.error = null
+  device.relayStatusError = null
+}
+
+/** A transport the session has moved off still reports: a cable left in after
+ *  the switch to WiFi, or a bridge that answers late. That is not this
+ *  session's trouble. With no session, it is why one could not be opened. */
+function transportError(from: 'serial' | 'http', message: string): void {
+  if (device.mode === from || device.mode === 'none') device.error = message
+}
+
 // --- Serial transport listener ---
 
 serialTransport.on((event: SerialEvent) => {
@@ -370,7 +389,7 @@ serialTransport.on((event: SerialEvent) => {
       device.slotUris = {}
       device.relayDevicePub = ''
       device.portInfo = event.port
-      device.error = null
+      clearErrors()
       device.signerActivity = []
       device.usbSilent = false
       device.usbNetworkState = null
@@ -408,7 +427,7 @@ serialTransport.on((event: SerialEvent) => {
       addLog(event.line)
       break
     case 'error':
-      device.error = event.message
+      transportError('serial', event.message)
       break
   }
 })
@@ -423,7 +442,7 @@ httpTransport.on((event: HttpEvent) => {
       device.mode = 'http'
       device.relayDevicePub = ''
       device.portInfo = event.port
-      device.error = null
+      clearErrors()
       device.signerActivity = []
       device.apiTokenRequired = false
       device.apiTokenRejected = false
@@ -456,7 +475,7 @@ httpTransport.on((event: HttpEvent) => {
       addLog(event.line)
       break
     case 'error':
-      device.error = event.message
+      transportError('http', event.message)
       break
     case 'auth-required':
       device.apiTokenRequired = true
@@ -1352,7 +1371,7 @@ export async function connectRelay(
   device.vaultRelayTarget = null
   device.vaultReconnect = null
   device.portInfo = `${npubShort(devicePubHex)} · ${relaySummary(recoveryRelays)}`
-  device.error = null
+  clearErrors()
   device.masters = []
   device.slots = []
   // A relay session manages a single master; slot indices from a previous
@@ -1588,7 +1607,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     }
     await recoverPendingNetworkRoute()
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
-    device.error = null
+    device.relayStatusError = null
     lastRelayRefreshLog = ''
   } catch (e) {
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
@@ -1597,7 +1616,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     // masquerading as current authority for phone pairing.
     device.relayStatus = null
     device.relayConfiguredRelays = null
-    device.error = message
+    device.relayStatusError = message
     logRelayRefreshIssue(message)
   } finally {
     if (relayRefreshRun === run) {
@@ -2320,6 +2339,7 @@ export async function disconnect() {
     device.relayConfiguredRelays = null
     device.signerActivity = []
     device.relayStatus = null
+    clearErrors()
   }
 }
 
@@ -2327,7 +2347,7 @@ export async function disconnect() {
  * Re-attempt the relay connection to the same signer — the "Try again" after a
  * WiFi management timeout. Reuses the current transport's target (npub + relays)
  * so nothing needs re-entering, tears the stale transport down first, then
- * reconnects. Errors surface through device.error like the first attempt.
+ * reconnects. Throws, with nothing connected, if that fails.
  */
 export async function reconnectRelay(): Promise<void> {
   const t = relayTransport
@@ -2980,7 +3000,7 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
     device.relays = [...nextRelays]
     device.relayConfiguredRelays = [...nextRelays]
     device.portInfo = `${npubShort(originalTransport.devicePub)} · ${relaySummary(nextRelays)}`
-    device.error = null
+    clearErrors()
     addLog(`Network transaction ${transactionId} committed after reconnecting on the staged route.`)
     if (!routeRemembered) {
       // Storage can be unavailable (private mode/quota). The candidate-only
@@ -3677,8 +3697,10 @@ async function probeSerial() {
 
 export async function refreshMasters() {
   if (!device.connected) return
+  const generation = device.connectionGeneration
   if (device.mode === 'serial') {
     try { await serialTransport.write(buildProvisionList()) } catch (e) {
+      if (device.connectionGeneration !== generation) return
       device.error = e instanceof Error ? e.message : 'Failed to fetch masters'
     }
   } else if (device.mode === 'http') {
@@ -3709,13 +3731,14 @@ export async function refreshSlots(slot?: number) {
     // CONNSLOT_LIST needs no bridge auth (secrets redacted). The whole list is
     // awaited, paged or not, so device.slots never holds part of one, nor a
     // slow answer for an identity that is no longer selected.
+    const generation = device.connectionGeneration
     try {
-      const generation = device.connectionGeneration
       const entries = await serialListSlots(s)
       if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
         device.slots = entries as ConnectSlot[]
       }
     } catch (e) {
+      if (device.connectionGeneration !== generation) return
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
     }
   } else if (device.mode === 'http') {
@@ -5230,6 +5253,7 @@ if (typeof window !== 'undefined' && (window as unknown as { __sapwoodE2E?: bool
       relayConfiguredRelays?: string[] | null
       relayStatus?: RelayStatus | null
       error?: string | null
+      relayStatusError?: string | null
       usbNetworkSupport?: 'unknown' | 'supported' | 'unsupported'
       usbNetworkState?: UsbNetworkState | null
       logs?: string[]
@@ -5255,6 +5279,7 @@ if (typeof window !== 'undefined' && (window as unknown as { __sapwoodE2E?: bool
       : ''
     device.relayStatus = opts.relayStatus ?? null
     device.error = opts.error ?? null
+    device.relayStatusError = opts.relayStatusError ?? null
     // Optional extras, only applied when given: USB network state (drives the
     // Device > Network panel and phone-handoff gating over serial) and canned
     // log lines, fed through addLog so signer activity derives as in real use.
@@ -5265,7 +5290,5 @@ if (typeof window !== 'undefined' && (window as unknown as { __sapwoodE2E?: bool
   // Panel mounts probe the (absent) transport and surface the failure in
   // device.error; this lets a test dismiss that banner without resetting the
   // rest of the faked state the way a full __sapwoodConnect call would.
-  ;(window as unknown as { __sapwoodClearError?: unknown }).__sapwoodClearError = () => {
-    device.error = null
-  }
+  ;(window as unknown as { __sapwoodClearError?: unknown }).__sapwoodClearError = clearErrors
 }

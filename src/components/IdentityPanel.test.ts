@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
 
 const { syncMock } = vi.hoisted(() => ({ syncMock: vi.fn() }))
@@ -20,10 +20,27 @@ beforeEach(() => {
   device.masters = [{ slot: 0, label: 'master', mode: 0, modeLabel: 'USB', npub: NPUB }]
 })
 
+afterEach(() => {
+  device.error = null
+  device.relayStatusError = null
+})
+
 async function resync() {
   render(IdentityPanel)
   await fireEvent.click(screen.getByRole('button', { name: 'Re-sync profile to signer' }))
 }
+
+it('WiFi: says the signer is not answering only when a status read failed', async () => {
+  device.mode = 'relay'
+  device.masters = []
+  device.relayStatus = null
+  device.error = 'refused'
+  render(IdentityPanel)
+  expect(screen.getByText('Loading identities over the relay…')).toBeTruthy()
+  device.relayStatusError = 'timeout waiting for device (get_status)'
+  expect(await screen.findByText(/the signer isn't answering/)).toBeTruthy()
+  expect(screen.getByText('timeout waiting for device (get_status)')).toBeTruthy()
+})
 
 describe('IdentityPanel identity card sync', () => {
   it('shows a refusal as an alert, not a status', async () => {

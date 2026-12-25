@@ -146,6 +146,7 @@
     const generation = device.connectionGeneration
     const identity = device.selectedSlot
     const current = () => device.connectionGeneration === generation && device.selectedSlot === identity
+    device.error = null
     try {
       const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
       if (!current()) return
@@ -284,7 +285,12 @@
   let retrying = $state(false)
   async function retryWifi() {
     retrying = true
-    try { await reconnectRelay() } finally { retrying = false }
+    try { await reconnectRelay() }
+    catch (e) {
+      // The owner may have connected another way while this was dialling.
+      if (!device.connected) device.error = e instanceof Error ? e.message : 'Could not reconnect.'
+    }
+    finally { retrying = false }
   }
 
   const currentOperator = $derived(
@@ -320,6 +326,12 @@
           {reconnecting ? 'Reconnecting…' : 'Reconnect'}
         </button>
       {/if}
+      <button class="btn btn-link btn-sm" onclick={() => { device.error = null }}>Dismiss</button>
+    </div>
+  {/if}
+  {#if device.relayStatusError && device.relayStatusError !== device.error}
+    <div class="home-error" role="status">
+      <span class="home-error-msg">⚠ {device.relayStatusError}</span>
     </div>
   {/if}
 
@@ -375,7 +387,7 @@
       <button class="btn btn-danger btn-sm state-disconnect" onclick={() => disconnect()}>Disconnect</button>
     </section>
 
-  {:else if device.mode === 'relay' && !hasIdentity && device.relayStatus === null && !device.error}
+  {:else if device.mode === 'relay' && !hasIdentity && device.relayStatus === null && !device.relayStatusError}
     <!-- Relay websocket is up but the device hasn't answered get_status yet.
          Never show "needs an identity" here — a wifi signer in its relay loop
          always has an identity, so an empty list only ever means "no reply yet". -->
