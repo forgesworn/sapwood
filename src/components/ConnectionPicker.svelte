@@ -500,8 +500,8 @@
       <button class="btn btn-link btn-sm" onclick={() => { device.error = null }}>Dismiss</button>
     </p>
   {/if}
-  {#if device.relayStatusError && device.relayStatusError !== device.error}
-    <p class="error-text error">{device.relayStatusError}</p>
+  {#if device.statusError && device.statusError !== device.error}
+    <p class="error-text error">{device.statusError}</p>
   {/if}
 </div>
 

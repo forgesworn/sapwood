@@ -278,13 +278,13 @@ export const device = $state({
   selectedSlot: 0,
   logs: [] as string[],
   signerActivity: [] as SignerActivityEntry[],
-  /** Why something the owner asked for did not happen, or what the cable or
-   *  bridge reported. Stays until it is dismissed, an app or the device is
-   *  changed again, or the connection ends. */
+  /** Why something the owner asked for did not happen, or what the cable
+   *  reported. Stays until it is dismissed, an app or the device is changed
+   *  again, or the connection ends. */
   error: null as string | null,
-  /** WiFi: why the last status read failed, until one works. Kept apart from
-   *  `error`, so the polling neither hides nor clears it. */
-  relayStatusError: null as string | null,
+  /** WiFi or a bridge: why the last status read failed, until one works. Kept
+   *  apart from `error`, so the polling neither hides nor clears it. */
+  statusError: null as string | null,
   /** When set, the signer is waiting on a physical button hold and this is the
    *  instruction to show (e.g. the one-time USB pairing). Cleared when done. */
   awaitingButton: null as string | null,
@@ -302,6 +302,9 @@ export const device = $state({
    *  it can be surfaced instead of buried. Cleared once WiFi comes up. */
   wifiJoinError: null as string | null,
   bridgeInfo: null as Record<string, unknown> | null,
+  /** A bridge: whether this connection has read the identities yet. Until it
+   *  has, none listed does not mean the signer has none. */
+  identitiesRead: false,
   relayStatus: null as RelayStatus | null,
   /** Relay: the relays this signer is reachable on (set on a relay connect). A
    *  nostrconnect app can only pair when it shares one of these. */
@@ -365,10 +368,24 @@ const MAX_LOG_LINES = 500
 const MAX_ACTIVITY_LINES = 100
 let signerActivitySeq = 0
 
+/** Why a bridge's last read of each list failed. It reads them in turn, so
+ *  with one reason for both, reading one would hide what is wrong with the other. */
+const bridgeReads: Record<'identities' | 'apps', string | null> = { identities: null, apps: null }
+
+/** What a read over a bridge came to: `failed` is null if it worked, and
+ *  `masterSlot` says whose apps it was for, or that it was for the identities. */
+function bridgeRead(masterSlot: number | undefined, failed: string | null): void {
+  if (device.mode !== 'http' || (masterSlot !== undefined && masterSlot !== device.selectedSlot)) return
+  bridgeReads[masterSlot === undefined ? 'identities' : 'apps'] = failed
+  // With no identity there are no apps to read, and some bridges call that a fault.
+  device.statusError = bridgeReads.identities ?? (device.masters.length ? bridgeReads.apps : null)
+}
+
 /** A new connection, or none, starts with nothing wrong. */
 function clearErrors(): void {
   device.error = null
-  device.relayStatusError = null
+  device.statusError = null
+  bridgeReads.identities = bridgeReads.apps = null
 }
 
 /** A transport the session has moved off still reports: a cable left in after
@@ -446,6 +463,7 @@ httpTransport.on((event: HttpEvent) => {
       device.signerActivity = []
       device.apiTokenRequired = false
       device.apiTokenRejected = false
+      device.identitiesRead = false
       refreshMasters()
       break
     case 'disconnected':
@@ -465,6 +483,11 @@ httpTransport.on((event: HttpEvent) => {
       break
     case 'frame':
       handleFrame(event.frame, event.masterSlot)
+      if (event.masterSlot === undefined) device.identitiesRead = true
+      bridgeRead(event.masterSlot, null)
+      break
+    case 'read-failed':
+      bridgeRead(event.masterSlot, event.message)
       break
     case 'pending-clients':
       // Approving one acts on the selected identity, so a late answer for
@@ -1607,7 +1630,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     }
     await recoverPendingNetworkRoute()
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
-    device.relayStatusError = null
+    device.statusError = null
     lastRelayRefreshLog = ''
   } catch (e) {
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
@@ -1616,7 +1639,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
     // masquerading as current authority for phone pairing.
     device.relayStatus = null
     device.relayConfiguredRelays = null
-    device.relayStatusError = message
+    device.statusError = message
     logRelayRefreshIssue(message)
   } finally {
     if (relayRefreshRun === run) {
@@ -2323,6 +2346,7 @@ export async function disconnect() {
     await serialTransport.disconnect()
   } else if (device.mode === 'http') {
     await httpTransport.disconnect()
+    clearErrors()
   } else if (device.mode === 'relay') {
     relayTransport?.close()
     relayTransport = null
@@ -3718,6 +3742,7 @@ export function forgetSlotsUnless(slot: number): void {
   device.slots = []
   device.slotUris = {}
   device.pendingClients = []
+  bridgeRead(device.selectedSlot, null)
 }
 
 export async function refreshSlots(slot?: number) {
@@ -4310,8 +4335,7 @@ async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promi
 }
 
 /** A change that fails without the signer's answer may still have been made, so
- *  read what it holds now. If the bridge has gone, that also keeps the read's
- *  own error from hiding this one. */
+ *  read what it holds now. */
 async function sendOverBridge(send: () => Promise<Frame>): Promise<Frame> {
   try {
     return await send()
@@ -5253,7 +5277,7 @@ if (typeof window !== 'undefined' && (window as unknown as { __sapwoodE2E?: bool
       relayConfiguredRelays?: string[] | null
       relayStatus?: RelayStatus | null
       error?: string | null
-      relayStatusError?: string | null
+      statusError?: string | null
       usbNetworkSupport?: 'unknown' | 'supported' | 'unsupported'
       usbNetworkState?: UsbNetworkState | null
       logs?: string[]
@@ -5279,7 +5303,7 @@ if (typeof window !== 'undefined' && (window as unknown as { __sapwoodE2E?: bool
       : ''
     device.relayStatus = opts.relayStatus ?? null
     device.error = opts.error ?? null
-    device.relayStatusError = opts.relayStatusError ?? null
+    device.statusError = opts.statusError ?? null
     // Optional extras, only applied when given: USB network state (drives the
     // Device > Network panel and phone-handoff gating over serial) and canned
     // log lines, fed through addLog so signer activity derives as in real use.

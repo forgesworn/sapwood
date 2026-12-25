@@ -181,15 +181,15 @@
 
     {#if !device.connected}
       <p class="empty">Connect to your signer to see its identities.</p>
-    {:else if device.mode === 'relay' && device.relayStatus === null && !device.relayStatusError && device.masters.length === 0}
+    {:else if device.mode === 'relay' && device.relayStatus === null && !device.statusError && device.masters.length === 0}
       <p class="empty">Loading identities over the relay…</p>
-    {:else if device.mode === 'relay' && device.relayStatus === null && device.relayStatusError && device.masters.length === 0}
+    {:else if device.mode === 'relay' && device.relayStatus === null && device.statusError && device.masters.length === 0}
       <!-- Connected over the relay but get_status never came back. A WiFi signer
            always has an identity, so this is a round-trip failure, not an empty
            list. Surface it instead of a misleading "no identities". -->
       <div class="card card--warn relay-error">
         <p class="err-lead">⚠ Connected to the relay, but the signer isn't answering.</p>
-        <p class="err-detail">{device.relayStatusError}</p>
+        <p class="err-detail">{device.statusError}</p>
         <p class="hint-sm">Sapwood is asking on <code class="mono">{device.portInfo}</code>
           with operator key <code class="mono">{device.operatorPub}</code>.</p>
         <div class="restore-callout">
@@ -211,6 +211,10 @@
           </ul>
         </details>
       </div>
+    {:else if device.mode === 'http' && !device.identitiesRead}
+      <p class="empty">{device.statusError
+        ? 'The identities on this signer could not be read.'
+        : 'Reading this signer’s identities…'}</p>
     {:else if device.masters.length === 0}
       <p class="empty">No identities yet. Add one below, or use the guided setup on Home.</p>
     {:else}

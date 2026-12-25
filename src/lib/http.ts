@@ -96,14 +96,23 @@ export type HttpEvent =
   | { kind: 'disconnected' }
   /** `masterSlot` says which identity an app list is for. */
   | { kind: 'frame'; frame: Frame; masterSlot?: number }
+  /** Why a list could not be read. `masterSlot` is as for `frame`. */
+  | { kind: 'read-failed'; message: string; masterSlot?: number }
   | { kind: 'pending-clients'; clients: PendingClientInfo[]; masterSlot: number }
   | { kind: 'log'; line: string }
+  /** Why a connection could not be opened. */
   | { kind: 'error'; message: string }
   /** The bridge answered 401: it needs a token we do not have, or rejected the
    *  one we sent (`rejected` distinguishes "wrong token" from "no token yet"). */
   | { kind: 'auth-required'; rejected: boolean }
 
 export type HttpListener = (event: HttpEvent) => void
+
+const BRIDGE_LOST = 'The bridge stopped answering. Check that it is running, then connect again.'
+const BRIDGE_LOCKED = 'The bridge is locked. It needs its passphrase, which Sapwood cannot send.'
+/** heartwoodd opens the cable once. After a timeout, or with the cable pulled, it
+ *  reaches the signer again only when it is restarted. */
+const SIGNER_SILENT = 'The signer has stopped answering the bridge, so what is shown may be out of date. Check its cable, restart the bridge program on the computer it runs on, then connect again.'
 
 /** HTTP transport to the bridge management API. */
 export class HttpTransport {
@@ -112,6 +121,8 @@ export class HttpTransport {
    *  connect is attempted. Tokens are keyed by this and never leave it. */
   private origin = ''
   private _connected = false
+  /** Counts sessions, so that a read can tell when its own has ended. */
+  private session = 0
   private listeners: HttpListener[] = []
   private pollInterval: ReturnType<typeof setInterval> | null = null
   private logSocket: WebSocket | null = null
@@ -154,6 +165,26 @@ export class HttpTransport {
   private emit(event: HttpEvent) {
     for (const listener of this.listeners) {
       try { listener(event) } catch { /* */ }
+    }
+  }
+
+  private endSession(): void {
+    this._connected = false
+    this.session += 1
+    this.logSocket?.close()
+    this.logSocket = null
+    this.emit({ kind: 'disconnected' })
+  }
+
+  /** `emit` for one read, which does nothing once the read's session has ended.
+   *  Reads hang while the bridge's computer sleeps, and may only fail after the
+   *  owner has connected again. False if the session had ended. */
+  private readEmitter(): (event: HttpEvent) => boolean {
+    const session = this.session
+    return (event) => {
+      if (session !== this.session) return false
+      this.emit(event)
+      return true
     }
   }
 
@@ -237,6 +268,7 @@ export class HttpTransport {
       this.originTrusted = false
     }
     this.baseUrl = url
+    this.session += 1
     // Load this origin's own token (operator-entered), or the meta token when
     // the target is the origin that served this page. A same-origin meta token
     // came FROM this origin, so it is trusted by construction.
@@ -311,8 +343,8 @@ export class HttpTransport {
       // Connect WebSocket for log streaming.
       this.connectLogSocket()
     } catch (e) {
-      this._connected = false
       this.emit({ kind: 'error', message: e instanceof Error ? e.message : 'Connection failed' })
+      if (this._connected) this.endSession()
       throw e
     }
   }
@@ -323,14 +355,12 @@ export class HttpTransport {
       clearInterval(this.pollInterval)
       this.pollInterval = null
     }
-    if (this.logSocket) {
-      this.logSocket.close()
-      this.logSocket = null
-    }
-    this.emit({ kind: 'disconnected' })
+    this.endSession()
   }
 
   private connectLogSocket(): void {
+    const session = this.session
+    this.logSocket?.close()
     // heartwoodd authenticates this socket with the bearer token as a query
     // param (browsers cannot set headers on a WebSocket upgrade). The token is
     // this origin's own and only sent once the origin is trusted — exactly the
@@ -352,11 +382,9 @@ export class HttpTransport {
         // Non-fatal -- log streaming is best-effort.
       }
       ws.onclose = () => {
-        this.logSocket = null
-        // Reconnect if still connected.
-        if (this._connected) {
-          setTimeout(() => this.connectLogSocket(), 2000)
-        }
+        // Reconnect if still connected. A later session opens its own.
+        if (session !== this.session) return
+        setTimeout(() => { if (session === this.session) this.connectLogSocket() }, 2000)
       }
       this.logSocket = ws
     } catch {
@@ -378,15 +406,15 @@ export class HttpTransport {
   ]
 
   async fetchStatus(): Promise<void> {
+    const emit = this.readEmitter()
     try {
       if (this.heartwooddMode) {
         // heartwoodd: /api/status returns { masters: [...], daemon: {...} }
         const res = await this.fetch('/api/status')
-        if (res.status === 423) return
-        if (!res.ok) return
+        if (!res.ok) return await this.reportTrouble(emit, res)
         const data = await res.json()
         const payload = new TextEncoder().encode(JSON.stringify(data.masters))
-        this.emit({
+        emit({
           kind: 'frame',
           frame: { type: FrameType.PROVISION_LIST_RESPONSE as FrameTypeValue, payload },
         })
@@ -401,7 +429,7 @@ export class HttpTransport {
       if (data.masters) {
         // ESP32 bridge — use as-is.
         const payload = new TextEncoder().encode(JSON.stringify(data.masters))
-        this.emit({
+        emit({
           kind: 'frame',
           frame: { type: FrameType.PROVISION_LIST_RESPONSE as FrameTypeValue, payload },
         })
@@ -411,12 +439,12 @@ export class HttpTransport {
       // Pi multi-instance: query each instance via nginx proxy.
       const masters = await this.fetchPiInstances()
       const payload = new TextEncoder().encode(JSON.stringify(masters))
-      this.emit({
+      emit({
         kind: 'frame',
         frame: { type: FrameType.PROVISION_LIST_RESPONSE as FrameTypeValue, payload },
       })
     } catch (e) {
-      this.handleError(e)
+      this.readFailed(emit, e)
     }
   }
 
@@ -473,18 +501,19 @@ export class HttpTransport {
   }
 
   async fetchSlots(slot: number): Promise<void> {
+    const emit = this.readEmitter()
     try {
       if (this.heartwooddMode) {
         // heartwoodd: /api/slots/{master} returns ConnectSlot[] directly.
         const res = await this.fetch(`/api/slots/${slot}`)
-        if (res.status === 423) return
         const refused = await this.refusalReason(res)
         if (refused !== null) {
-          this.emit({ kind: 'error', message: slotListRefusal(new TextEncoder().encode(refused)) })
+          emit({ kind: 'read-failed', message: slotListRefusal(new TextEncoder().encode(refused)), masterSlot: slot })
           return
         }
+        if (!res.ok) return await this.reportTrouble(emit, res, slot)
         const data = await res.json()
-        this.emit({
+        emit({
           kind: 'frame',
           frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
           masterSlot: slot,
@@ -500,7 +529,7 @@ export class HttpTransport {
         } else {
           if (res.status === 423) return
           const data = await res.json()
-          this.emit({
+          emit({
             kind: 'frame',
             frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
             masterSlot: slot,
@@ -526,7 +555,7 @@ export class HttpTransport {
         auto_approve: true,
         signing_approved: true,
       }))
-      this.emit({
+      emit({
         kind: 'frame',
         frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(slots)) },
         masterSlot: slot,
@@ -538,9 +567,9 @@ export class HttpTransport {
         lastSeen: (info as Record<string, unknown>).lastSeen as string ?? '',
         attempts: (info as Record<string, unknown>).attempts as number ?? 0,
       }))
-      this.emit({ kind: 'pending-clients', clients: pending, masterSlot: slot })
+      emit({ kind: 'pending-clients', clients: pending, masterSlot: slot })
     } catch (e) {
-      this.handleError(e)
+      this.readFailed(emit, e, slot)
     }
   }
 
@@ -750,8 +779,7 @@ export class HttpTransport {
 
   async bridgeRestart(): Promise<void> {
     await this.fetch('/api/bridge/restart', { method: 'POST' })
-    this._connected = false
-    this.emit({ kind: 'disconnected' })
+    this.endSession()
   }
 
   /** Fetch pending approval requests. */
@@ -806,9 +834,11 @@ export class HttpTransport {
       ...auth,
       ...(init?.headers as Record<string, string> | undefined),
     }
+    const session = this.session
     const res = await fetch(url, { ...init, headers: mergedHeaders })
     if (res.status === 401) {
-      this.handleUnauthorized('Authorization' in auth)
+      // From a session that has ended, it says nothing of the token used since.
+      if (session === this.session) this.handleUnauthorized('Authorization' in auth)
       return res
     }
     return this.handleBusy(res)
@@ -823,14 +853,28 @@ export class HttpTransport {
     return res
   }
 
-  private handleError(e: unknown) {
-    const msg = e instanceof Error ? e.message : 'Request failed'
-    this.emit({ kind: 'error', message: msg })
-    // If it's a network error, mark as disconnected.
-    if (msg.includes('fetch') || msg.includes('NetworkError') || msg.includes('Failed to fetch')) {
-      this._connected = false
-      this.emit({ kind: 'disconnected' })
+  /** Report a read that threw. One the bridge did not answer ends the session. */
+  private readFailed(emit: (event: HttpEvent) => boolean, e: unknown, masterSlot?: number): void {
+    // `fetch` fails with a TypeError when the connection does. The words differ
+    // from browser to browser.
+    if (!(e instanceof TypeError)) {
+      emit({ kind: 'read-failed', message: e instanceof Error ? e.message : 'Request failed', masterSlot })
+    } else if (emit({ kind: 'read-failed', message: BRIDGE_LOST })) {
+      this.endSession()
     }
+  }
+
+  /** Report why heartwoodd has no list to give. Nothing is said while the signer
+   *  is busy, of a token, which is asked for elsewhere, or of what the bridge
+   *  does not offer. */
+  private async reportTrouble(emit: (event: HttpEvent) => boolean, res: Response, masterSlot?: number): Promise<void> {
+    if ([401, 404, 423].includes(res.status)) return
+    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    const why = typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`
+    const message = res.status === 503 && why.includes('locked') ? BRIDGE_LOCKED
+      : res.status === 503 || res.status === 504 || why.startsWith('serial ') ? SIGNER_SILENT
+      : `The bridge could not read the signer: ${why}.`
+    emit({ kind: 'read-failed', message, masterSlot })
   }
 }
 

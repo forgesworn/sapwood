@@ -47,7 +47,7 @@ vi.mock('./nip46-usb.js', () => ({
 vi.mock('./http.js', () => ({
   httpTransport: {
     on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
-    revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchSlots: vi.fn(), clearClients: vi.fn(),
+    revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchStatus: vi.fn(), fetchSlots: vi.fn(), clearClients: vi.fn(),
   },
   HttpTransport: class {},
 }))
@@ -215,7 +215,7 @@ beforeEach(() => {
   device.slotUris = {}
   device.slots = []
   device.error = null
-  device.relayStatusError = null
+  device.statusError = null
   device.usbNetworkState = null
   device.usbNetworkSupport = 'unknown'
   device.maxClientSlots = null
@@ -3982,7 +3982,7 @@ describe('paged app list', () => {
       })
       await refreshSlots()
       expect(device.slots).toHaveLength(4)
-      expect(device.relayStatusError).toMatch(/low on memory.*try again/)
+      expect(device.statusError).toMatch(/low on memory.*try again/)
     } finally {
       await disconnect()
     }
@@ -4000,7 +4000,7 @@ describe('paged app list', () => {
     await connectRelay(pubHex, ['wss://r.example'])
     try {
       expect(device.slots).toEqual([])
-      expect(device.relayStatusError).toMatch(/could not follow/)
+      expect(device.statusError).toMatch(/could not follow/)
       expect(listCalls()).toHaveLength(1)
     } finally {
       await disconnect()
@@ -4586,7 +4586,7 @@ describe('an error on WiFi', () => {
   const LOST = 'failed to publish to any relay'
   const { pubHex } = freshMaster()
   const connect = () => connectRelay(pubHex, ['wss://r.example'])
-  const shown = () => [device.error, device.relayStatusError]
+  const shown = () => [device.error, device.statusError]
   let answering: boolean
 
   beforeEach(() => {
@@ -4666,6 +4666,105 @@ describe('an error on WiFi', () => {
     device.mode = 'http'
     expect(report(httpListeners)).toBe('The device has been lost.')
     device.mode = 'none'
+  })
+})
+
+describe('an error over a bridge', () => {
+  const shown = () => [device.error, device.statusError]
+  const tell = (event: object) => { for (const listener of httpListeners) listener(event) }
+  /** A list arrives, or fails to: an identity's apps, or the identities. */
+  const list = (masterSlot?: number, entries: unknown[] = masterSlot === undefined ? [freshMaster().master] : []) => tell({
+    kind: 'frame', masterSlot,
+    frame: { type: masterSlot === undefined ? FrameType.PROVISION_LIST_RESPONSE : 0x43, payload: new TextEncoder().encode(JSON.stringify(entries)) },
+  })
+  const fail = (message: string, masterSlot?: number) => tell({ kind: 'read-failed', message, masterSlot })
+  const connect = () => tell({ kind: 'connected', port: 'HTTP http://bridge' })
+
+  beforeEach(() => { device.selectedSlot = 0; connect(); list() })
+  afterEach(() => { tell({ kind: 'disconnected' }); device.error = device.statusError = null })
+
+  it.each([
+    ['none', null],
+    ['one the signer refused', 'the signer refused'],
+    ['one that failed the same way', 'no answer'],
+  ])('a status read neither hides nor clears that of a change: %s', (_what, change) => {
+    device.error = change
+    list(0)
+    expect(shown()).toEqual([change, null])
+    fail('no answer', 0)
+    expect(shown()).toEqual([change, 'no answer'])
+    list(0)
+    expect(shown()).toEqual([change, null])
+  })
+
+  it('stays until the list it is about can be read', () => {
+    fail('no apps', 0)
+    list()
+    expect(device.statusError).toBe('no apps')
+    fail('no identities')
+    list(0)
+    expect(device.statusError).toBe('no identities')
+    list()
+    expect(device.statusError).toBeNull()
+  })
+
+  it('tells an identity list that was never read from an empty one', () => {
+    const read = () => device.identitiesRead
+    connect()
+    expect(read()).toBe(false)
+    list(0)
+    fail('no identities')
+    expect(read()).toBe(false)
+    list(undefined, [])
+    fail('no apps', 0)
+    expect(read()).toBe(true)
+    connect()
+    expect(read()).toBe(false)
+  })
+
+  it('is not about the apps of a signer with no identity', () => {
+    fail('master 0 not found', 0)
+    expect(device.statusError).toBe('master 0 not found')
+    list(undefined, [])
+    expect(device.statusError).toBeNull()
+    fail('master 0 not found', 0)
+    expect(device.statusError).toBeNull()
+  })
+
+  it('goes with the identity whose apps it is about', () => {
+    fail('no apps', 0)
+    forgetSlotsUnless(1)
+    device.selectedSlot = 1
+    expect(device.statusError).toBeNull()
+    fail('no apps', 0)
+    expect(device.statusError).toBeNull()
+  })
+
+  it('says on the connect screen why the session ended, until the next one', () => {
+    device.error = 'the signer refused'
+    fail('no apps', 0)
+    fail('the bridge stopped')
+    tell({ kind: 'disconnected' })
+    expect(shown()).toEqual(['the signer refused', 'the bridge stopped'])
+    connect()
+    expect(shown()).toEqual([null, null])
+    list() // nor does the next one inherit the app list's trouble
+    expect(device.statusError).toBeNull()
+  })
+
+  it('goes when the owner disconnects', async () => {
+    device.error = 'the signer refused'
+    fail('no answer', 0)
+    await disconnect()
+    expect(shown()).toEqual([null, null])
+  })
+
+  it('is not one from a bridge the session has moved off', () => {
+    device.mode = 'relay'
+    fail('no answer', 0)
+    fail('no answer')
+    expect(device.statusError).toBeNull()
+    device.mode = 'http'
   })
 })
 
