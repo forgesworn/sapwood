@@ -21,8 +21,8 @@
       <span class="stat">{device.bridgeInfo.mode}</span>
     {/if}
   </div>
-{:else if device.connected && device.error}
-  <div class="card card--warn status-error">⚠ {device.error}</div>
+{:else if device.connected && (device.error ?? device.relayStatusError)}
+  <div class="card card--warn status-error">⚠ {device.error ?? device.relayStatusError}</div>
 {/if}
 
 <style>

@@ -121,7 +121,7 @@ import {
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
-  refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
+  refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
@@ -215,6 +215,7 @@ beforeEach(() => {
   device.slotUris = {}
   device.slots = []
   device.error = null
+  device.relayStatusError = null
   device.usbNetworkState = null
   device.usbNetworkSupport = 'unknown'
   device.maxClientSlots = null
@@ -3981,7 +3982,7 @@ describe('paged app list', () => {
       })
       await refreshSlots()
       expect(device.slots).toHaveLength(4)
-      expect(device.error).toMatch(/low on memory.*try again/)
+      expect(device.relayStatusError).toMatch(/low on memory.*try again/)
     } finally {
       await disconnect()
     }
@@ -3999,7 +4000,7 @@ describe('paged app list', () => {
     await connectRelay(pubHex, ['wss://r.example'])
     try {
       expect(device.slots).toEqual([])
-      expect(device.error).toMatch(/could not follow/)
+      expect(device.relayStatusError).toMatch(/could not follow/)
       expect(listCalls()).toHaveLength(1)
     } finally {
       await disconnect()
@@ -4581,6 +4582,93 @@ describe('moving USB management with the operator key', () => {
   })
 })
 
+describe('an error on WiFi', () => {
+  const LOST = 'failed to publish to any relay'
+  const { pubHex } = freshMaster()
+  const connect = () => connectRelay(pubHex, ['wss://r.example'])
+  const shown = () => [device.error, device.relayStatusError]
+  let answering: boolean
+
+  beforeEach(() => {
+    answering = true
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') {
+        if (!answering) throw new Error(LOST)
+        return { master_count: 1, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+      }
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') return { clients: [] }
+      return { ok: true }
+    })
+  })
+  afterEach(() => disconnect())
+
+  it.each([
+    ['none', null],
+    ['one the signer refused', 'the signer refused'],
+    // A network drop fails a change and a status read in the same words.
+    ['one that failed the same way', LOST],
+  ])('a status read neither hides nor clears that of a change: %s', async (_what, change) => {
+    await connect()
+    device.error = change
+    await refreshSlots()
+    expect(shown()).toEqual([change, null])
+    answering = false
+    await refreshSlots()
+    expect(shown()).toEqual([change, LOST])
+    answering = true
+    await refreshSlots()
+    expect(shown()).toEqual([change, null])
+  })
+
+  it('goes with the connection', async () => {
+    await connect()
+    device.error = 'the signer refused'
+    answering = false
+    await refreshSlots()
+    await disconnect()
+    expect(shown()).toEqual([null, null])
+  })
+
+  it.each([
+    ['app', refreshSlots, serialMock.sendAndReceive],
+    ['identity', refreshMasters, serialMock.write],
+  ])('is not a late one from reading the %s list over the cable', async (_what, read, cable) => {
+    device.mode = 'serial'; device.connected = true
+    let moved = () => {}
+    const move = new Promise<void>((resolve) => { moved = resolve })
+    cable.mockImplementation(async () => { await move; throw new Error('timed out') })
+    try {
+      const late = read()
+      await connect()
+      moved()
+      await late
+      expect(shown()).toEqual([null, null])
+    } finally {
+      cable.mockReset()
+    }
+  })
+
+  it('is not one from the cable or bridge it moved off', async () => {
+    const report = (listeners: ((event: unknown) => void)[]) => {
+      device.error = null
+      for (const listener of listeners) listener({ kind: 'error', message: 'The device has been lost.' })
+      return device.error
+    }
+    await connect()
+    expect([report(serialMock.listeners), report(httpListeners)]).toEqual([null, null])
+    await disconnect()
+    // A connection that never opened has no mode yet, and must say why.
+    expect([report(serialMock.listeners), report(httpListeners)]).toEqual(Array(2).fill('The device has been lost.'))
+    device.mode = 'serial'
+    expect(report(serialMock.listeners)).toBe('The device has been lost.')
+    device.mode = 'http'
+    expect(report(httpListeners)).toBe('The device has been lost.')
+    device.mode = 'none'
+  })
+})
+
 describe('a change the signer makes but cannot save', () => {
   const FP = 'cc'.repeat(32), OTHER_FP = 'dd'.repeat(32), CLIENT = 'aa'.repeat(32)
   // `RevocationSave::describe` in heartwood-esp32 firmware/src/policy.rs.
@@ -4730,7 +4818,7 @@ describe('a change the signer makes but cannot save', () => {
     expect(device.storageNotice?.message).toMatch(/^The consent is withdrawn for now, /)
   })
 
-  it('WiFi: the warning outlives the refresh that clears errors', async () => {
+  it('WiFi: the warning outlives a refresh', async () => {
     const { pubHex } = freshMaster()
     let clients = [{ slot_index: 2, label: 'gossip', allowed_methods: [], allowed_kinds: [], secret_fingerprint: FP }]
     resolveMock.mockResolvedValue(new Map())
@@ -4905,14 +4993,12 @@ describe('a change the signer makes but cannot save', () => {
       expect(device.revokeAllStopped).toEqual({ npub: masters[0]!.npub, message: result })
     })
 
-    it('WiFi: what is left undone outlives the refresh that clears errors, until it is tried again', async () => {
+    it('WiFi: what is left undone outlives a refresh, until it is tried again', async () => {
       await connect('relay')
       answers = [ACK, nack('no answer from the signer')]
       const result = await mgmtRevokeAll()
       expect(result).toBe('Disconnected 1 of 3 apps from Work, then stopped: no answer from the signer')
-      device.error = 'an earlier error'
       await refreshSlots()
-      expect(device.error).toBeNull()
       expect(device.revokeAllStopped?.message).toBe(result)
       expect(await mgmtRevokeAll()).toBe('Disconnected 3 apps.')
       expect(device.revokeAllStopped).toBeNull()

@@ -302,6 +302,7 @@
   async function setAwayApproval(slot: ConnectSlot, on: boolean) {
     if (reviewBusy) return
     updatingSlot = slot.slot_index
+    device.error = null
     try {
       await mgmtSetAwayApproval(slot.slot_index, on, slot.secret_fingerprint)
     } finally {

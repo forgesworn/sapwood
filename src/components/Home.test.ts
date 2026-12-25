@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen, within, waitFor } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import Home from './Home.svelte'
-import { device, connectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
+import { device, connectRelay, reconnectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
 import { rememberDevice, setDeviceLabel } from '../lib/known-devices.js'
 import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
 import { copyText } from '../lib/clipboard.js'
@@ -16,7 +16,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', () => ({
   forgetSlotsUnless: vi.fn(),
-  device: { connected: true, mode: 'relay', error: null, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
+  device: { connected: true, mode: 'relay', error: null, relayStatusError: null, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
@@ -29,6 +29,7 @@ vi.mock('../lib/device.svelte.js', () => ({
   // Pulled in transitively by FirstIdentity (rendered only in the no-master case).
   serialTransport: { sendAndReceive: vi.fn() },
   connectRelay: vi.fn().mockResolvedValue(undefined),
+  reconnectRelay: vi.fn().mockResolvedValue(undefined),
   // Pulled in by VaultUnlock (rendered only while the signer is locked).
   ensureBridgeAuth: vi.fn().mockResolvedValue(undefined),
   sendVaultKeyOverRelay: vi.fn().mockResolvedValue(undefined),
@@ -45,6 +46,8 @@ beforeEach(() => {
     { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: NPUB },
   ]
   ;(device as { slots: unknown[] }).slots = []
+  device.error = null
+  device.relayStatusError = null
   vi.mocked(refreshSlots).mockClear()
   vi.mocked(mgmtApproveSigning).mockClear()
   vi.mocked(mgmtClientUri).mockClear()
@@ -280,6 +283,7 @@ describe('Home', () => {
   it.each([
     ['Disconnect', 'Yes, disconnect', mgmtRevokeClient],
     ['Ask each time', null, mgmtUpdateClient],
+    ['Copy link', null, mgmtClientUri],
   ])('a retry of "%s" clears the error before it', async (label, confirm, change) => {
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { slots: unknown[] }).slots = [
@@ -299,6 +303,26 @@ describe('Home', () => {
     await attempt()
     expect(change).toHaveBeenCalledTimes(2)
     expect(device.error).toBeNull()
+  })
+
+  it.each([
+    ['refused', 'no answer', ['⚠ refused', '⚠ no answer']],
+    ['no answer', 'no answer', ['⚠ no answer']],
+    [null, 'no answer', ['⚠ no answer']],
+    ['refused', null, ['⚠ refused']],
+  ])('shows what failed and why WiFi went quiet, the same words once: %s, %s', (error, relayStatusError, shown) => {
+    device.error = error
+    device.relayStatusError = relayStatusError
+    const { container } = render(Home)
+    expect([...container.querySelectorAll('.home-error-msg')].map((el) => el.textContent)).toEqual(shown)
+  })
+
+  it('lets an error be dismissed, but not a signer that went quiet', async () => {
+    device.error = 'refused'
+    device.relayStatusError = 'no answer'
+    render(Home)
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect([device.error, device.relayStatusError]).toEqual([null, 'no answer'])
   })
 
   it('leads with guided setup when the device has no identity yet (over USB)', () => {
@@ -321,7 +345,6 @@ describe('Home', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { relayStatus: unknown }).relayStatus = null
-    ;(device as { error: unknown }).error = null
     render(Home)
     expect(screen.getByText('Reaching your signer over the internet…')).toBeTruthy()
     expect(screen.queryByText('This signer needs an identity')).toBeNull()
@@ -332,7 +355,7 @@ describe('Home', () => {
     ;(device as { masters: unknown[] }).masters = []
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { relayStatus: unknown }).relayStatus = null
-    ;(device as { error: unknown }).error = 'timeout waiting for device (get_status)'
+    device.relayStatusError = 'timeout waiting for device (get_status)'
     ;(device as { portInfo: string }).portInfo = 'npub1cc…cc · wss://relay.trotters.cc'
     ;(device as { operatorPub: string }).operatorPub = '1'.repeat(64)
     render(Home, { props: { onadvanced } })
@@ -343,6 +366,30 @@ describe('Home', () => {
     expect(screen.queryByText('This signer needs an identity')).toBeNull()
     await fireEvent.click(screen.getByText('Restore operator key'))
     expect(onadvanced).toHaveBeenCalledWith('identity')
+  })
+
+  it.each([
+    ['is not connected', 'none', 'could not connect to any relay'],
+    ['has connected by cable meanwhile', 'serial', null],
+  ] as const)('a WiFi retry that fails says why if the owner %s', async (_what, mode, shown) => {
+    ;(device as { masters: unknown[] }).masters = []
+    ;(device as { mode: string }).mode = 'relay'
+    ;(device as { relayStatus: unknown }).relayStatus = null
+    device.relayStatusError = 'timeout waiting for device (get_status)'
+    vi.mocked(reconnectRelay).mockImplementationOnce(async () => {
+      device.mode = mode
+      device.connected = mode === 'serial'
+      throw new Error('could not connect to any relay')
+    })
+    try {
+      render(Home)
+      await fireEvent.click(screen.getByText('Retry connection'))
+      expect(await screen.findByText('Retry connection')).toBeTruthy()
+      expect(device.error).toBe(shown)
+    } finally {
+      device.mode = 'relay'
+      device.connected = true
+    }
   })
 })
 

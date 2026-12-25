@@ -10,7 +10,7 @@ import {
   mgmtRevokeClient,
   mgmtClientUri,
   mgmtApplyPresetPermissions,
-  mgmtUpdateClient,
+  mgmtSetAwayApproval, mgmtUpdateClient,
 } from '../lib/device.svelte.js'
 import { HOLD_MISSED } from '../lib/button-prompt.js'
 
@@ -35,6 +35,7 @@ vi.mock('../lib/device.svelte.js', () => ({
   mgmtApproveSigning: vi.fn(),
   mgmtRevokeClient: vi.fn(),
   mgmtUpdateClient: vi.fn(),
+  mgmtSetAwayApproval: vi.fn(),
   mgmtCanApproveSigning: vi.fn(() => false),
   mgmtClientUri: vi.fn(),
   mgmtApplyPresetPermissions: vi.fn(),
@@ -288,6 +289,17 @@ describe('AppsPanel identity picker', () => {
     render(AppsPanel)
     expect(screen.queryByLabelText('Identity apps sign as')).toBeNull()
   })
+})
+
+it('WiFi: changing phone approval clears the error before it', async () => {
+  device.mode = 'relay'
+  device.masters = [MASTERS[0]!]
+  device.slots = [strictSignedSlot({ escalate: true }) as never]
+  device.error = 'refused'
+  render(AppsPanel)
+  await fireEvent.click(screen.getByText('Turn off'))
+  expect(mgmtSetAwayApproval).toHaveBeenCalledWith(1, false, 'fp1')
+  expect(device.error).toBeNull()
 })
 
 describe('AppsPanel app changes over a bridge', () => {

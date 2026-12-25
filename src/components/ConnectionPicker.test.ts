@@ -9,7 +9,7 @@ import { connectRelay, device } from '../lib/device.svelte.js'
 const HEX = 'd'.repeat(64)
 
 vi.mock('../lib/device.svelte.js', () => ({
-  device: { connected: false, mode: 'none', error: null, portInfo: '' },
+  device: { connected: false, mode: 'none', error: null, relayStatusError: null, portInfo: '' },
   connectSerial: vi.fn().mockResolvedValue(undefined),
   connectHttp: vi.fn().mockResolvedValue(undefined),
   connectRelay: vi.fn().mockResolvedValue(undefined),
@@ -41,10 +41,31 @@ beforeEach(() => {
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).connected = false
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).mode = 'none'
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).error = null
+  device.relayStatusError = null
   ;(device as { connected: boolean; mode: string; error: unknown; portInfo: string }).portInfo = ''
 })
 
 describe('ConnectionPicker', () => {
+  it.each([
+    ['refused', 'no answer', ['refused', 'no answer']],
+    ['no answer', 'no answer', ['no answer']],
+  ])('shows what failed and why WiFi went quiet, the same words once: %s, %s', (error, relayStatusError, shown) => {
+    device.connected = true
+    device.mode = 'relay'
+    device.error = error
+    device.relayStatusError = relayStatusError
+    const { container } = render(ConnectionPicker)
+    expect([...container.querySelectorAll('.error-text.error')].map((el) => el.firstChild?.textContent?.trim())).toEqual(shown)
+  })
+
+  it('lets an error be dismissed, but not a signer that went quiet', async () => {
+    device.error = 'refused'
+    device.relayStatusError = 'no answer'
+    render(ConnectionPicker)
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect([device.error, device.relayStatusError]).toEqual([null, 'no answer'])
+  })
+
   it('prefills and connects with every remembered relay for a WiFi signer', async () => {
     const relays = [
       'wss://relay.trotters.cc',

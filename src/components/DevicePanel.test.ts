@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
-import { device, isRevokingAll, mgmtRevokeAll, serialTransport } from '../lib/device.svelte.js'
+import { device, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
@@ -19,7 +19,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     return () => { notify = () => {} }
   })
   const state: Record<string, unknown> = {
-    connected: true, mode: 'relay', error: null, masters: [], slots: [],
+    connected: true, mode: 'relay', error: null, relayStatusError: null, masters: [], slots: [],
     relayStatus: null, bridgeAuthed: false, connectionGeneration: 0,
     vaultRelayTarget: null, vaultUnlockRequest: null, vaultReconnect: null,
   }
@@ -68,7 +68,33 @@ beforeEach(() => {
   ;(device as { masters: unknown[] }).masters = []
   ;(device as { mode: string }).mode = 'relay'
   ;(device as { relayStatus: unknown }).relayStatus = null
+  device.error = null
+  device.relayStatusError = null
   vi.mocked(serialTransport.sendAndReceive).mockReset()
+})
+
+describe('DevicePanel errors on WiFi', () => {
+  it.each([
+    ['Quiet', relaySetLogQuiet],
+    ['Flipped', setDisplayFlip],
+  ])('a retry of "%s" clears the error before it', async (label, change) => {
+    ;(device as { relayStatus: unknown }).relayStatus = { log_quiet: false, display_flip: false }
+    vi.mocked(change).mockReset().mockRejectedValueOnce(new Error('refused'))
+    render(DevicePanel)
+    await fireEvent.click(screen.getByText(label))
+    await waitFor(() => expect(device.error).toBe('refused'))
+    await fireEvent.click(screen.getByText(label))
+    expect(change).toHaveBeenCalledTimes(2)
+    expect(device.error).toBeNull()
+  })
+
+  it('says the signer stopped answering only when a status read failed', async () => {
+    device.error = 'refused'
+    render(DevicePanel)
+    expect(screen.queryByText(/stopped answering over WiFi/)).toBeNull()
+    device.relayStatusError = 'timeout waiting for device (get_status)'
+    expect(await screen.findByText(/stopped answering over WiFi/)).toBeTruthy()
+  })
 })
 
 describe('DevicePanel summary: locked signer with phones', () => {
@@ -175,12 +201,14 @@ describe('DevicePanel: disconnect all apps', () => {
 
   it('asks first, then says how it went', async () => {
     vi.mocked(mgmtRevokeAll).mockResolvedValue('Disconnected 3 apps.')
+    device.error = 'The signer did not disconnect the app.'
     render(DevicePanel)
     await fireEvent.click(await screen.findByRole('button', { name: 'Disconnect all 3' }))
     expect(mgmtRevokeAll).not.toHaveBeenCalled()
     await fireEvent.click(screen.getByRole('button', { name: 'Yes, disconnect all' }))
     expect(await screen.findByText('Disconnected 3 apps.')).toBeTruthy()
     expect(mgmtRevokeAll).toHaveBeenCalledTimes(1)
+    expect(device.error).toBeNull()
   })
 
   it('shows one that is still running when the page is opened again', async () => {
