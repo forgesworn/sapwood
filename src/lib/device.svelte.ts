@@ -63,12 +63,30 @@ import {
 } from './slot-pages.js'
 import { assertLabelFits, clampLabel } from './slot-label.js'
 import { SlotCreateError } from './slot-create-error.js'
+import { plainReason, storageOutcome } from './storage-outcomes.js'
 import { markPairingBackupStale } from './pairing-backup.js'
 import { permissionChanges, permissionSlotUnchanged, upgradeBlockedReason, type PresetPermissionReview } from './client-permission-upgrade.js'
 
 // --- Reactive state ---
 
 export type TransportMode = 'none' | 'serial' | 'http' | 'relay'
+
+/** An app as it was listed. A disconnect takes it off the list, and repeating
+ *  one the signer could not save still has to name it. */
+interface ListedApp {
+  /** The identity whose list it was on. */
+  npub: string
+  slotIndex: number
+  label: string
+  fingerprint?: string
+}
+
+export interface StorageNotice {
+  npub: string
+  message: string
+  /** The disconnect to ask for again, when that may save it. */
+  repeat: ListedApp | null
+}
 
 /** Live device status reported by a wifi device over the relay (kind 24134). */
 export interface RelayStatus {
@@ -260,6 +278,10 @@ export const device = $state({
   /** When set, the signer is waiting on a physical button hold and this is the
    *  instruction to show (e.g. the one-time USB pairing). Cleared when done. */
   awaitingButton: null as string | null,
+  /** A change the signer made but could not fully save. Kept apart from
+   *  `error`, which every refresh clears: after a restart a disconnected app
+   *  may have its access back. */
+  storageNotice: null as StorageNotice | null,
   /** Sapwood let go of the cable after a minute with nothing happening, so
    *  other tools can open the port. The connect screen says so. */
   idleReleased: false,
@@ -1946,20 +1968,100 @@ export async function relayApproveSigning(slotIndex: number, expectedFingerprint
   notePairingBackupStale()
 }
 
-/** Revoke a client slot over the relay (operator-authorised). */
-export async function relayRevokeClient(slotIndex: number, expectedFingerprint?: string): Promise<void> {
+// --- Changes the signer makes but cannot save ---
+
+function identityNpub(master: number): string {
+  return device.masters.find((m) => !m.persona && m.slot === master)?.npub ?? ''
+}
+
+function listedApp(slotIndex: number, master = device.selectedSlot): ListedApp {
+  const slot = device.selectedSlot === master ? device.slots.find((s) => s.slot_index === slotIndex) : undefined
+  return {
+    npub: identityNpub(master),
+    slotIndex,
+    label: slot?.label || 'The app',
+    fingerprint: slot?.secret_fingerprint,
+  }
+}
+
+/** Keep the signer's warning about a change it made but could not fully save.
+ *  False when `reply` is an ordinary refusal, so nothing changed. */
+function noteUnsaved(reply: unknown, npub: string, change: string, repeat: ListedApp | null = null): boolean {
+  const outcome = storageOutcome(reply instanceof Error ? reply.message : String(reply), change)
+  if (!outcome) return false
+  device.storageNotice = { npub, message: outcome.message, repeat: outcome.repeatable ? repeat : null }
+  return true
+}
+
+/** The signer writes an identity's whole app list each time, so one clean
+ *  save also saves an earlier change it could not. */
+function noteSaved(npub: string): void {
+  if (device.storageNotice?.npub === npub) device.storageNotice = null
+}
+
+/** Whether the disconnect in the notice can be asked for again from here. */
+export function canRepeatDisconnect(): boolean {
+  const app = device.storageNotice?.repeat
+  return !!app && device.connected && (device.mode === 'serial' || device.mode === 'relay')
+    && identityNpub(device.selectedSlot) === app.npub
+}
+
+/** Ask again for a disconnect the signer could not save. Throws, and keeps the
+ *  notice, when that cannot be asked safely. */
+export async function repeatDisconnect(): Promise<void> {
+  const notice = device.storageNotice
+  const app = notice?.repeat
+  if (!app || !canRepeatDisconnect()) return
+  const master = device.selectedSlot
+  // The signer gives a freed slot to the next app, and over USB a disconnect
+  // names only the slot.
+  const slots = device.mode === 'serial' ? await serialFetchSlots(master) : device.slots
+  const holder = slots.find((s) => s.slot_index === app.slotIndex)
+  if (holder && !(app.fingerprint && holder.secret_fingerprint)) {
+    throw new Error('Sapwood cannot tell which app is in its place now. Check the app list, and disconnect it there if it is back.')
+  }
+  // Another app there means the list was saved since, without this one.
+  if (holder && holder.secret_fingerprint !== app.fingerprint) return noteSaved(app.npub)
+  try {
+    if (device.mode === 'relay') await relayRevokeClient(app.slotIndex, app.fingerprint, app)
+    else await serialRevokeClient(app.slotIndex, master, app)
+  } catch (error) {
+    if (!(error instanceof Error && /no such slot/i.test(error.message))) throw error
+  }
+  // Still this notice: the signer found no such app to save. A later change may
+  // have saved the list, but a list it cannot read gets the same answer.
+  if (device.storageNotice === notice) {
+    device.storageNotice = {
+      npub: app.npub,
+      message: `${app.label} is disconnected, and the signer found nothing more to save for it. Check the app list after the next restart.`,
+      repeat: null,
+    }
+  }
+}
+
+/** Revoke a client slot over the relay (operator-authorised). False when the
+ *  app is off but the signer could not fully save that: see `storageNotice`. */
+export async function relayRevokeClient(
+  slotIndex: number, expectedFingerprint?: string, app = listedApp(slotIndex),
+): Promise<boolean> {
   if (!relayTransport) throw new Error('not connected over relay')
   const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
+  let saved = true
   try {
     await relayTransport.request('revoke_client', {
       slot_index: slotIndex,
       expected_secret_fingerprint: fingerprint,
     }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
+    noteSaved(app.npub)
   } catch (error) {
-    return rethrowAfterManagementConflict(error)
+    if (!noteUnsaved(error, app.npub, `${app.label} is disconnected`, { ...app, fingerprint })) {
+      return rethrowAfterManagementConflict(error)
+    }
+    saved = false
   }
   await relayRefresh()
   notePairingBackupStale()
+  return saved
 }
 
 /** The fields a client update may carry. `escalate` is the owner's
@@ -1975,25 +2077,33 @@ export type ClientUpdate = {
   bound_identity?: string
 }
 
-/** Update a client slot (label / kind perms / auto-approve) over the relay. */
+/** Update a client slot (label / kind perms / auto-approve) over the relay.
+ *  False when it took hold but the signer could not fully save it. */
 export async function relayUpdateClient(
   slotIndex: number,
   changes: ClientUpdate,
   expectedFingerprint?: string,
-): Promise<void> {
+): Promise<boolean> {
   if (!relayTransport) throw new Error('not connected over relay')
   const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
+  const app = listedApp(slotIndex)
+  let saved = true
   try {
     await relayTransport.request('update_client', {
       slot_index: slotIndex,
       expected_secret_fingerprint: fingerprint,
       ...changes,
     }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
+    noteSaved(app.npub)
   } catch (error) {
-    return rethrowAfterManagementConflict(error)
+    if (!noteUnsaved(error, app.npub, `${app.label} has its new permissions`)) {
+      return rethrowAfterManagementConflict(error)
+    }
+    saved = false
   }
   await relayRefresh()
   notePairingBackupStale()
+  return saved
 }
 
 /**
@@ -4091,24 +4201,66 @@ export async function serialCreateClient(
   return { bunker_uri, secret: info.secret, signing_approved: false, slot_index: info.slot_index }
 }
 
+/** The signer's answer about a slot it does not hold comes in the success
+ *  frame, but it wrote nothing, so it settles no earlier change. */
+const NOT_FOUND = 'not found'
+
 // `master` is fixed when each of these is called: slots are numbered per
 // identity, so one chosen while the signer is busy has a different app there.
 
-/** Revoke a client slot over USB. */
-export async function serialRevokeClient(slotIndex: number, master = device.selectedSlot): Promise<void> {
+/** Revoke a client slot over USB. False when the app is off but the signer
+ *  could not fully save that: `storageNotice` says what a restart means. */
+export async function serialRevokeClient(
+  slotIndex: number, master = device.selectedSlot, app = listedApp(slotIndex, master),
+): Promise<boolean> {
   const generation = device.connectionGeneration
   await ensureBridgeAuth()
   assertSameConnection(generation)
   const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(master, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
   assertSameConnection(generation)
-  if (resp.type !== FrameType.CONNSLOT_REVOKE_RESP) throw new Error('Revoke rejected')
+  const reply = new TextDecoder().decode(resp.payload).trim()
+  const saved = resp.type === FrameType.CONNSLOT_REVOKE_RESP
+  if (!saved && !noteUnsaved(reply, app.npub, `${app.label} is disconnected`, app)) throw disconnectRefused(reply)
+  if (saved && reply !== NOT_FOUND) noteSaved(app.npub)
   await refreshSlots()
   assertSameConnection(generation)
   notePairingBackupStale()
+  return saved
 }
 
-/** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device. */
-export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<void> {
+/** Revoke a client slot over a bridge. False as for `serialRevokeClient`. */
+async function httpRevokeClient(slotIndex: number): Promise<boolean> {
+  const app = listedApp(slotIndex)
+  const listed = () => device.slots.some((s) => s.slot_index === slotIndex)
+  const wasListed = listed()
+  const resp = await httpTransport.revokeSlot(device.selectedSlot, slotIndex)
+  const reason = new TextDecoder().decode(resp.payload).trim()
+  const saved = resp.type === FrameType.ACK
+  const noted = !saved && noteUnsaved(reason, app.npub, `${app.label} is disconnected`, app)
+  if (saved) noteSaved(app.npub)
+  await refreshSlots()
+  if (!saved && !noted) {
+    // An older bridge keeps the signer's reason to itself, but an app that has
+    // left the list is off all the same.
+    if (reason || !wasListed || listed()) throw disconnectRefused(reason)
+    device.storageNotice = {
+      npub: app.npub,
+      message: `${app.label} is disconnected, but the bridge did not say whether the signer saved that. Check the app list after the next restart.`,
+      repeat: app,
+    }
+  }
+  return saved
+}
+
+function disconnectRefused(reason: string): Error {
+  return new Error(reason
+    ? `The signer did not disconnect the app: ${plainReason(reason)}.`
+    : 'The signer did not disconnect the app.')
+}
+
+/** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device.
+ *  False when it took hold but the signer could not fully save it. */
+export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<boolean> {
   const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
   const generation = device.connectionGeneration
   await ensureBridgeAuth()
@@ -4116,10 +4268,15 @@ export async function serialUpdateClient(slotIndex: number, changes: ClientUpdat
   const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
     serialTransport.sendAndReceive(buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
   assertSameConnection(generation)
-  if (resp.type !== FrameType.CONNSLOT_UPDATE_RESP) throw new Error(holdRefusal(resp.payload))
+  const npub = identityNpub(master)
+  const reply = new TextDecoder().decode(resp.payload).trim()
+  const saved = resp.type === FrameType.CONNSLOT_UPDATE_RESP
+  if (!saved && !noteUnsaved(reply, npub, `${name} has its new permissions`)) throw new Error(holdRefusal(resp.payload))
+  if (saved && reply !== NOT_FOUND) noteSaved(npub)
   await refreshSlots()
   assertSameConnection(generation)
   notePairingBackupStale()
+  return saved
 }
 
 /** Fetch the bunker URI for a slot over USB (relays from the last wifi flash). */
@@ -4233,7 +4390,8 @@ export async function ensureSapwoodPairing(): Promise<string> {
   }
   const created = await createManagerSlot(client, master)
   try {
-    await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL, master)
+    const saved = await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL, master)
+    if (!saved) throw new Error('The signer could not save the permissions of Sapwood’s own connection, so it was not kept.')
     await nip46UsbConnect(masterHex, created.secret)
   } catch (error) {
     // Leave no half pairing behind: a slot without its ceiling (or without a
@@ -4364,7 +4522,9 @@ export async function mgmtCreateClient(
       // the first sign_event still needs the device button.
       // A persona is recorded on the slot under the same hold, as the relay
       // path does, or nothing could later say which one the app uses.
-      await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
+      const saved = await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
+      // After a restart the app would be back on the signer's wider defaults.
+      if (!saved) throw new Error('The signer could not save this app’s permissions, so the app was not connected.')
     } catch (error) {
       // A refused hold can only be rolled back on the original signer.
       assertSameConnection(generation)
@@ -4528,13 +4688,16 @@ async function reissueClientUri(slotIndex: number, expectedFingerprint?: string)
   throw new Error('Could not fetch this connection link from the signer. Refresh the signer or create a fresh connection.')
 }
 
-export async function mgmtRevokeClient(slotIndex: number, expectedFingerprint?: string): Promise<void> {
+/** Disconnect an app. False when it is off but the signer could not fully save
+ *  that; `device.storageNotice` then says what a restart means. */
+export async function mgmtRevokeClient(slotIndex: number, expectedFingerprint?: string): Promise<boolean> {
   if (device.mode === 'relay') return relayRevokeClient(slotIndex, expectedFingerprint)
   if (device.mode === 'serial') return serialRevokeClient(slotIndex)
+  if (device.mode === 'http') return httpRevokeClient(slotIndex)
   throw new Error('not connected')
 }
 
-export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate, expectedFingerprint?: string): Promise<void> {
+export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate, expectedFingerprint?: string): Promise<boolean> {
   if (typeof changes.label === 'string') assertLabelFits(changes.label)
   if (device.mode === 'relay') return relayUpdateClient(slotIndex, changes, expectedFingerprint)
   if (device.mode === 'serial') return serialUpdateClient(slotIndex, changes)
@@ -4562,6 +4725,7 @@ export async function mgmtWithdrawConsent(snapshot: ConnectSlot, client?: string
   const mode = device.mode
   const current = relayTransport
   const fingerprint = snapshot.secret_fingerprint
+  const npub = identityNpub(master)
   const contextCurrent = () => device.connected && device.connectionGeneration === generation
     && device.selectedSlot === master && device.mode === mode && relayTransport === current
   if (!contextCurrent() || (mode !== 'serial' && mode !== 'relay')) throw new Error('Connect with management access')
@@ -4582,7 +4746,12 @@ export async function mgmtWithdrawConsent(snapshot: ConnectSlot, client?: string
       throw new Error('This signer does not support per-device consent management')
     }
     if (!contextCurrent()) throw new Error('Connection changed before withdrawal')
-    await current.request(identity === undefined ? 'clear_client_identities' : 'revoke_client_identity', params, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
+    try {
+      await current.request(identity === undefined ? 'clear_client_identities' : 'revoke_client_identity', params, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
+      noteSaved(npub)
+    } catch (error) {
+      if (!noteUnsaved(error, npub, 'The consent is withdrawn')) throw error
+    }
   } else {
     await ensureBridgeAuth()
     if (!contextCurrent()) throw new Error('Connection changed before withdrawal')
@@ -4590,7 +4759,9 @@ export async function mgmtWithdrawConsent(snapshot: ConnectSlot, client?: string
       slot_index: snapshot.slot_index, expected_secret_fingerprint: fingerprint,
       withdraw_consent_v1: { ...(client === undefined ? {} : { client_pubkey: client }), ...(identity === undefined ? {} : { identity }) },
     }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
-    if (response.type !== FrameType.CONNSLOT_UPDATE_RESP || new TextDecoder().decode(response.payload) !== 'consent_withdrawn_v1') {
+    const reply = new TextDecoder().decode(response.payload)
+    if (response.type === FrameType.CONNSLOT_UPDATE_RESP && reply === 'consent_withdrawn_v1') noteSaved(npub)
+    else if (response.type !== FrameType.NACK || !noteUnsaved(reply, npub, 'The consent is withdrawn')) {
       throw new Error('The signer did not confirm consent withdrawal; refresh before retrying')
     }
   }

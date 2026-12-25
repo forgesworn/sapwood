@@ -553,19 +553,24 @@
     revokeAllPending = true
     revokeAllResult = null
     let done = 0
+    let saved = true
     try {
-      if (overBridge) {
-        await httpTransport.clearClients(device.selectedSlot)
+      // Only the Pi's bridge has a bulk clear; the others refuse it unsent.
+      if (overBridge && (await httpTransport.clearClients(device.selectedSlot)).type === FrameType.ACK) {
         done = n
       } else {
         // Revoke highest slot first so indices stay stable as the list shrinks.
         const slots = [...device.slots].sort((a, b) => b.slot_index - a.slot_index)
         for (const slot of slots) {
-          await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
+          saved = await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint)
           done++
+          // The signer may need a restart, or some room, before another change.
+          if (!saved) break
         }
       }
-      revokeAllResult = `Disconnected ${done} app${done === 1 ? '' : 's'}.`
+      revokeAllResult = saved
+        ? `Disconnected ${done} app${done === 1 ? '' : 's'}.`
+        : `Disconnected ${done} of ${n}, then stopped. The notice at the top says why, and what to do.`
     } catch (e) {
       revokeAllResult = `Disconnected ${done} of ${n}, then stopped: ${e instanceof Error ? e.message : 'failed'}`
     } finally {

@@ -1,3 +1,5 @@
+import { plainReason } from './storage-outcomes.js'
+
 // Wording for the moments the signer waits for its button. Every card that
 // changes something is approved by the same gesture, a two-second hold, and a
 // short press refuses, so the owner is told the same way everywhere.
@@ -19,5 +21,5 @@ export const HOLD_MISSED = 'Not approved on the signer, so nothing was changed. 
  *  expired card with no reason or `denied`; any other text is a real refusal. */
 export function holdRefusal(payload: Uint8Array): string {
   const reason = new TextDecoder().decode(payload).trim()
-  return !reason || /^denied$/i.test(reason) ? HOLD_MISSED : `The signer refused the change: ${reason}.`
+  return !reason || /^denied$/i.test(reason) ? HOLD_MISSED : `The signer refused the change: ${plainReason(reason)}.`
 }

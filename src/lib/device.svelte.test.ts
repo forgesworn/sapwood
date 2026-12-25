@@ -45,7 +45,10 @@ vi.mock('./nip46-usb.js', () => ({
     error instanceof Error && (error as { unpaired?: unknown }).unpaired === true,
 }))
 vi.mock('./http.js', () => ({
-  httpTransport: { on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn() },
+  httpTransport: {
+    on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
+    revokeSlot: vi.fn(), fetchSlots: vi.fn(),
+  },
   HttpTransport: class {},
 }))
 vi.mock('./profiles.js', async (orig) => {
@@ -112,7 +115,7 @@ vi.mock('./relay-transport.js', () => {
 
 import {
   abortNetworkConfig, device, syncIdentityMeta, IdentityCardSkipped, configureNetwork, configureNetworkRemotely, getNetworkConfig,
-  mgmtCreateClient, mgmtRevokeClient, mgmtUpdateClient, mgmtApproveSigning,
+  mgmtCreateClient, mgmtRevokeClient, mgmtUpdateClient, mgmtApproveSigning, canRepeatDisconnect, repeatDisconnect,
   mgmtClientUri, connectRelay, disconnect, refreshRelayAudit,
   patchNetworkOverUsb, refreshUsbNetworkState, setOperatorOverUsb, scanWifi,
   ensureSapwoodPairing, serialRemovePersona, vaultReconnectShouldAbort,
@@ -123,6 +126,7 @@ import {
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
+import { httpTransport } from './http.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { usbMoveDigest, usbMoveSettingDigest } from './usb-move.js'
 import { joinedSsid } from './joined-network.js'
@@ -3618,6 +3622,22 @@ describe('Sapwood manager pairing', () => {
     expect(signer.sent).not.toContain(FrameType.CONNSLOT_CREATE)
   })
 
+  it('keeps no manager slot whose permissions a restart would widen', async () => {
+    const signer = armSigner([])
+    const answer = serialMock.sendAndReceive.getMockImplementation()!
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array, expected: number[]) =>
+      expected.includes(FrameType.CONNSLOT_UPDATE_RESP)
+        ? { type: FrameType.NACK, payload: enc('storage_full: permission change holds until the next restart only; there was no room to save it; free some room, then repeat the request') }
+        : answer(bytes, expected))
+    nip46Mock.connectWithSecret.mockClear()
+
+    await expect(ensureSapwoodPairing()).rejects.toThrow(/could not save/)
+
+    expect(signer.slots).toHaveLength(0)
+    expect(nip46Mock.connectWithSecret).not.toHaveBeenCalled()
+    expect(localStorage.getItem(`heartwood_nip46_usb_pairing:${MASTER_HEX}`)).toBeNull()
+  })
+
   it('reclaims an abandoned Sapwood manager slot when the table is full', async () => {
     // 15 real apps plus a manager slot bound to a client key this browser no
     // longer holds. Without the sweep, removing a persona to free space is
@@ -4558,5 +4578,201 @@ describe('moving USB management with the operator key', () => {
     signer({ [FrameType.USB_MOVE_CHALLENGE]: () => ({ type: FrameType.NACK, payload: new Uint8Array() }) })
     await expect(setUsbMoveRequiresOperator(true)).rejects.toThrow(/Update it over USB/)
     expect(device.usbMove).toEqual({ supported: false, required: false, operatorPubHex: null })
+  })
+})
+
+describe('a change the signer makes but cannot save', () => {
+  const FP = 'cc'.repeat(32), OTHER_FP = 'dd'.repeat(32), CLIENT = 'aa'.repeat(32)
+  // `RevocationSave::describe` in heartwood-esp32 firmware/src/policy.rs.
+  const heldUntilRestart = (what: string) =>
+    `storage_unavailable: ${what} holds until the next restart only; it could not be saved; repeat the request to try the save again`
+  const bytes = (text: string) => new TextEncoder().encode(text)
+  const nack = (text: string) => ({ type: FrameType.NACK, payload: bytes(text) })
+  const app = (slot_index: number, label: string, secret_fingerprint = FP): ConnectSlot => ({
+    slot_index, label, secret: '', current_pubkey: CLIENT, allowed_methods: ['sign_event'], allowed_kinds: [],
+    auto_approve: true, signing_approved: true, secret_fingerprint,
+    client_approvals: [{ client_pubkey: CLIENT, approved_identities: [], legacy_identity_tags: [] }],
+  })
+
+  /** A signer that holds `apps`, drops one when told to, and answers changes
+   *  with `replies` in turn, then cleanly. */
+  function usbSigner(apps: ConnectSlot[], ...replies: { type: number; payload: Uint8Array }[]) {
+    const revoked: number[] = []
+    serialMock.sendAndReceive.mockImplementation(async (frame: Uint8Array) => {
+      const { type, payload } = parseFrame(frame)!
+      if (type === FrameType.CONNSLOT_LIST) return { type: FrameType.CONNSLOT_LIST_RESP, payload: bytes(JSON.stringify(apps)) }
+      if (type === FrameType.CONNSLOT_CREATE) {
+        apps.push(app(5, 'new app'))
+        return { type: FrameType.CONNSLOT_CREATE_RESP, payload: bytes('{"slot_index":5,"secret":"s"}') }
+      }
+      if (type === FrameType.CONNSLOT_URI) return { type: FrameType.CONNSLOT_URI_RESP, payload: bytes('bunker://x') }
+      if (type === FrameType.CONNSLOT_REVOKE) {
+        revoked.push(payload[1]!)
+        const at = apps.findIndex((slot) => slot.slot_index === payload[1])
+        if (at >= 0) apps.splice(at, 1)
+        return replies.shift() ?? { type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('ok') }
+      }
+      if (type === FrameType.CONNSLOT_UPDATE) return replies.shift() ?? { type: FrameType.CONNSLOT_UPDATE_RESP, payload: bytes('ok') }
+      return nack('')
+    })
+    device.mode = 'serial'; device.connected = true; device.bridgeAuthed = true; device.selectedSlot = 0
+    device.masters = [freshMaster().master]
+    device.slots = [...apps]
+    return revoked
+  }
+
+  beforeEach(() => { device.storageNotice = null; device.error = null })
+  afterEach(() => { device.storageNotice = null })
+
+  it('USB: takes the app off the list and says a restart may bring it back', async () => {
+    usbSigner([app(2, 'gossip')], nack(heldUntilRestart('pairing revocation')))
+    expect(await mgmtRevokeClient(2, FP)).toBe(false)
+    expect(device.slots).toEqual([])
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected for now, .* a restart may undo it/)
+    expect(canRepeatDisconnect()).toBe(true)
+  })
+
+  it('USB: gives the reason for a refusal, and leaves the app listed', async () => {
+    const apps = [app(2, 'gossip')]
+    usbSigner(apps)
+    serialMock.sendAndReceive.mockResolvedValueOnce(nack('connection-slot management requires an authenticated bridge session'))
+    await expect(mgmtRevokeClient(2, FP)).rejects.toThrow(/did not disconnect the app: .*authenticated bridge session/)
+    expect(device.slots).toHaveLength(1)
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('repeats a disconnect that is no longer listed, and keeps its name if that fails too', async () => {
+    const held = nack(heldUntilRestart('pairing revocation'))
+    const revoked = usbSigner([app(2, 'gossip')], held, held)
+    await mgmtRevokeClient(2, FP)
+    await repeatDisconnect()
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected for now/)
+    await repeatDisconnect()
+    expect(revoked).toEqual([2, 2, 2])
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('never repeats it against a different app that now has the slot', async () => {
+    const apps = [app(2, 'gossip')]
+    const revoked = usbSigner(apps, nack(heldUntilRestart('pairing revocation')))
+    await mgmtRevokeClient(2, FP)
+    apps.push(app(2, 'coracle', OTHER_FP))
+    await repeatDisconnect()
+    expect(revoked).toEqual([2])
+    expect(device.slots.map((slot) => slot.label)).toEqual(['coracle'])
+    // Saving that app wrote the whole list, without the first one.
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('sends nothing when it cannot tell which app has the slot', async () => {
+    const apps = [app(2, 'gossip')]
+    const revoked = usbSigner(apps, nack(heldUntilRestart('pairing revocation')))
+    await mgmtRevokeClient(2, FP)
+    apps.push({ ...app(2, 'gossip'), secret_fingerprint: undefined })
+    await expect(repeatDisconnect()).rejects.toThrow(/cannot tell which app/)
+    expect(revoked).toEqual([2])
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected for now/)
+  })
+
+  it('does not call it saved when the signer finds nothing to save', async () => {
+    usbSigner([app(2, 'gossip')],
+      nack(heldUntilRestart('pairing revocation')), { type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('not found') })
+    await mgmtRevokeClient(2, FP)
+    await repeatDisconnect()
+    // The firmware says the same of a list it cannot read until a restart.
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected, .*nothing more to save.* after the next restart/)
+    expect(canRepeatDisconnect()).toBe(false)
+  })
+
+  it('offers no repeat while another identity is on screen', async () => {
+    usbSigner([app(2, 'gossip')], nack(heldUntilRestart('pairing revocation')))
+    await mgmtRevokeClient(2, FP)
+    device.masters = [freshMaster().master]
+    expect(canRepeatDisconnect()).toBe(false)
+    expect(device.storageNotice).not.toBeNull()
+  })
+
+  it('a later change that saves settles the earlier one', async () => {
+    usbSigner([app(2, 'gossip'), app(3, 'coracle', OTHER_FP)], nack(heldUntilRestart('pairing revocation')))
+    await mgmtRevokeClient(2, FP)
+    expect(await mgmtRevokeClient(3, OTHER_FP)).toBe(true)
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('"not found" settles nothing: the signer wrote nothing', async () => {
+    usbSigner([app(2, 'gossip'), app(3, 'coracle', OTHER_FP)],
+      nack(heldUntilRestart('pairing revocation')), { type: FrameType.CONNSLOT_REVOKE_RESP, payload: bytes('not found') })
+    await mgmtRevokeClient(2, FP)
+    await mgmtRevokeClient(3, OTHER_FP)
+    expect(device.storageNotice?.message).toMatch(/^gossip/)
+    serialMock.sendAndReceive.mockResolvedValueOnce({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: bytes('not found') })
+    await mgmtUpdateClient(3, { auto_approve: false }, OTHER_FP)
+    expect(device.storageNotice?.message).toMatch(/^gossip/)
+  })
+
+  it('USB: never calls narrower permissions that took hold a refusal', async () => {
+    usbSigner([app(2, 'gossip')], nack(heldUntilRestart('permission change')))
+    expect(await mgmtUpdateClient(2, { auto_approve: false }, FP)).toBe(false)
+    expect(device.storageNotice?.message).toMatch(/^gossip has its new permissions for now, /)
+    expect(canRepeatDisconnect()).toBe(false)
+  })
+
+  it('USB: does not keep a new app whose permissions a restart would widen', async () => {
+    const revoked = usbSigner([], nack(heldUntilRestart('permission change')))
+    await expect(mgmtCreateClient('new app', fullClientPolicy(false))).rejects.toThrow(/could not save/)
+    expect(revoked).toEqual([5])
+    expect(device.storageNotice).toBeNull()
+  })
+
+  it('USB: reports withdrawn consent as withdrawn', async () => {
+    usbSigner([app(2, 'gossip')], nack(heldUntilRestart('consent withdrawal')))
+    await mgmtWithdrawConsent(app(2, 'gossip'), CLIENT)
+    expect(device.storageNotice?.message).toMatch(/^The consent is withdrawn for now, /)
+  })
+
+  it('WiFi: the warning outlives the refresh that clears errors', async () => {
+    const { pubHex } = freshMaster()
+    let clients = [{ slot_index: 2, label: 'gossip', allowed_methods: [], allowed_kinds: [], secret_fingerprint: FP }]
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return { master_count: 1, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') return { clients }
+      if (method === 'revoke_client') { clients = []; throw new Error(heldUntilRestart('client revocation')) }
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(await mgmtRevokeClient(2, FP)).toBe(false)
+      expect(device.slots).toEqual([])
+      expect(device.error).toBeNull()
+      expect(device.storageNotice?.message).toMatch(/^gossip is disconnected for now/)
+      relayRequestMock.mockRejectedValueOnce(new Error('no such slot: 2'))
+      await repeatDisconnect()
+      expect(device.storageNotice?.message).toMatch(/nothing more to save/)
+      expect(canRepeatDisconnect()).toBe(false)
+    } finally {
+      await disconnect()
+    }
+  })
+
+  it('bridge: tells a refusal from a disconnect the signer could not save', async () => {
+    device.mode = 'http'; device.connected = true; device.selectedSlot = 0
+    device.masters = [freshMaster().master]
+    const revoke = (type: typeof FrameType.ACK | typeof FrameType.NACK, reason: string, left: ConnectSlot[]) => {
+      device.slots = [app(2, 'gossip')]
+      vi.mocked(httpTransport.revokeSlot).mockResolvedValue({ type, payload: bytes(reason) })
+      vi.mocked(httpTransport.fetchSlots).mockImplementation(async () => { device.slots = left })
+      return mgmtRevokeClient(2, FP)
+    }
+    await expect(revoke(FrameType.NACK, '', [app(2, 'gossip')])).rejects.toThrow('The signer did not disconnect the app.')
+    expect(device.storageNotice).toBeNull()
+    expect(await revoke(FrameType.NACK, heldUntilRestart('pairing revocation'), [])).toBe(false)
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected for now/)
+    // An older bridge drops the signer's reason.
+    expect(await revoke(FrameType.NACK, '', [])).toBe(false)
+    expect(device.storageNotice?.message).toMatch(/^gossip is disconnected, but the bridge did not say/)
+    expect(await revoke(FrameType.ACK, '', [])).toBe(true)
+    expect(device.storageNotice).toBeNull()
   })
 })

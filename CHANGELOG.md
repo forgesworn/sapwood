@@ -38,6 +38,17 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Fixed
 
+- **Disconnecting an app says what the signer really did.** When the signer cuts
+  an app off but cannot save that, a restart may give the app its access back.
+  Over USB Sapwood only said "Revoke rejected", and over WiFi the warning was
+  gone within seconds. A notice now says so on every screen, with what to do and
+  a button to try saving again where that can help. It goes when the change is
+  saved, when it is dismissed or when the page is reloaded. Over USB and WiFi
+  the same goes for narrower permissions and withdrawn consent.
+- **"Disconnect all apps" over a bridge disconnects them.** Every bridge but the
+  Pi's was sent nothing, and Sapwood reported success. A single refused
+  disconnect over a bridge is now reported too.
+- `sapwood apps revoke` no longer reports an empty slot as revoked.
 - **A refused connection list over USB now says why.** Firmware with
   heartwood-esp32 #279 names the reason when it cannot send its connection
   list (`slot list too large`, `low memory`), and Sapwood showed "Slot list
