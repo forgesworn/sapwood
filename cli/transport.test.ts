@@ -195,3 +195,26 @@ describe('pickPort', () => {
       .toThrow(/COM7 {2}\(Espressif\)/)
   })
 })
+
+describe('waking a board that drops the first frame', () => {
+  it('resends the read-only probe until the signer answers, without closing', async () => {
+    const f = fakePort()
+    const t = NodeSerialTransport.wrap(f.port)
+    const pending = t.wake(4, 30)
+    // The first probe is lost; answer only after the second goes out.
+    await new Promise(r => setTimeout(r, 40))
+    f.receive(buildFrame(FrameType.FIRMWARE_INFO_RESPONSE, new TextEncoder().encode('{}')))
+    expect(await pending).toBe(true)
+    expect(f.writes.length).toBe(2)
+    expect(f.writes.every(w => w[2] === FrameType.FIRMWARE_INFO)).toBe(true)
+    expect(f.closes).toBe(0)
+  })
+
+  it('gives up quietly when nothing answers, leaving the port open', async () => {
+    const f = fakePort()
+    const t = NodeSerialTransport.wrap(f.port)
+    expect(await t.wake(3, 10)).toBe(false)
+    expect(f.writes.length).toBe(3)
+    expect(f.closes).toBe(0)
+  })
+})

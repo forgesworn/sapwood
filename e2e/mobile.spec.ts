@@ -63,6 +63,13 @@ test('no horizontal overflow on the connected Home; app actions stay inside thei
   expect(copyBox.x).toBeGreaterThanOrEqual(cardBox.x)
   expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
 
+  // The disconnect question is a full sentence; it must wrap, not overflow.
+  await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  await expect(card.getByText(/No button press is needed/)).toBeVisible()
+  expect(await overflow(page)).toBeLessThanOrEqual(1)
+  await card.screenshot({ path: testInfo.outputPath('disconnect-mobile.png') })
+  await card.getByRole('button', { name: 'Cancel' }).click()
+
   await card.getByRole('button', { name: 'Reconnect app' }).click()
   const recovery = card.getByRole('region')
   await expect(recovery).toBeVisible()
@@ -92,4 +99,44 @@ test('no horizontal overflow on any cockpit tab; bottom nav is docked and finger
   expect(box.height).toBeGreaterThanOrEqual(40)
   const viewport = page.viewportSize()!
   expect(box.y + box.height).toBeGreaterThan(viewport.height - 80)
+})
+
+// At desktop width the action row sits beside the app's details and does not
+// wrap, so an open disconnect question used to widen it past the card and
+// squeeze the details into a thin column. It must take a line of its own.
+test.describe('desktop width', () => {
+  test.use({ viewport: { width: 1100, height: 900 } })
+
+  test('an open disconnect question stays inside the app card on Home and in Advanced', async ({ page }) => {
+    await enableAdminTestSeam(page)
+    await page.goto('/#/')
+    await fakeConnect(page)
+    await expect(page.getByText('Connected apps')).toBeVisible()
+
+    for (const where of ['Home', 'Advanced']) {
+      if (where === 'Advanced') {
+        await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+        await page.getByRole('button', { name: 'Apps', exact: true }).click()
+      }
+      const card = page.locator('.app-card').filter({ hasText: 'Damus on my phone' }).first()
+      await expect(card).toBeVisible()
+      const before = (await card.boundingBox())!
+      const details = card.locator('.app-info, .app-identity').first()
+      const detailsBefore = (await details.boundingBox())!.width
+      await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
+      const question = card.getByText(/No button press is needed/)
+      await expect(question).toBeVisible()
+      expect(await overflow(page), `page overflow on ${where}`).toBeLessThanOrEqual(1)
+      const cardBox = (await card.boundingBox())!
+      expect(cardBox.width, `card width on ${where}`).toBeLessThanOrEqual(before.width + 1)
+      for (const el of [question, card.getByRole('button', { name: 'Yes, disconnect' })]) {
+        const box = (await el.boundingBox())!
+        expect(box.x, `left edge on ${where}`).toBeGreaterThanOrEqual(cardBox.x - 1)
+        expect(box.x + box.width, `right edge on ${where}`).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
+      }
+      // The details keep their width instead of being squeezed into a thin column.
+      expect((await details.boundingBox())!.width, `details width on ${where}`).toBeGreaterThanOrEqual(detailsBefore - 1)
+      await card.getByRole('button', { name: 'Cancel' }).click()
+    }
+  })
 })

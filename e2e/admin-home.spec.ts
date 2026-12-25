@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { getPublicKey } from 'nostr-tools'
 import { hexToBytes } from '@noble/hashes/utils.js'
-import { disableWebSerial, enableAdminTestSeam } from './helpers.js'
+import { disableWebSerial, enableAdminTestSeam, mountPagesMirror } from './helpers.js'
 
 // A wifi master (the npub field accepts hex; the UI abbreviates it for display).
 const MASTER = { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: 'a'.repeat(64) }
@@ -58,6 +58,43 @@ test('lands on the guided Home and reveals the Advanced cockpit', async ({ page 
   await expect(heroButton(page)).toBeVisible()
 })
 
+for (const { board, bundled, upgrade, prefix } of [
+  { board: 'esp32c6', bundled: '0.18.0-beta.41', upgrade: true, prefix: '/sapwood' },
+  { board: 'heltec-v4', bundled: '0.18.0-beta.39', upgrade: false, prefix: '' },
+]) {
+  test(`shows the bundled firmware for ${board}`, async ({ page }) => {
+    if (prefix) await mountPagesMirror(page)
+    await enableAdminTestSeam(page)
+    await page.route((url) => url.pathname === `${prefix}/firmware/version.json`, (route) => route.fulfill({
+      json: {
+        version: '0.18.0-beta.41',
+        boards: {
+          c6: { version: '0.18.0-beta.41', ota: false },
+          'heltec-v4': { version: '0.18.0-beta.39', ota: true },
+        },
+      },
+    }))
+    await page.goto(`${prefix}/#/`)
+    await page.evaluate(({ master, board }) => {
+      (window as unknown as { __sapwoodConnect: (o: unknown) => void }).__sapwoodConnect({
+        masters: [master], slots: [], mode: 'relay',
+        relayStatus: { board, version: '0.18.0-beta.39', master_count: 1, mode: 'wifi-standalone' },
+      })
+    }, { master: MASTER, board })
+
+    const nudge = page.getByText(/Firmware v.+ is available/)
+    if (upgrade) await expect(nudge).toContainText(bundled)
+    else await expect(nudge).toHaveCount(0)
+
+    await advancedToggle(page).click()
+    await page.getByRole('button', { name: 'Device', exact: true }).click()
+    await page.getByText('Firmware', { exact: true }).click()
+    const firmware = page.getByRole('region', { name: 'Update firmware' })
+    await expect(firmware.getByRole('row', { name: /Bundled with this app/ })).toContainText(bundled)
+    await expect(firmware.getByText('Your signer is up to date.')).toHaveCount(upgrade ? 0 : 1)
+  })
+}
+
 test('connect-an-app flow opens and gates on a name', async ({ page }) => {
   await enableAdminTestSeam(page)
   await page.goto('/#/')
@@ -66,6 +103,11 @@ test('connect-an-app flow opens and gates on a name', async ({ page }) => {
   await heroButton(page).click()
   await expect(page.getByText('What are you connecting?')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  await expect(page.getByText('0 of 64 bytes')).toBeVisible()
+  // The name is held to 64 bytes, not 64 characters: 40 two-byte letters stop at 32.
+  await page.getByPlaceholder('e.g. Damus on my phone').fill('é'.repeat(40))
+  await expect(page.getByPlaceholder('e.g. Damus on my phone')).toHaveValue('é'.repeat(32))
+  await expect(page.getByText('64 of 64 bytes')).toBeVisible()
   await page.getByPlaceholder('e.g. Damus on my phone').fill('Damus on my phone')
   await expect(page.getByRole('button', { name: 'Continue' })).toBeEnabled()
   await page.getByRole('button', { name: 'Continue' }).click()
@@ -293,4 +335,17 @@ test.describe('mobile', () => {
     )
     expect(overflow).toBeLessThanOrEqual(1)
   })
+})
+
+test('Manage relays on Home opens the relay editor in view', async ({ page }) => {
+  await enableAdminTestSeam(page)
+  await page.goto('/#/')
+  await fakeConnect(page)
+  await page.getByRole('button', { name: 'Manage relays' }).click()
+  await expect(page.locator('[data-section="relays"]')).toBeInViewport()
+
+  // The shortcut is for that arrival only: the tab opens normally afterwards.
+  await page.getByRole('button', { name: 'Apps', exact: true }).click()
+  await page.getByRole('button', { name: 'Device', exact: true }).click()
+  await expect(page.locator('[data-section="relays"]')).toBeHidden()
 })

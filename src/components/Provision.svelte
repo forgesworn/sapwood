@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { device, serialTransport, refreshMasters, serialDeriveIdentity, relayDeriveIdentity, relayProvisionIdentity, generateIdentity, getFirmwareVersion } from '../lib/device.svelte.js'
+  import { device, serialTransport, refreshMasters, serialDeriveIdentity, relayDeriveIdentity, relayProvisionIdentity, generateIdentity, getFirmwareVersion, whileAwaitingHold } from '../lib/device.svelte.js'
+  import { HOLD_MISSED, holdPrompt } from '../lib/button-prompt.js'
   import { FrameType } from '../lib/frame.js'
   import {
     deriveFromMnemonic,
@@ -23,9 +24,11 @@
   } from '../lib/recovery-words.js'
   import { rememberDevice } from '../lib/known-devices.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { nip19 } from 'nostr-tools'
   import PasswordReveal from './PasswordReveal.svelte'
   import { compareVersions } from '../lib/version.js'
+  import { storedLastRelays } from '../lib/wizard.js'
 
   // The just-provisioned wifi device, if any — only set when this device was
   // flashed in wifi mode (lastRelays present); drives the network-reachable note.
@@ -37,11 +40,8 @@
       const decoded = nip19.decode(npub)
       if (decoded.type !== 'npub') return
       const hex = decoded.data as string
-      let relays: string[] | null = null
-      try {
-        const saved = JSON.parse(localStorage.getItem('heartwood.lastRelays') ?? '[]')
-        if (Array.isArray(saved) && saved.length) relays = saved
-      } catch { /* not a wifi flash */ }
+      const saved = storedLastRelays()
+      const relays: string[] | null = saved.length ? saved : null
       rememberDevice(hex, relays ?? [], deviceLabel || undefined)
       // Only offer the WiFi handoff for devices flashed in wifi mode.
       handoff = relays ? { hex, relays } : null
@@ -315,11 +315,11 @@
         rememberProvisioned(res.npub, res.label)
       } else {
         const frame = buildProvisionFrame(pendingSecret, label, provisionMode)
-        const resp = await serialTransport.sendAndReceive(
+        const resp = await whileAwaitingHold(holdPrompt('Add identity?'), () => serialTransport.sendAndReceive(
           frame,
           [FrameType.ACK, FrameType.NACK],
-          30_000,
-        )
+          45_000, // longer than the signer keeps the card up (30 s)
+        ))
 
         if (resp.type === FrameType.ACK) {
           status = 'done'
@@ -330,7 +330,9 @@
           await refreshMasters()
         } else {
           status = 'error'
-          message = 'Device rejected the provision (CRC error or NVS write failure).'
+          message = /^denied$/i.test(new TextDecoder().decode(resp.payload).trim())
+            ? HOLD_MISSED
+            : 'Device rejected the provision (CRC error or NVS write failure).'
         }
       }
     } catch (e) {
@@ -533,7 +535,7 @@
           <span class="field-label">Derive from</span>
           <select class="field-input" bind:value={parentSlot} disabled={status === 'deriving'}>
             {#each signerParents as parent (identityKey(parent))}
-              <option value={parent.slot}>{parent.label ?? `slot ${parent.slot}`}</option>
+              <option value={parent.slot}>{identityName(parent) || `slot ${parent.slot}`}</option>
             {/each}
           </select>
         </label>

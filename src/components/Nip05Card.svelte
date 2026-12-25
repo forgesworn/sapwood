@@ -7,8 +7,10 @@
   import { listKnownDevices } from '../lib/known-devices.js'
   import { buildNostrJson, isValidNip05Name, nip05Identifier } from '../lib/nip05.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { copyText } from '../lib/clipboard.js'
   import { nip19 } from 'nostr-tools'
+  import { storedLastRelays } from '../lib/wizard.js'
 
   let name = $state('')
   let domain = $state('')
@@ -30,11 +32,7 @@
   function relaysFor(hex: string): string[] {
     const known = listKnownDevices().find((d) => d.pubHex === hex)
     if (known?.relays.length) return known.relays
-    try {
-      const saved = JSON.parse(localStorage.getItem('heartwood.lastRelays') ?? '[]')
-      if (Array.isArray(saved) && saved.length) return saved
-    } catch { /* none */ }
-    return []
+    return storedLastRelays()
   }
 
   const hex = $derived(masterHex(masterIdx))
@@ -83,7 +81,7 @@
             <span class="field-label">Identity</span>
             <select class="field-input" bind:value={masterIdx}>
               {#each device.masters as master, i (identityKey(master))}
-                <option value={i}>{master.label || `Slot ${master.slot}`}</option>
+                <option value={i}>{identityName(master) || `Slot ${master.slot}`}</option>
               {/each}
             </select>
           </label>

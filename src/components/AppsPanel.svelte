@@ -5,22 +5,28 @@
   // (pending approvals and per-app links exist only on the bridge; pre-approval
   // needs operator authority), never the vocabulary.
   import {
-    device, refreshSlots, httpTransport,
+    device, forgetSlotsUnless, refreshSlots, httpTransport,
     mgmtCreateClient, mgmtApproveSigning, mgmtRevokeClient, mgmtUpdateClient,
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
-    mgmtSetAwayApproval,
+    mgmtSetAwayApproval, whileAwaitingHold,
   } from '../lib/device.svelte.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import ClientConsent from './ClientConsent.svelte'
   import ApprovalQueue from './ApprovalQueue.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
+  import PairingQr from './PairingQr.svelte'
+  import PairingIdentity from './PairingIdentity.svelte'
   import AwayApproval from './AwayApproval.svelte'
   import { awayApprovalAvailability, awayApprovalOffered } from '../lib/away-approval.js'
   import type { ConnectSlot } from '../lib/types.js'
+  import { appIdentity, describeAppIdentity } from '../lib/app-identity.js'
   import { identityKey } from '../lib/identity-key.js'
   import { ensureProfiles, profileName } from '../lib/profiles.svelte.js'
+  import { HOLD_MISSED, holdPrompt, updateCard } from '../lib/button-prompt.js'
   import { copyText } from '../lib/clipboard.js'
+  import { clampLabel, labelCounter } from '../lib/slot-label.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
   import { exactPolicyFromSlot, fullClientPolicy } from '../lib/client-policy.js'
   import {
@@ -72,6 +78,9 @@
   let uriForSlot = $state<number | null>(null)
   let uriValue = $state('')
   let uriError = $state<string | null>(null)
+  // Only the newest request may fill the panel: a slow reply for one app must
+  // not appear as another app's QR.
+  let uriRequest = 0
   let replacingSlot = $state<number | null>(null)
 
   // --- Additive app-preset permission review (USB/relay only) ---
@@ -200,30 +209,46 @@
     if (pubkeys.length) ensureProfiles(pubkeys)
   })
 
+  // Slot numbers belong to one signer and identity. Switching away and
+  // back also dismisses the pending result, just like a visible link.
+  let selectionVersion = 0
+  function captureSelection() {
+    const version = selectionVersion
+    const { selectedSlot, connectionGeneration, mode } = device
+    const current = () => version === selectionVersion && device.connected
+      && device.connectionGeneration === connectionGeneration
+      && device.mode === mode && device.selectedSlot === selectedSlot
+    return { selectedSlot, current }
+  }
+
   async function handleCreate() {
     const label = newLabel.trim()
     if (!label) { createError = 'Name is required.'; return }
+    const { selectedSlot, current } = captureSelection()
     creating = true
     createError = null
     created = null
     try {
       if (overBridge) {
-        const result = await httpTransport.createSlot(device.selectedSlot, label)
+        const result = await httpTransport.createSlot(selectedSlot, label)
+        if (!current()) return
         let uri = (result.bunker_uri as string) ?? ''
         // heartwoodd returns { slot_index, secret, npub } without bunker_uri —
         // fetch the full URI from the slot endpoint.
         if (!uri && result.slot_index !== undefined) {
-          try { uri = await httpTransport.getSlotUri(device.selectedSlot, result.slot_index as number) }
+          try { uri = await httpTransport.getSlotUri(selectedSlot, result.slot_index as number) }
           catch { /* non-fatal */ }
+          if (!current()) return
         }
         created = { bunker_uri: uri, secret: result.secret as string | undefined }
       } else {
         const res = await mgmtCreateClient(label, fullClientPolicy(canApprove && preApprove))
+        if (!current()) return
         created = { bunker_uri: res.bunker_uri, secret: res.secret, signing_approved: res.signing_approved }
       }
       newLabel = ''
     } catch (e) {
-      createError = e instanceof Error ? e.message : 'Could not create the connection.'
+      if (current()) createError = e instanceof Error ? e.message : 'Could not create the connection.'
     } finally {
       creating = false
     }
@@ -264,7 +289,8 @@
     updatingSlot = slot.slot_index
     try {
       if (overBridge) {
-        await httpTransport.updateSlot(device.selectedSlot, slot.slot_index, changes)
+        await whileAwaitingHold(holdPrompt(updateCard(slot.label)), () =>
+          httpTransport.updateSlot(device.selectedSlot, slot.slot_index, changes))
         await refreshSlots()
       } else {
         // The mgmt layer expects an explicit list; empty means unrestricted.
@@ -277,7 +303,7 @@
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Update failed'
-      device.error = /denied/i.test(msg) ? 'Update denied on device.'
+      device.error = /denied/i.test(msg) ? HOLD_MISSED
         : /timeout/i.test(msg) ? 'Timed out waiting for the device to confirm.'
         : msg
     } finally {
@@ -310,6 +336,7 @@
 
   async function toggleUri(slot: ConnectSlot) {
     if (reviewBusy) return
+    const request = ++uriRequest
     if (uriForSlot === slot.slot_index) {
       uriForSlot = null
       uriValue = ''
@@ -319,8 +346,11 @@
     uriForSlot = slot.slot_index
     uriValue = ''
     uriError = null
-    try { uriValue = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint) }
-    catch {
+    try {
+      const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
+      if (request === uriRequest) uriValue = uri
+    } catch {
+      if (request !== uriRequest) return
       // Older WiFi firmware may not be able to re-show a link after a reload.
       // Current firmware can reissue it because the slot secret is reusable.
       uriError = slot.current_pubkey
@@ -337,24 +367,34 @@
     if (reviewBusy) return
     replacingSlot = slot.slot_index
     uriError = null
+    const { current } = captureSelection()
     try {
-      const label = slot.label || `app ${slot.slot_index}`
+      // A name set before the 64-byte limit may be longer; the new pairing
+      // gets it cut to fit, on a whole character.
+      const label = clampLabel(slot.label || `app ${slot.slot_index}`)
       const res = await mgmtCreateClient(label, exactPolicyFromSlot(slot))
+      if (!current()) return
       // Best-effort: drop the stale pending slot so it doesn't linger.
       try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) } catch { /* leave the orphan */ }
+      if (!current()) return
       created = { bunker_uri: res.bunker_uri, secret: res.secret, signing_approved: res.signing_approved }
       uriForSlot = null
       await refreshSlots()
     } catch (e) {
-      uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
+      if (current()) uriError = e instanceof Error ? e.message : 'Could not create a fresh link.'
     } finally {
       replacingSlot = null
     }
   }
 
   function handleIdentityChange(e: Event) {
-    device.selectedSlot = parseInt((e.target as HTMLSelectElement).value)
+    const next = parseInt((e.target as HTMLSelectElement).value)
+    selectionVersion++
+    forgetSlotsUnless(next)
+    device.selectedSlot = next
+    uriRequest++
     created = null
+    createError = null
     uriForSlot = null
     // Closing the review on identity switch is safe: the backend re-checks the
     // pinned context anyway.
@@ -401,7 +441,7 @@
       try {
         const decoded = nip19.decode(m.npub)
         if (decoded.type === 'npub' && (decoded.data as string).toLowerCase().startsWith(tag.toLowerCase())) {
-          return m.label || m.npub.slice(0, 12)
+          return identityName(m) || m.npub.slice(0, 12)
         }
       } catch { /* unparsable npub: skip */ }
     }
@@ -443,7 +483,7 @@
       <span class="identity-bar-label">Apps below connect and sign as</span>
       <select class="field-input identity-pick" aria-label="Identity apps sign as" value={device.selectedSlot} onchange={handleIdentityChange}>
         {#each identities as master (identityKey(master))}
-          <option value={master.slot}>{master.label ?? master.slot}{typeof master.apps === 'number' ? ` · ${master.apps} app${master.apps === 1 ? '' : 's'}` : ''}</option>
+          <option value={master.slot}>{identityName(master) || master.slot}{typeof master.apps === 'number' ? ` · ${master.apps} app${master.apps === 1 ? '' : 's'}` : ''}</option>
         {/each}
       </select>
     </section>
@@ -459,7 +499,8 @@
         <button class="btn-link" onclick={dismissCreated}>Dismiss</button>
       </div>
       {#if created.bunker_uri && bunkerHasRelay(created.bunker_uri)}
-        <p class="hint">Paste this link into the app (or scan it there). It carries the connection secret, shown once.</p>
+        <p class="hint">Scan this in the app, or paste the link there. It carries the connection secret, so keep it private.</p>
+        <PairingQr uri={created.bunker_uri} />
         <div class="uri-box">
           <code>{created.bunker_uri}</code>
           <button class="btn btn-secondary btn-sm" onclick={() => copy(created!.bunker_uri, 'created')}>
@@ -474,7 +515,7 @@
       {/if}
       {#if created.signing_approved === false}
         <p class="warn-text">Signing is not allowed yet. The app can connect, but its first signature needs
-          {overUsb ? 'one press of the button on the device' : 'approval (use “Allow signing” below)'}.</p>
+          {overUsb ? 'a 2-second hold of the button on the signer' : 'approval (use “Allow signing” below)'}.</p>
       {/if}
     {:else}
       <form class="create-form" onsubmit={(e) => { e.preventDefault(); handleCreate() }}>
@@ -482,13 +523,15 @@
           type="text"
           class="field-input"
           bind:value={newLabel}
+          oninput={() => { newLabel = clampLabel(newLabel) }}
           placeholder="Name this connection (e.g. Damus on my phone)"
           disabled={creating}
         />
         <button type="submit" class="btn btn-primary" disabled={creating || !newLabel.trim()}>
-          {creating ? 'Creating…' : 'New connection'}
+          {creating ? (device.awaitingButton ? 'Waiting for your signer…' : 'Creating…') : 'New connection'}
         </button>
       </form>
+      <p class="hint-bytes">{labelCounter(newLabel)}</p>
       {#if !overBridge}
         {#if canApprove}
           <label class="approve-toggle">
@@ -496,8 +539,8 @@
             <span>Allow any event to be signed straight away (unrestricted). Use the guided connection above for a narrower policy.</span>
           </label>
         {:else}
-          <p class="hint-sm usb-note">Over USB the first management action, and each app's first signature,
-            are approved with a press of the button on the device.</p>
+          <p class="hint-sm usb-note">Over USB, changes to apps are approved on the signer. When you create
+            a connection it asks you to hold its button for 2 seconds, and again for the app's first signature.</p>
         {/if}
       {/if}
       {#if createError}<p class="error-text">{createError}</p>{/if}
@@ -526,6 +569,11 @@
               class="field-input pending-label"
               type="text"
               placeholder="name"
+              oninput={(e) => {
+                const el = e.target as HTMLInputElement
+                const clamped = clampLabel(el.value)
+                if (clamped !== el.value) el.value = clamped
+              }}
               onkeydown={(e) => { if (e.key === 'Enter') { const el = e.target as HTMLInputElement; approveWithLabel(pc.pubkey, el.value) } }}
             />
             <button class="btn btn-primary btn-sm" onclick={(e) => {
@@ -544,7 +592,9 @@
   {:else if noIdentityUsb}
     <!-- The no-identity notice above already says what to do; don't also claim there's a form here. -->
   {:else if device.slots.length === 0 && device.pendingClients.length === 0 && !created}
-    <p class="empty centred">No apps connected yet. Create a connection above and paste the link into your app.</p>
+    <p class="empty centred">{identities.some((m) => m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
+      ? 'Reading this identity’s apps…'
+      : 'No apps connected yet. Create a connection above and paste the link into your app.'}</p>
   {:else if device.slots.length > 0}
     <section>
       <h3 class="section-label">Connected</h3>
@@ -557,6 +607,11 @@
                   class="app-name-input"
                   type="text"
                   value={slot.label}
+                  oninput={(e) => {
+                    const el = e.target as HTMLInputElement
+                    const clamped = clampLabel(el.value)
+                    if (clamped !== el.value) el.value = clamped
+                  }}
                   onblur={(e) => renameSlot(slot, (e.target as HTMLInputElement).value)}
                   onkeydown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
                 />
@@ -572,6 +627,9 @@
                 {#if pname}<span class="profile-name">{pname}</span>{/if}
               {:else}
                 <span class="app-pk waiting">waiting for the app to connect</span>
+              {/if}
+              {#if describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}
+                <span class="app-pk">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
               {/if}
             </div>
             <div class="app-actions">
@@ -598,11 +656,11 @@
                 </button>
               {/if}
               <button class="btn btn-secondary btn-sm" disabled={reviewBusy} onclick={() => toggleUri(slot)}>
-                {uriForSlot === slot.slot_index ? 'Hide link' : 'Link'}
+                {uriForSlot === slot.slot_index ? 'Hide QR and link' : 'Show QR and link'}
               </button>
               <ConfirmButton
                 label="Disconnect"
-                question="Disconnect “{slot.label || `app ${slot.slot_index}`}”?"
+                question="Disconnect “{slot.label || `app ${slot.slot_index}`}”? It loses access straight away. No button press is needed. To use it again, you’ll have to pair it again."
                 confirmLabel="Yes, disconnect"
                 busyLabel="Disconnecting…"
                 busy={revokingSlot === slot.slot_index}
@@ -612,13 +670,18 @@
           </div>
 
           {#if uriForSlot === slot.slot_index && uriValue && bunkerHasRelay(uriValue)}
-            <div class="uri-box slot-uri">
-              <code>{uriValue}</code>
-              <button class="btn btn-secondary btn-sm" onclick={() => copy(uriValue, `slot-${slot.slot_index}`)}>
-                {copied === `slot-${slot.slot_index}` ? 'Copied ✓' : 'Copy'}
-              </button>
-            </div>
-            <p class="hint-sm slot-uri-note">This link is reusable for this app slot. The signer remembers each client key that connects with it.</p>
+            <PairingIdentity {slot} uri={uriValue}>
+              {#snippet children(link)}
+                <PairingQr uri={link} />
+                <div class="uri-box">
+                  <code>{link}</code>
+                  <button class="btn btn-secondary btn-sm" onclick={() => copy(link, `slot-${slot.slot_index}`)}>
+                    {copied === `slot-${slot.slot_index}` ? 'Copied ✓' : 'Copy'}
+                  </button>
+                </div>
+                <p class="hint-sm slot-uri-note">This link is reusable for this app slot. The signer remembers each client key that connects with it.</p>
+              {/snippet}
+            </PairingIdentity>
           {:else if uriForSlot === slot.slot_index && uriValue}
             <div class="link-gone">
               <p class="warn-text no-gap">This link names no relay, so a remote app cannot reach the
@@ -805,10 +868,14 @@
   .app-pk.waiting { font-style: italic; }
   .profile-name { font-size: 0.8rem; color: var(--green-dim); }
   .app-actions { display: flex; gap: 0.4rem; flex-shrink: 0; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  /* While a disconnect question is open, the actions take a line of their own:
+     the full-sentence question otherwise widens the no-shrink action row past
+     the card and squeezes the app's details into a thin column. */
+  .app-row:has(:global(.confirm-inline)) { flex-wrap: wrap; }
+  .app-actions:has(:global(.confirm-inline)) { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
   .allow { color: var(--green); border-color: var(--green-dim); }
   .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
 
-  .slot-uri { margin-top: 0.75rem; }
   .slot-uri-note { margin-top: 0.45rem; }
   .link-gone { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.6rem; align-items: flex-start; }
 

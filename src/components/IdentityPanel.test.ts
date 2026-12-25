@@ -9,6 +9,7 @@ vi.mock('../lib/device.svelte.js', async (orig) => {
 
 import { device } from '../lib/device.svelte.js'
 import IdentityPanel from './IdentityPanel.svelte'
+import { setIdentityName } from '../lib/identity-names.svelte.js'
 
 const NPUB = 'npub186c5ke7vjsk98z8qx4ctdrggsl2qlu627g6xvg6yumrj5c5c6etqcfaclx'
 
@@ -33,6 +34,14 @@ describe('IdentityPanel identity card sync', () => {
     expect(alert.className).toContain('error-text')
   })
 
+  it('shows why nothing was sent as a status, not an alert', async () => {
+    const { IdentityCardSkipped } = await import('../lib/device.svelte.js')
+    syncMock.mockRejectedValue(new IdentityCardSkipped('No profile for this identity came back from the profile relays (relay.one.example).'))
+    await resync()
+    expect(await screen.findByText(/came back from the profile relays \(relay.one.example\)/)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('says which picture went on success, with no alert', async () => {
     syncMock.mockResolvedValue({ name: 'alice', picture: 'small' })
     await resync()
@@ -54,5 +63,31 @@ describe('IdentityPanel identity card sync', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Re-sync profile to signer' }))
     expect(await screen.findByText(/full picture/)).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('IdentityPanel naming a main identity', () => {
+  beforeEach(() => setIdentityName(NPUB, ''))
+  it.each(['serial', 'relay'] as const)('renames it in this browser over %s, and can go back to the signer label', async (mode) => {
+    device.mode = mode
+    device.masters = [{ slot: 0, label: 'default', mode: 0, modeLabel: 'USB', npub: NPUB }]
+    render(IdentityPanel)
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename…' }))
+    const input = screen.getByLabelText('Name for this identity') as HTMLInputElement
+    expect(input.value).toBe('default')
+    await fireEvent.input(input, { target: { value: 'Alice' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save name' }))
+    const shown = () => document.querySelector('.id-label')?.textContent
+    expect(shown()).toBe('Alice')
+    // The rest of the page names it the same way.
+    if (mode === 'serial') expect(screen.getByText(/Recovering against/).textContent).toContain('Alice')
+    expect(screen.getByText('Named in this browser. On the signer: default')).toBeTruthy()
+    expect(syncMock).not.toHaveBeenCalled()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Rename…' }))
+    await fireEvent.input(screen.getByLabelText('Name for this identity'), { target: { value: '' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save name' }))
+    expect(shown()).toBe('default')
+    expect(screen.queryByText(/Named in this browser/)).toBeNull()
   })
 })

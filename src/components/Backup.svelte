@@ -7,13 +7,15 @@
   // crypto live in lib/backup.ts; this component is the form around it.
   import {
     device, serialTransport, ensureBridgeAuth, isThisBrowsersUsbPairing, forgetBridgeAuth,
+    whileAwaitingHold,
   } from '../lib/device.svelte.js'
+  import { holdPrompt } from '../lib/button-prompt.js'
   import { npubToHex } from '../lib/known-devices.js'
   import { copyText } from '../lib/clipboard.js'
   import {
     exportBackup, importBackup, matchBackup, encryptBackup, decryptBackup, parseBackupEnvelope,
-    inventoryReportFor, msatToSats,
-    type BackupPayload, type BackupEnvelope, type MasterMatch, type DeviceMaster,
+    inventoryReportFor, msatToSats, PersonaRestoreError,
+    type BackupPayload, type PersonaIssue, type BackupEnvelope, type MasterMatch, type DeviceMaster,
   } from '../lib/backup.js'
   import {
     markPairingBackupExported, pairingBackupStatus, type PairingBackupStatus,
@@ -53,6 +55,10 @@
   let exporting = $state(false)
   let exportMsg = $state<string | null>(null)
   let exportErr = $state<string | null>(null)
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+  // Parts moved so far, for a signer that sends its backup in parts.
+  let transferProgress = $state<string | null>(null)
+  const showProgress = (done: number, total: number) => { transferProgress = `Transferred ${done} of ${total} records.` }
 
   async function runExport() {
     exportErr = null
@@ -66,22 +72,35 @@
       // "confirm the prompt on its screen" -- but no prompt is ever shown, so
       // the operator holds a button against a card that does not exist.
       await ensureBridgeAuth()
-      const payload = await exportBackup(serialTransport)
+      const payload = await whileAwaitingHold(holdPrompt('Export backup?'), () => exportBackup(serialTransport, {
+        // Records only move once the hold is done, so stop asking for it.
+        onProgress: (done, total) => { device.awaitingButton = null; showProgress(done, total) },
+      }))
       const envelope = encryptBackup(payload, exportPass)
       const slots = payload.masters.reduce((total, m) => total + m.connection_slots.length, 0)
       const notes = payload.note_inventory?.length ?? 0
+      const personas = payload.masters.reduce((total, m) => total + (m.personas?.length ?? 0), 0)
+      const personaLists = payload.masters.some((m) => m.personas !== undefined)
+      const registryUnreadable = payload.persona_registry_unreadable ?? 0
       triggerDownload(`heartwood-backup-${payload.device_id.slice(0, 8) || 'signer'}.json`, JSON.stringify(envelope, null, 2))
       // A browser download is only marked after the encrypted envelope has
       // been built. The signer export itself was button-confirmed above.
       markPairingBackupExported(backupScope, slots)
       backupStatus = pairingBackupStatus(backupScope)
-      exportMsg = `Saved ${payload.masters.length} identities and ${slots} app slots${notes ? `, plus a non-spendable inventory of ${notes} note${notes === 1 ? '' : 's'}` : ''}. Keep the file and its passphrase together, and safe.`
+      exportMsg = `Saved ${payload.masters.length} identities and ${plural(slots, 'app slot')}${personaLists ? `, with ${plural(personas, 'persona')}` : ''}${notes ? `, plus a non-spendable inventory of ${notes} note${notes === 1 ? '' : 's'}` : ''}.`
+      if (registryUnreadable > 0) {
+        exportMsg += ` ${plural(registryUnreadable, 'persona entry', 'persona entries')} on the signer could not be saved. This is usually not damage: entries registered by older firmware, before it checked purposes, cannot be restored by any backup. Everything else was saved.`
+      } else if (!personaLists && device.masters.some((m) => m.persona)) {
+        exportMsg += ' Personas are not in this file: the signer\u2019s firmware does not save them yet. Update it, then export again.'
+      }
+      exportMsg += ' Keep the file and its passphrase together, and safe.'
       exportPass = ''
       exportPass2 = ''
     } catch (e) {
       exportErr = e instanceof Error ? e.message : 'The backup could not be exported.'
     } finally {
       exporting = false
+      transferProgress = null
     }
   }
 
@@ -93,9 +112,24 @@
   let importing = $state(false)
   let importMsg = $state<string | null>(null)
   let importErr = $state<string | null>(null)
+  // Set when the backup carries personas the signer cannot take or refused:
+  // nothing was changed, and the owner may restore the pairings without them.
+  let personaNotice = $state<{ issue: PersonaIssue; message: string; canRestoreWithout: boolean } | null>(null)
 
   const matchedSlots = $derived(
     preview ? preview.report.filter((r) => r.matched).reduce((total, r) => total + r.slots, 0) : 0,
+  )
+  const matchedPersonas = $derived(
+    preview ? preview.report.filter((r) => r.matched).reduce((total, r) => total + (r.personas ?? 0), 0) : 0,
+  )
+  const personaListsUnreadable = $derived(
+    preview ? preview.report.filter((r) => r.matched && r.personasUnreadable).length : 0,
+  )
+  const registryUnreadable = $derived(preview?.payload.persona_registry_unreadable ?? 0)
+  const restoreLabel = $derived(
+    matchedSlots > 0
+      ? `Restore ${plural(matchedSlots, 'app slot')}${matchedPersonas > 0 ? ` and ${plural(matchedPersonas, 'persona')}` : ''}`
+      : `Add ${plural(matchedPersonas, 'persona')}`,
   )
 
   // --- Note inventory (display only: not a restore path) ---
@@ -123,12 +157,14 @@
     preview = null
     importMsg = null
     importErr = null
+    personaNotice = null
     copiedCommitment = null
   }
 
   async function unlock() {
     importErr = null
     importMsg = null
+    personaNotice = null
     preview = null
     if (!importFile) { importErr = 'Choose a backup file first.'; return }
     if (!importPass) { importErr = 'Enter the backup passphrase.'; return }
@@ -158,17 +194,28 @@
     && !isThisBrowsersUsbPairing(preview.payload.bridge_secret),
   )
   let installBackupPairing = $state(false)
+  const restoreHold = $derived(
+    `Hold the button on the signer for 2 seconds when it shows ${matchedSlots > 0 ? `“Restore ${matchedSlots} slots?”` : 'a card to add personas'}`
+    + (matchedPersonas > 0 && matchedSlots > 0 ? ', which also says how many personas it adds' : '')
+    + (carriesOtherPairing && installBackupPairing ? ', then again for “Replace bridge secret?”' : '') + '.',
+  )
 
-  async function runImport() {
+  async function runImport(withoutPersonas = false) {
     if (!preview) return
     importErr = null
     importMsg = null
+    personaNotice = null
     importing = true
     try {
       await ensureBridgeAuth()
       const handOver = carriesOtherPairing && installBackupPairing
-      const result = await importBackup(serialTransport, preview.payload, deviceMasters, { keepBridgeSecret: handOver })
-      importMsg = `Restored ${result.restored} app slots. The connected apps reconnect on their own.`
+      const payload = preview.payload
+      const result = await whileAwaitingHold(`Look at your signer. ${restoreHold}`, () =>
+        importBackup(serialTransport, payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress, withoutPersonas }))
+      importMsg = `Restored ${plural(result.restored, 'app slot')}.`
+      if (result.personas > 0) importMsg += ` Sent ${plural(result.personas, 'persona')}: the signer adds the ones it did not already hold.`
+      if (result.personasLeftOut > 0) importMsg += ` ${plural(result.personasLeftOut, 'persona')} in the backup ${result.personasLeftOut === 1 ? 'was' : 'were'} not restored, so apps paired to ${result.personasLeftOut === 1 ? 'it' : 'them'} cannot reach the signer until ${result.personasLeftOut === 1 ? 'it is' : 'they are'} added again.`
+      importMsg += ' The connected apps reconnect on their own.'
       if (handOver) {
         forgetBridgeAuth()
         importMsg += ' If you approved “Replace bridge secret?”, the signer now takes USB management from the backup’s pairing, not from this browser.'
@@ -179,9 +226,11 @@
       importPass = ''
       envelope = null
     } catch (e) {
-      importErr = e instanceof Error ? e.message : 'The restore failed.'
+      if (e instanceof PersonaRestoreError) personaNotice = { issue: e.issue, message: e.message, canRestoreWithout: e.canRestoreWithout }
+      else importErr = e instanceof Error ? e.message : 'The restore failed.'
     } finally {
       importing = false
+      transferProgress = null
     }
   }
 
@@ -195,7 +244,7 @@
 <section class="backup-restore">
   {#if heading}<h2 class="section-title">Backup and restore</h2>{/if}
   <p class="hint">
-    Save this signer's app pairings and bridge secret so they survive a factory reset or a reflash.
+    Save this signer's app pairings, personas and bridge secret so they survive a factory reset or a reflash.
     Without a backup, every connected app has to pair again. The signer asks you to confirm on its
     button for both the export and the restore.
   </p>
@@ -218,6 +267,8 @@
       Bearer notes are <strong>not</strong> in this backup: a note restored onto two signers could be
       spent twice. Newer signer firmware adds only a non-spendable note inventory (hash, mint, amount
       and state) so a board loss is visible; it cannot restore or redeem a note.
+      Personas are saved only by newer signer firmware. The file lists each persona&rsquo;s name and
+      purpose, so keep it as private as the rest.
     </p>
     <div class="fields">
       <input class="field-input" type="password" bind:value={exportPass} placeholder="Passphrase"
@@ -228,7 +279,8 @@
     <button class="btn btn-primary" onclick={runExport} disabled={exporting}>
       {exporting ? 'Confirm on the signer…' : 'Export backup'}
     </button>
-    {#if exporting}<p class="hint-sm">Press the button on the signer to approve the export.</p>{/if}
+    {#if exporting}<p class="hint-sm">Hold the button on the signer for 2 seconds to approve the export.</p>{/if}
+    {#if exporting && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
     {#if exportErr}<p class="hint-sm error-text">{exportErr}</p>{/if}
     {#if exportMsg}<p class="hint-sm success-text">{exportMsg}</p>{/if}
   </div>
@@ -238,7 +290,9 @@
     <h3 class="sub-title">Restore a backup</h3>
     <p class="hint-sm">
       Re-provision your identities first: a backup only restores app pairings for identities the
-      signer already holds. Others are skipped.
+      signer already holds. Others are skipped. Restoring replaces the pairings an identity has now:
+      an identity in the backup with no pairings ends up with none. Personas are different: the
+      ones in the backup are added to those the signer already has, and none are removed.
     </p>
     <div class="fields">
       <input class="field-input file" type="file" accept=".json,application/json" onchange={pickFile} disabled={importing} />
@@ -257,11 +311,24 @@
             <span class="report-mark">{row.matched ? '✓' : '·'}</span>
             <span class="report-label">{row.label}</span>
             <span class="report-slots">
-              {row.slots} slot{row.slots === 1 ? '' : 's'}{row.matched ? '' : ' · not on this signer, skipped'}
+              {row.slots} slot{row.slots === 1 ? '' : 's'}{row.personas ? ` · ${plural(row.personas, 'persona')}` : ''}{row.personasUnreadable ? ' · personas could not be read' : ''}{row.matched ? '' : ' · not on this signer, skipped'}
             </span>
           </div>
         {/each}
       </div>
+      {#if registryUnreadable > 0}
+        <p class="hint-sm persona-warning" role="status">
+          {plural(registryUnreadable, 'persona entry', 'persona entries')} on the signer could not be saved when it made this
+          backup. This is usually not damage: entries registered by older firmware cannot be restored by any backup.
+          Everything else in the file is complete.
+        </p>
+      {/if}
+      {#if personaListsUnreadable > 0}
+        <p class="hint-sm persona-warning" role="status">
+          The personas listed for {plural(personaListsUnreadable, 'identity', 'identities')} in this file could not be read,
+          so they will not be restored. The app pairings are not affected.
+        </p>
+      {/if}
       {#if inventoryReport && (inventory.length > 0 || inventoryUnreadable > 0)}
         <div class="inventory">
           <p class="hint-sm">
@@ -309,7 +376,7 @@
           {/if}
         </div>
       {/if}
-      {#if matchedSlots > 0}
+      {#if matchedSlots > 0 || matchedPersonas > 0}
         {#if carriesOtherPairing}
           <label class="hint-sm pairing-choice">
             <input type="checkbox" bind:checked={installBackupPairing} disabled={importing} />
@@ -318,12 +385,27 @@
             this browser then loses USB management of it until you pair it again.
           </label>
         {/if}
-        <button class="btn btn-primary" onclick={runImport} disabled={importing}>
-          {importing ? 'Confirm on the signer…' : `Restore ${matchedSlots} app slot${matchedSlots === 1 ? '' : 's'}`}
-        </button>
+        {#if personaNotice}
+          <div class="persona-notice" role="alert">
+            <p class="hint-sm persona-warning">{personaNotice.message}</p>
+            {#if matchedSlots > 0 && personaNotice.canRestoreWithout}
+              <div class="persona-actions">
+                <button class="btn btn-secondary" onclick={() => runImport(true)} disabled={importing}>
+                  {importing ? 'Confirm on the signer…' : `Restore ${plural(matchedSlots, 'app slot')} without personas`}
+                </button>
+                <button class="btn btn-secondary" onclick={() => { personaNotice = null }} disabled={importing}>Cancel</button>
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <button class="btn btn-primary" onclick={() => runImport()} disabled={importing}>
+            {importing ? 'Confirm on the signer…' : restoreLabel}
+          </button>
+        {/if}
+        {#if importing && transferProgress}<p class="hint-sm">{transferProgress}</p>{/if}
         {#if importing}
           <p class="hint-sm">
-            Hold the button on the signer when it shows “Restore {matchedSlots} slots?”{carriesOtherPairing && installBackupPairing ? ', then again for “Replace bridge secret?”' : ''}.
+            {restoreHold}
           </p>
         {/if}
       {:else}
@@ -351,6 +433,9 @@
     background: #0a0a0a; border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.8rem;
   }
   .inventory-warning { margin: 0; color: var(--amber); font-weight: 600; }
+  .persona-warning { margin: 0; color: var(--amber); font-weight: 600; }
+  .persona-notice { display: flex; flex-direction: column; gap: 0.5rem; }
+  .persona-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
   .inventory-list { display: flex; flex-direction: column; gap: 0.3rem; }
   .inventory-row { display: flex; align-items: baseline; gap: 0.6rem; font-size: 0.82rem; color: var(--text); flex-wrap: wrap; }
   .inventory-amount { font-weight: 600; min-width: 5rem; }

@@ -43,8 +43,7 @@ const tag = flags.find((a) => !a.startsWith('--')) // optional; omitted ⇒ late
 const force = flags.includes('--force')
 
 function fail(msg) {
-  console.error(msg)
-  process.exit(1)
+  throw new Error(msg)
 }
 
 const tmp = mkdtempSync(join(tmpdir(), 'hw-fw-'))
@@ -77,7 +76,13 @@ try {
     return bytes
   }
 
-  const served = { version: manifest.version, builtAt: manifest.builtAt, boards: {} }
+  const manifestPath = join(root, 'public', 'firmware', 'version.json')
+  const previous = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : {}
+  // Some releases omit boards whose last published builds are still supported.
+  const retained = Object.entries(previous.boards ?? {}).map(([board, asset]) =>
+    [board, { ...asset, version: asset.version ?? previous.version }])
+  const served = { version: manifest.version, builtAt: manifest.builtAt, boards: Object.fromEntries(retained) }
+  const writes = new Map()
   const synced = []
   const skipped = []
 
@@ -98,7 +103,7 @@ try {
         skipped.push(`${board}/${name} (kept; --force to overwrite)`)
         return name
       }
-      writeFileSync(dest, bytes)
+      writes.set(dest, bytes)
       return name
     }
 
@@ -116,7 +121,9 @@ try {
       lines.push(place('partition-table.bin', ptBytes, true))
     }
 
-    served.boards[board] = { app: 'app.bin', sha256: meta.sha256, bytes: meta.bytes, ota: meta.ota ?? false }
+    served.boards[board] = {
+      version: manifest.version, app: 'app.bin', sha256: meta.sha256, bytes: meta.bytes, ota: meta.ota ?? false,
+    }
     // ed25519 release signature (128 hex) — the update UI forwards it in
     // OTA_BEGIN so signature-enforcing firmware will accept the image.
     // Absent on pre-signature releases.
@@ -124,12 +131,16 @@ try {
     synced.push(`${board} → public/firmware/${dir}/{${lines.join(', ')}}`)
   }
 
-  writeFileSync(join(root, 'public', 'firmware', 'version.json'), JSON.stringify(served, null, 2) + '\n')
+  for (const [dest, bytes] of writes) writeFileSync(dest, bytes)
+  writeFileSync(manifestPath, JSON.stringify(served, null, 2) + '\n')
 
   console.log(`Synced firmware ${manifest.version}:`)
   for (const line of synced) console.log(`  ${line}`)
   for (const line of skipped) console.log(`  · ${line}`)
   console.log('Commit the updated images + version.json to ship it.')
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = 1
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

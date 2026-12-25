@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(() => vi.unstubAllGlobals())
 import { buildFrame, FrameType, MAGIC } from './frame.js'
-import { SerialTransport } from './serial.js'
+import { SerialTransport, portOpenFailedMessage } from './serial.js'
 
 // A fake WritableStream that enforces the real "one writer at a time" lock, so
 // overlapping getWriter() calls throw exactly like the browser's does.
@@ -458,5 +458,18 @@ describe('write pacing for large frames', () => {
     const t = transportWith(fake.port)
     await expect(t.write(new Uint8Array(4096), 30)).rejects.toThrow(/isn't responding|RESET/i)
     expect(fake.aborted).toBe(true)
+  })
+})
+
+describe('portOpenFailedMessage', () => {
+  it('names another program and, on Linux, the dialout permission', () => {
+    const msg = portOpenFailedMessage('Mozilla/5.0 (X11; Linux x86_64) Chrome/140')
+    expect(msg).toMatch(/Another program may be using it/)
+    expect(msg).toMatch(/dialout/)
+  })
+
+  it('leaves out the Linux advice elsewhere, including Android', () => {
+    expect(portOpenFailedMessage('Mozilla/5.0 (Windows NT 10.0) Chrome/140')).not.toMatch(/dialout/)
+    expect(portOpenFailedMessage('Mozilla/5.0 (Linux; Android 14) Chrome/140')).not.toMatch(/dialout/)
   })
 })

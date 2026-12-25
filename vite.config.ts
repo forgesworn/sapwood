@@ -24,7 +24,8 @@ const BUILD = (() => {
 // breaks the dev server's HMR (which needs inline scripts + eval).
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   // data: for the small JetBrains Mono subsets Vite inlines as data URIs
   // (inline — no network request, so no privacy impact).

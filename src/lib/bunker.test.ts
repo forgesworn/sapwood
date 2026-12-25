@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { bunkerHasRelay, bunkerUriWithEndpoint } from './bunker.js'
+import { bunkerHasRelay, bunkerRelayHosts, bunkerUriWithEndpoint } from './bunker.js'
 
 describe('bunkerHasRelay', () => {
   it('is true when the link names a relay', () => {
@@ -49,5 +49,15 @@ describe('bunkerUriWithEndpoint', () => {
   it('rejects a non-hex endpoint', () => {
     expect(() => bunkerUriWithEndpoint(`bunker://${master}`, 'not-hex')).toThrow('endpoint must be')
     expect(() => bunkerUriWithEndpoint(`bunker://${master}`, master.toUpperCase())).toThrow('endpoint must be')
+  })
+})
+
+describe('bunkerRelayHosts', () => {
+  it('names every relay in the link by host', () => {
+    expect(bunkerRelayHosts(`bunker://${'a'.repeat(64)}?relay=wss%3A%2F%2Fnos.lol&relay=wss://relay.example/x&secret=s`))
+      .toEqual(['nos.lol', 'relay.example'])
+  })
+  it('is empty for a bare link', () => {
+    expect(bunkerRelayHosts(`bunker://${'a'.repeat(64)}?secret=s`)).toEqual([])
   })
 })

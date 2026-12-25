@@ -37,7 +37,7 @@
       reviewing = false
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not change this setting.'
-      error = /denied/i.test(msg) ? 'Not changed: the press on the signer was declined or timed out.' : msg
+      error = /denied/i.test(msg) ? 'Not changed: the hold on the signer was declined or timed out.' : msg
     } finally {
       saving = false
     }
@@ -51,7 +51,7 @@
       <span class="tag tag--amber" title="Requests that need the button can be approved from your phone">ON</span>
       <button class="btn btn-secondary btn-sm" disabled={busy || saving || !canChange}
         onclick={() => apply(false)}>
-        {saving ? (overUsb ? 'Press the button on the signer…' : 'Turning off…') : 'Turn off'}
+        {saving ? (overUsb ? 'Hold the button on the signer…' : 'Turning off…') : 'Turn off'}
       </button>
     {:else if availability.available}
       <span class="tag">OFF</span>
@@ -90,7 +90,7 @@
       </label>
       <div class="away-actions">
         <button class="btn btn-primary btn-sm" disabled={!accepted || saving || busy} onclick={() => apply(true)}>
-          {saving ? (overUsb ? 'Press the button on the signer…' : 'Turning on…') : 'Turn on'}
+          {saving ? (overUsb ? 'Hold the button on the signer…' : 'Turning on…') : 'Turn on'}
         </button>
         {#if !saving}
           <button class="btn-link" onclick={() => (reviewing = false)}>Cancel</button>

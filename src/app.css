@@ -121,6 +121,7 @@ body {
 
 /* Body text roles. */
 .hint { font-size: 0.85rem; color: var(--text-dim); line-height: 1.55; margin: 0 0 1rem; }
+.hint-bytes { font-size: 0.8rem; color: var(--text-dim); margin: 0.35rem 0 0.75rem; }
 .hint strong { color: var(--text); }
 .hint code { color: var(--green-dim); background: #0a0a0a; padding: 0.05rem 0.3rem; border-radius: 3px; }
 .hint-sm { font-size: 0.78rem; color: var(--text-muted); line-height: 1.5; margin: 0; }

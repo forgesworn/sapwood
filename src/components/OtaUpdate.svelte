@@ -12,11 +12,10 @@
   import { streamOta, OtaError, OtaStatus } from '../lib/ota.js'
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
+  import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets'
+  import { bundledFirmwareVersion, firmwareBoardKey } from '../lib/update-check'
   import { usbUpdate, runUsbUpdate, usbUpdateBusy, clearUsbUpdate } from '../lib/usb-update.svelte.js'
   import ResetCallout from './ResetCallout.svelte'
-
-  interface BoardAsset { app: string; sha256: string; bytes: number; ota?: boolean; signature?: string }
-  interface Manifest { version: string; builtAt?: string; boards: Record<string, BoardAsset> }
 
   /** 128-hex release signature → 64 bytes; undefined for pre-signature manifests. */
   function parseSignature(hex: string | undefined): Uint8Array | undefined {
@@ -44,7 +43,7 @@
   // before writing, so offering it here is safe on any board.
   let suggestUsb = $state(false)
 
-  let available = $state<Manifest | null>(null)
+  let available = $state<FirmwareManifest | null>(null)
   let usbInfo = $state<{ version: string; board: string } | null>(null)
   // Set optimistically after a successful OTA: the device rebooted into the
   // version we just sent, before any transport re-reads it.
@@ -60,7 +59,6 @@
   const busy = $derived(
     status === 'waiting' || status === 'uploading' || status === 'verifying' || usbUpdateBusy(),
   )
-  const latest = $derived(available ? available.version : null)
   // What the signer is running: over WiFi from get_status (firmware ≥0.13.2),
   // over USB from the FIRMWARE_INFO frame. Older firmware → unknown.
   // A USB re-flash remounts this panel, so its version is read again from the
@@ -71,6 +69,8 @@
   const deviceBoard = $derived(device.mode === 'relay'
     ? device.relayStatus?.board ?? null
     : usbInfo?.board ?? null)
+  const boardKey = $derived(available ? firmwareBoardKey(available, deviceBoard) : null)
+  const latest = $derived(available ? bundledFirmwareVersion(available, deviceBoard) : null)
   // "Up to date" means the bundle has nothing newer, not that the versions
   // match exactly. A signer running a NEWER build than the bundled manifest — a
   // locally built image, or a manifest lagging a release — is up to date, and
@@ -82,20 +82,10 @@
     !!running && !!latest && (compareVersions(running, latest) ?? 0) > 0,
   )
 
-  // Pick which board's image to offer: the device's own, else the first
-  // OTA-capable board. The served list now also holds factory-only boards, which
-  // must not become the default for a legacy device that doesn't report its board.
-  const boardKey = $derived.by(() => {
-    const boards = available ? Object.keys(available.boards ?? {}) : []
-    const otaBoards = boards.filter((b) => available?.boards[b]?.ota !== false)
-    return (deviceBoard && boards.includes(deviceBoard)) ? deviceBoard : (otaBoards[0] ?? boards[0] ?? null)
-  })
-
   onMount(async () => {
     // What firmware ships with this app…
     try {
-      const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-      if (res.ok) available = await res.json()
+      available = await fetchFirmwareManifest()
     } catch { /* not bundled / offline — fall back to the manual picker */ }
 
   })
@@ -117,9 +107,10 @@
   // The connected board's manifest entry, and whether it supports OTA at all.
   // Factory-only boards carry ota:false (no OTA slot — they update by re-flashing);
   // an omitted ota is treated as capable (legacy manifest).
-  const boardMeta = $derived(boardKey && available ? (available.boards[boardKey] ?? null) : null)
+  const boardMeta = $derived(boardKey ? (available?.boards?.[boardKey] ?? null) : null)
   const otaCapable = $derived(!!boardMeta && boardMeta.ota !== false)
-  const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `/firmware/${BOARD_DIR[boardKey]}/app.bin` : null)
+  const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `${FIRMWARE_ASSETS}/${BOARD_DIR[boardKey]}/app.bin` : null)
+  const usbBoard = $derived(BOARDS.find((board) => board.id === boardKey))
 
   async function runUpdate(data: Uint8Array, signature?: Uint8Array) {
     clearUsbUpdate()
@@ -137,6 +128,7 @@
         const sigHex = signature
           ? Array.from(signature, (b) => b.toString(16).padStart(2, '0')).join('')
           : undefined
+        device.awaitingButton = message
         await httpTransport.otaUpload(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer, sigHex)
         status = 'done'
         message = 'Done. Your signer is restarting with the new firmware.'
@@ -145,9 +137,11 @@
       await streamOta(serialTransport, data, {
         onPhase: (phase) => {
           status = phase
+          device.awaitingButton = null
           if (phase === 'waiting') {
             message =
               'Your signer is showing the update size. Hold its button for 2 seconds to approve (the lower front button on a two-button board).'
+            device.awaitingButton = message
           } else if (phase === 'verifying') {
             message = 'Checking the firmware arrived safely…'
           }
@@ -162,6 +156,8 @@
       message = e instanceof Error ? e.message : 'The update could not be completed.'
       suggestUsb =
         e instanceof OtaError && e.status === OtaStatus.ERR_WRITE && BOARDS.some((b) => b.id === boardKey)
+    } finally {
+      device.awaitingButton = null
     }
   }
 
@@ -175,7 +171,7 @@
    * lib/usb-update, which App shows while no signer is connected.
    */
   async function quickUsbUpdate() {
-    const board = BOARDS.find((b) => b.id === boardKey)
+    const board = usbBoard
     if (!board || busy) return
     suggestUsb = false
     status = 'idle'
@@ -311,7 +307,7 @@
         <button class="btn btn-link btn-sm" disabled={busy} onclick={quickUsbUpdate}>Update over USB instead</button>
         — Sapwood reads the board's partition table first and writes nothing to a board with two slots.
       </p>
-    {:else if latest && boardMeta && !otaCapable}
+    {:else if latest && boardMeta && !otaCapable && usbBoard}
       <p class="hint">
         This board has no over-the-air update slot, so it updates over USB. The quick update
         rewrites <strong>only the firmware</strong> — your identity, keys and Wi-Fi settings
@@ -324,6 +320,8 @@
         For a full reinstall (new identity or changed partitions), use the
         <a href="#/flash">Flasher</a> instead.
       </p>
+    {:else if latest && boardKey === 'esp8266'}
+      <p class="hint">The ESP8266 uses the USB-tethered flow in the <a href="#/flash">Flasher</a>.</p>
     {:else}
       <p class="hint">No bundled firmware was found. Use your own <code>.bin</code> below.</p>
     {/if}

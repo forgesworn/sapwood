@@ -10,6 +10,7 @@ import {
   BackupError,
   decryptBackup,
   encryptBackup,
+  exportRefusalMessage,
   exportBackup,
   importBackup,
   inventoryReportFor,
@@ -65,7 +66,12 @@ function fakeTransport(reply: { type: number; payload: Uint8Array }): BackupTran
   return {
     seen,
     async sendAndReceive(frame) {
-      seen.push(parseFrame(frame))
+      const parsed = parseFrame(frame)
+      // A board from before the stream: the capability read finds nothing.
+      if (parsed.type === FrameType.FIRMWARE_INFO) {
+        return { type: FrameType.FIRMWARE_INFO_RESPONSE, payload: enc.encode('{"version":"0.18.0","board":"t"}') }
+      }
+      seen.push(parsed)
       return reply
     },
   }
@@ -135,13 +141,31 @@ describe('importBackup', () => {
   it('says why the signer refused, from the reason byte', async () => {
     const full = fakeTransport({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: new Uint8Array([0x00, 8]) })
     await expect(importBackup(full, PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
-      .rejects.toThrow(/ran out of storage/)
+      .rejects.toThrow(/could not save the pairings/)
     const declined = fakeTransport({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: new Uint8Array([0x00, 7]) })
     await expect(importBackup(declined, PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
       .rejects.toThrow(/declined on the signer/)
     const unpaired = fakeTransport({ type: FrameType.NACK, payload: enc.encode('bridge auth required') })
     await expect(importBackup(unpaired, PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
       .rejects.toThrow(/not paired to the signer/)
+  })
+
+  it('words refusal 3 with the board\'s own limit, or with no number when it is unknown', async () => {
+    const refuse = () => fakeTransport({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: new Uint8Array([0x00, 3]) })
+    const personal = [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]
+    await expect(importBackup(refuse(), PAYLOAD, personal, { maxClientSlots: 32 })).rejects.toThrow(/can store \(32\)\./)
+    await expect(importBackup(refuse(), PAYLOAD, personal, { maxClientSlots: 16 })).rejects.toThrow(/can store \(16\)\./)
+    for (const options of [{}, { maxClientSlots: null }]) {
+      const err = await importBackup(refuse(), PAYLOAD, personal, options).catch((e: Error) => e)
+      expect((err as Error).message).toBe('This backup holds more app pairings for one identity than the signer can store.')
+    }
+  })
+
+  it('shows the signer\'s \"backup too large for one frame\" refusal as its own message', async () => {
+    const big = () => fakeTransport({ type: FrameType.NACK, payload: enc.encode('backup too large for one frame') })
+    expect(exportRefusalMessage(enc.encode('backup too large for one frame'))).toMatch(/too big to send in one go/)
+    await expect(importBackup(big(), PAYLOAD, [{ pubkeyHex: 'aa'.repeat(32), label: 'Personal' }]))
+      .rejects.toThrow(/too big to send in one go/)
   })
 
   it('leaves the bridge secret out when asked, so the signer keeps its USB pairing', async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UsbHandover from './components/UsbHandover.svelte'
   import ConnectionPicker from './components/ConnectionPicker.svelte'
   import ApiTokenPrompt from './components/ApiTokenPrompt.svelte'
   import PasswordReveal from './components/PasswordReveal.svelte'
@@ -30,6 +31,8 @@
   let view = $state<'home' | 'advanced'>('home')
   // Which console section to land on — Home's nudges deep-link (e.g. firmware → device).
   let advancedTab = $state<'apps' | 'identity' | 'device' | 'logs'>('apps')
+  // A setting within that section to open and scroll to, for links that name one.
+  let advancedSection = $state<'relays' | undefined>(undefined)
 
   // Elapsed-seconds ticker on the physical-action banner. Long device
   // operations (multi-master re-encryption, full wipe) can hold the ACK for
@@ -67,11 +70,12 @@
     pinError = ''
   }
 
-  function openAdvanced(tab?: 'apps' | 'identity' | 'device' | 'logs') {
+  function openAdvanced(tab?: 'apps' | 'identity' | 'device' | 'logs', section?: 'relays') {
     // With no identity yet there is nothing for an app to connect to, so land on
     // Identity (where you add one) rather than the empty Apps tab.
     const fallback = device.masters.length === 0 ? 'identity' : 'apps'
     advancedTab = tab ?? fallback
+    advancedSection = section
     view = 'advanced'
   }
 
@@ -132,6 +136,8 @@
       <p>{device.awaitingButton} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
     </div>
   {/if}
+
+  <UsbHandover />
 
   <!-- A USB re-flash closes the console's connection before it writes, which
        unmounts the device panel holding its progress. Carry it here until a
@@ -300,7 +306,7 @@
   {#if device.connected}
     {#if view === 'advanced'}
       <StatusBar />
-      <Cockpit initialTab={advancedTab} />
+      <Cockpit initialTab={advancedTab} initialSection={advancedSection} />
     {:else}
       <Home onadvanced={openAdvanced} />
     {/if}

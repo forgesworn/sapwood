@@ -19,11 +19,52 @@ import { argon2id } from '@noble/hashes/argon2.js'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import {
   FrameType,
+  MAX_PAYLOAD,
   buildBackupExportRequest,
+  buildBackupExportStreamRequest,
   buildBackupImportRequest,
+  buildFirmwareInfo,
+  buildFrame,
   type FrameTypeValue,
 } from './frame.js'
+import {
+  IMPORT_BUDGET,
+  RecordTooLargeError,
+  assembleExport,
+  boardCarriesPersonas,
+  boardStreams,
+  bytesEqual,
+  chunkRanges,
+  decodeExportBegin,
+  decodeExportChunk,
+  decodeImportAck,
+  encodeChunkRequest,
+  encodeImportBegin,
+  encodeImportChunk,
+  importStream,
+  isWellFormedPersona,
+  canonicalPersona,
+  personasOf,
+  PersonaStreamError,
+  splitRecords,
+  END_OF_STREAM,
+  MAX_BACKUP_PERSONAS,
+  STREAM_VERSION_PERSONAS,
+  type Manifest,
+} from './backup-stream.js'
 import type { ConnectSlot } from './types.js'
+
+/** One persona registry entry as a backup carries it (heartwood_common's
+ *  BackupPersona): the derivation input, the owner's label and the pubkey it
+ *  must re-derive to. No private key and no board-local slot number. */
+export interface BackupPersona {
+  /** `nostr:persona:<name>` for a named persona, any purpose for a raw derive. */
+  purpose: string
+  index: number
+  name?: string
+  /** Hex x-only key (64 lowercase chars): the check value the signer re-derives. */
+  pubkey: string
+}
 
 /** A master's metadata and connection slots, mirroring heartwood_common's
  *  BackupMaster. Carries the pubkey (hex x-only) for matching, not the secret. */
@@ -36,6 +77,12 @@ export interface BackupMaster {
   /** Hex x-only public key (64 chars); how a master is matched on restore. */
   pubkey: string
   connection_slots: ConnectSlot[]
+  /** The identity's persona registry entries. Absent when the backup was made
+   *  without them (a one-frame or version 1 export, an older file); an array
+   *  (empty or not) from a signer that lists `backup_personas_v1`; `null` when
+   *  the file's list could not be read, which restores the pairings and says
+   *  the personas were not restored. A `null` in a file reads as absent. */
+  personas?: BackupPersona[] | null
 }
 
 /** A non-spendable record of one note held when the backup was exported.
@@ -69,6 +116,9 @@ export interface BackupPayload {
   /** Notes the exporting board could not read (e.g. it was locked), so the
    *  inventory above is known incomplete. Omitted when zero. */
   note_inventory_unreadable?: number
+  /** Persona registry entries the signer held but could not put in this
+   *  backup, so the personas above are known incomplete. Omitted when zero. */
+  persona_registry_unreadable?: number
 }
 
 /** What happened while leniently parsing a backup's note inventory: how many
@@ -232,6 +282,16 @@ function parseUnreadable(raw: unknown): number {
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : 0
 }
 
+/** One identity's persona list as a file holds it, read as the firmware's
+ *  own reader does: all or nothing. A list that is not an array, is longer
+ *  than any signer's registry, or holds one entry a registry could not take is
+ *  `null` (unreadable), never a reason to reject the file. */
+function readPersonaList(raw: unknown): BackupPersona[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_BACKUP_PERSONAS) return null
+  if (!raw.every(isWellFormedPersona)) return null
+  return raw.map(canonicalPersona)
+}
+
 /** Parse and shape-check a backup payload from raw JSON bytes. Masters and
  *  slots must match the known shape or the whole payload is rejected; the
  *  note inventory is parsed leniently (see above) and never blocks a
@@ -259,12 +319,20 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
 
   const { entries, dropped, ignored } = parseNoteInventory(p.note_inventory)
   const unreadable = parseUnreadable(p.note_inventory_unreadable)
+  const personasUnreadable = parseUnreadable(p.persona_registry_unreadable)
 
   const payload: BackupPayload = {
     created_at: p.created_at,
     device_id: p.device_id,
     bridge_secret: p.bridge_secret,
-    masters: p.masters as BackupMaster[],
+    // Masters and slots are passed through as shaped; only `personas` is read
+    // leniently, because the registry must never cost an owner their pairings.
+    // A `null` is an absent list, as the firmware's reader has it.
+    masters: p.masters.map((m) => {
+      if (!m || typeof m !== 'object' || !('personas' in m)) return m
+      const { personas, ...rest } = m as { personas?: unknown }
+      return personas === null ? rest : { ...rest, personas: readPersonaList(personas) }
+    }) as BackupMaster[],
   }
   // Only set note_inventory when the field was usably shaped at all (an
   // array within bounds), even if every entry in it was malformed -- that
@@ -276,6 +344,9 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
   if (unreadable > 0) {
     payload.note_inventory_unreadable = unreadable
   }
+  if (personasUnreadable > 0) {
+    payload.persona_registry_unreadable = personasUnreadable
+  }
 
   inventoryReports.set(payload, { entries: payload.note_inventory?.length ?? 0, dropped, unreadable, ignored })
   return payload
@@ -283,19 +354,228 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
 
 // --- device round-trip ---
 
+/** Options shared by {@link exportBackup} and {@link importBackup}. */
+export interface TransferOptions {
+  /** Whether the board lists `backup_stream_v1`. Read from FIRMWARE_INFO when
+   *  not given, so a caller that already knows can skip the read. */
+  streams?: boolean
+  /** Whether the board lists `backup_personas_v1` (stream version 2, which
+   *  carries the persona registry). Read with `streams` when that is not
+   *  given; false when `streams` is given and this is not. */
+  personas?: boolean
+  /** Waits between retries. Tests pass a no-op. */
+  sleep?: (ms: number) => Promise<void>
+  /** Called as a streamed transfer moves: parts done of parts in all. */
+  onProgress?: (done: number, total: number) => void
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+// How long each streamed step waits, and how often one is tried again. Every
+// loop below is bounded by these and by the totals the board declared.
+const STEP_TIMEOUT_MS = 10_000
+const COMMIT_TIMEOUT_MS = 90_000
+const INFO_TIMEOUT_MS = 4_000
+const LOW_MEMORY_RETRIES = 3
+const LOW_MEMORY_PAUSE_MS = 500
+/** Fresh exports asked for after "backup changed". Each is a new button hold. */
+const EXPORT_RESTARTS = 2
+/** Fresh imports begun after the board lost the session. */
+const IMPORT_RESTARTS = 2
+/** COMMIT sent again after "approval on screen", every 2 s for up to 90 s. The
+ *  board keeps the staging meanwhile, within its 3-minute cap from BEGIN. */
+const COMMIT_PAUSE_MS = 2_000
+const COMMIT_RETRIES = 90_000 / COMMIT_PAUSE_MS
+/** The most any one record can hold on the board (its frame limit less 12). */
+const MAX_RECORD_BYTES = 3 + 32_756
+/** Records the board can declare: 8 masters of up to 32 pairings, with their headers. */
+const MAX_DECLARED_RECORDS = 1_024
+
+export interface BoardBackupInfo {
+  streams: boolean
+  /** Streams, and lists `backup_personas_v1` as well. */
+  personas: boolean
+  maxClientSlots: number | null
+}
+
 /**
- * Read the full backup from the device. Sends BACKUP_EXPORT_REQUEST and waits
- * for the owner to confirm on the button; resolves with the plaintext payload,
- * or throws {@link BackupError} if the signer declines or nothing comes back.
+ * Read FIRMWARE_INFO for what a backup needs: whether the board streams, and
+ * its pairing limit. A NACK or an answer without the list means a board that
+ * does not stream. A read that fails outright is an error, never a guess:
+ * sending the one-frame import to a board that streams would be wrong.
  */
-export async function exportBackup(t: BackupTransport): Promise<BackupPayload> {
+export async function readBackupInfo(t: BackupTransport): Promise<BoardBackupInfo> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await t.sendAndReceive(
+        buildFirmwareInfo(),
+        [FrameType.FIRMWARE_INFO_RESPONSE, FrameType.NACK],
+        INFO_TIMEOUT_MS,
+      )
+      if (resp.type !== FrameType.FIRMWARE_INFO_RESPONSE) return { streams: false, personas: false, maxClientSlots: null }
+      const text = decoder.decode(resp.payload)
+      let cap: unknown
+      try { cap = (JSON.parse(text) as { max_client_slots?: unknown }).max_client_slots } catch { /* not JSON: no capability */ }
+      const streams = boardStreams(text)
+      return {
+        streams,
+        personas: streams && boardCarriesPersonas(text),
+        maxClientSlots: typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0 ? cap : null,
+      }
+    } catch (e) {
+      lastError = e
+    }
+  }
+  throw new BackupError(`The signer did not say which backup method it supports${lastError instanceof Error && lastError.message ? ` (${lastError.message})` : ''}. Reconnect it and try again.`)
+}
+
+const nackText = (payload: Uint8Array) => decoder.decode(payload).trim()
+
+/** Sends one streamed step; a NACK becomes a BackupError with owner-facing words. */
+async function step(
+  t: BackupTransport,
+  frame: Uint8Array,
+  expected: FrameTypeValue[],
+  timeoutMs: number,
+  action: 'export' | 'restore',
+): Promise<{ type: number; payload: Uint8Array }> {
+  const resp = await t.sendAndReceive(frame, [...expected, FrameType.NACK], timeoutMs)
+  if (resp.type === FrameType.NACK) throw new NackError(nackText(resp.payload), action)
+  return resp
+}
+
+/** A board NACK, kept with its reason so the caller can decide to retry. */
+class NackError extends BackupError {
+  constructor(readonly reason: string, action: 'export' | 'restore') {
+    super(nackRefusalMessage(new TextEncoder().encode(reason), action, true)
+      || `The signer refused the ${action}.`)
+  }
+}
+
+/** Marks an export the board says changed underneath us. */
+class ChangedError extends BackupError {}
+
+async function exportStreamed(
+  t: BackupTransport,
+  first: { type: number; payload: Uint8Array },
+  sleep: (ms: number) => Promise<void>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<Record<string, unknown>> {
+  const begin = decodeExportBegin(first.payload)
+  if (!begin) throw new BackupError('The signer sent a backup this version of Sapwood cannot read. Update Sapwood, then try again.')
+  const { session, manifest } = begin
+  if (manifest.records > MAX_DECLARED_RECORDS || manifest.bytes < manifest.records * 3 || manifest.bytes > manifest.records * MAX_RECORD_BYTES) {
+    throw new BackupError('The signer described a backup that cannot be right, so Sapwood stopped. Nothing was saved.')
+  }
+  const kept: Uint8Array[] = []
+  let have = 0
+  let from = 0
+  let chunks = 0
+  while (from !== END_OF_STREAM) {
+    // The cursor must move forward, so a board cannot keep us here.
+    if (chunks++ > manifest.records) throw new BackupError('The signer kept sending the backup without finishing it. Nothing was saved.')
+    let resp: { type: number; payload: Uint8Array } | null = null
+    for (let tries = 0; resp === null; tries++) {
+      try {
+        resp = await step(t, buildFrame(FrameType.BACKUP_CHUNK_REQUEST, encodeChunkRequest(session, from)), [FrameType.BACKUP_CHUNK], STEP_TIMEOUT_MS, 'export')
+      } catch (e) {
+        if (e instanceof NackError && /^backup changed/i.test(e.reason)) throw new ChangedError(e.message)
+        if (e instanceof NackError && /^low memory/i.test(e.reason) && tries < LOW_MEMORY_RETRIES) {
+          await sleep(LOW_MEMORY_PAUSE_MS)
+          continue
+        }
+        throw e
+      }
+    }
+    const chunk = decodeExportChunk(resp.payload)
+    if (!chunk) throw new BackupError('The signer sent a part of the backup that could not be read. Nothing was saved.')
+    if (!bytesEqual(chunk.session, session) || chunk.from !== from) {
+      throw new BackupError('The signer sent a part of the backup out of turn. Nothing was saved. Try the export again.')
+    }
+    if (chunk.next !== END_OF_STREAM && (chunk.next <= from || chunk.next > manifest.records)) {
+      throw new BackupError('The signer sent a part of the backup out of order. Nothing was saved. Try the export again.')
+    }
+    if (have + chunk.records.length > manifest.bytes) {
+      throw new BackupError('The signer sent more backup data than it said it would. Nothing was saved.')
+    }
+    let count: number
+    try { count = splitRecords(chunk.records).length } catch { count = -1 }
+    if (count !== (chunk.next === END_OF_STREAM ? manifest.records : chunk.next) - from) {
+      throw new BackupError('The signer sent a part of the backup that does not add up. Nothing was saved. Try the export again.')
+    }
+    kept.push(chunk.records)
+    have += chunk.records.length
+    from = chunk.next
+    onProgress?.(chunks, manifest.records)
+  }
+  // Close the session. The stream is already whole, so a board that has
+  // ended it itself is not a failure.
+  try {
+    await t.sendAndReceive(
+      buildFrame(FrameType.BACKUP_CHUNK_REQUEST, encodeChunkRequest(session, END_OF_STREAM)),
+      [FrameType.ACK, FrameType.NACK],
+      STEP_TIMEOUT_MS,
+    )
+  } catch { /* nothing left to protect */ }
+  const stream = new Uint8Array(have)
+  let at = 0
+  for (const part of kept) { stream.set(part, at); at += part.length }
+  // The manifest first, then the parse: nothing is read from a stream that is
+  // not the one the board declared.
+  try {
+    return assembleExport(stream, manifest)
+  } catch {
+    throw new BackupError('The backup did not arrive whole or intact, so Sapwood discarded it. Nothing was saved. Try the export again.')
+  }
+}
+
+/**
+ * Read the full backup from the device. A board that lists `backup_stream_v1`
+ * is asked for a record stream (0x50 with `[0x01]`, or `[0x02]` when it also
+ * lists `backup_personas_v1`, then 0x69 chunk requests), checked against its
+ * manifest and rebuilt as the v1 file, with each identity's `personas` when
+ * the stream carried them; any other board
+ * gets the empty 0x50 and answers one frame, exactly as before. Either way the
+ * owner confirms on the button. Resolves with the plaintext payload, or throws
+ * {@link BackupError}. A partial backup is never returned.
+ */
+export async function exportBackup(t: BackupTransport, options: TransferOptions = {}): Promise<BackupPayload> {
+  const info = options.streams === undefined ? await readBackupInfo(t) : null
+  const streams = options.streams ?? info?.streams ?? false
+  const personas = streams && (options.personas ?? info?.personas ?? false)
+  if (!streams) return exportOneFrame(t)
+  const sleep = options.sleep ?? defaultSleep
+  for (let attempt = 0; ; attempt++) {
+    const first = await t.sendAndReceive(
+      buildBackupExportStreamRequest(personas ? STREAM_VERSION_PERSONAS : undefined),
+      [FrameType.BACKUP_STREAM_BEGIN, FrameType.BACKUP_EXPORT_RESPONSE, FrameType.NACK],
+      BUTTON_TIMEOUT_MS,
+    )
+    if (first.type === FrameType.NACK) throw new BackupError(exportRefusalMessage(first.payload, true))
+    if (first.type === FrameType.BACKUP_EXPORT_RESPONSE) return parseBackupPayload(first.payload)
+    try {
+      const assembled = await exportStreamed(t, first, sleep, options.onProgress)
+      return parseBackupPayload(encoder.encode(JSON.stringify(assembled)))
+    } catch (e) {
+      // Each restart is a new card and a new hold on the board.
+      if (e instanceof ChangedError && attempt < EXPORT_RESTARTS) continue
+      if (e instanceof ChangedError) {
+        throw new BackupError('The signer\u2019s pairings kept changing during the export. Leave the signer alone while it exports, then try again.')
+      }
+      throw e
+    }
+  }
+}
+
+async function exportOneFrame(t: BackupTransport): Promise<BackupPayload> {
   const resp = await t.sendAndReceive(
     buildBackupExportRequest(),
     [FrameType.BACKUP_EXPORT_RESPONSE, FrameType.NACK],
     BUTTON_TIMEOUT_MS,
   )
   if (resp.type !== FrameType.BACKUP_EXPORT_RESPONSE) {
-    throw new BackupError(exportRefusalMessage(resp.payload))
+    throw new BackupError(exportRefusalMessage(resp.payload, false))
   }
   return parseBackupPayload(resp.payload)
 }
@@ -306,6 +586,12 @@ export interface MasterMatch {
   label: string
   slots: number
   matched: boolean
+  /** Personas the backup holds for this identity. Absent when the backup has
+   *  no persona list for it at all. */
+  personas?: number
+  /** True when the backup has a persona list for this identity that could not
+   *  be read, so its personas are not restored. */
+  personasUnreadable?: true
 }
 
 /** A provisioned master, as needed to match a backup against the device. */
@@ -328,18 +614,26 @@ export function matchBackup(
   const report: MasterMatch[] = []
   for (const master of payload.masters) {
     const isMatched = present.has(master.pubkey.toLowerCase())
-    report.push({
+    const row: MasterMatch = {
       pubkey: master.pubkey,
       label: master.label,
       slots: master.connection_slots.length,
       matched: isMatched,
-    })
+    }
+    if (master.personas !== undefined) {
+      row.personas = personasOf(master).length
+      if (master.personas === null) row.personasUnreadable = true
+    }
+    report.push(row)
     if (isMatched) matched.push(master)
   }
   return { matched, report }
 }
 
 // --- refusal reasons ---
+
+const PERSONA_MISMATCH = 'The signer could not check the personas in this backup against its identity, so it restored nothing. The identity may be locked (unlock it and try again), it may have been set up again a different way, or the backup may not be for it. Nothing was changed. You can restore the app pairings without the personas, but that asks you to confirm on the signer again.'
+const PERSONA_ROOM = 'The signer has no room for the personas in this backup, or its persona storage needs repair first. If the signer screen asks you to restart it, restart it and try again; if it says to retry, try the same backup again. Signers hold different numbers of personas, so a backup from a signer with more personas than this one holds cannot be restored in full. Nothing was changed. You can restore the app pairings without the personas; apps paired to those personas will not answer until the personas exist on this signer. Or remove personas the signer no longer needs, then try again.'
 
 /**
  * Why the signer refused a restore: the byte after 0x00 in
@@ -351,53 +645,130 @@ export function matchBackup(
 const IMPORT_REFUSALS: Record<number, string> = {
   1: 'The signer could not read this backup. Update its firmware, then try again.',
   2: 'This backup holds no app pairings to restore.',
-  3: 'This backup holds more app pairings for one identity than the signer can store (16).',
+  // 3 is worded in importRefusalMessage: it names a number only when the board reported it.
   4: 'The signer refused a pairing in this backup that fails its safety checks. Nothing was changed.',
   5: 'This backup lists the same identity twice, so the signer refused it. Nothing was changed.',
   6: 'None of the backup’s identities are on this signer. Re-provision them first, then import.',
   7: 'The restore was declined on the signer, or its prompt timed out. Nothing was changed.',
-  8: 'The signer ran out of storage writing the pairings and put everything back as it was. Remove app pairings or identities it no longer needs, then import again.',
+  8: 'The signer could not save the pairings and put everything back as it was. Nothing was changed. Try the restore again; if it keeps failing, restart the signer first.',
   9: 'The signer could not store the pairings, and could not confirm the old ones were put back. Restart it, check its app pairings, and import again.',
+  10: 'The backup did not reach the signer whole, so it refused it. Nothing was changed. Try the restore again.',
+  11: 'The signer is short of memory to hold this restore. Nothing was changed. Close any other work on the signer, restart it if it keeps happening, then try again.',
+  12: PERSONA_MISMATCH,
+  13: PERSONA_ROOM,
 }
 
 /** The owner-facing reason for a refused BACKUP_IMPORT_RESPONSE payload. */
-export function importRefusalMessage(payload: Uint8Array): string {
+export function importRefusalMessage(payload: Uint8Array, maxClientSlots?: number | null): string {
+  if (payload.length > 1 && payload[1] === 3) {
+    // The limit is the board's own (16 on older firmware, 32 on newer): name it
+    // only when it was read, never a number Sapwood cannot know.
+    return `This backup holds more app pairings for one identity than the signer can store${typeof maxClientSlots === 'number' ? ` (${maxClientSlots})` : ''}.`
+  }
   const reason = payload.length > 1 ? IMPORT_REFUSALS[payload[1]!] : undefined
   return reason ?? 'The signer did not restore the backup. If it showed a prompt, it was declined or timed out; if its screen flashed red, it could not store the pairings.'
 }
 
 const NOT_PAIRED = 'This browser is not paired to the signer over USB, so it refused. Reconnect and try again.'
 
-/** A NACK's reason text, mapped to what the owner should do. */
-function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore'): string {
+/** A NACK's reason text, mapped to what the owner should do. `streams` is
+ *  whether the board streams backups: true or false once known, undefined when not. */
+function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', streams?: boolean): string {
   const reason = decoder.decode(payload).trim()
   if (/bridge auth required/i.test(reason)) return NOT_PAIRED
   if (/approval on screen/i.test(reason)) return `The signer is showing another approval. Answer it on the signer, then try the ${action} again.`
+  if (/backup (pairing|identity) too large/i.test(reason)) {
+    // The firmware names the identity and slot; pass them on as it wrote them.
+    return `The signer cannot send one of its app pairings or identities because its name or label is too long (${reason.replace(/^backup /i, '')}). Shorten it on the signer, then try again.`
+  }
+  if (/backup too large/i.test(reason)) {
+    return streams === false
+      ? 'The signer\u2019s backup is too big to send in one go over USB. Update the signer\u2019s firmware, which can send it in parts, then try again.'
+      : 'The signer\u2019s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
+  }
+  if (/backup session unknown/i.test(reason)) return `The signer ended the ${action} because it waited or took too long (it allows a few minutes in all). Nothing was changed. Try the ${action} again.`
+  if (/backup changed/i.test(reason)) return 'The signer\u2019s pairings changed during the export. Try the export again.'
+  if (/bad backup cursor/i.test(reason)) return `The signer and Sapwood lost their place in the ${action}. Nothing was changed. Try again.`
+  if (/low memory/i.test(reason)) return `The signer is short of memory for the ${action}. Nothing was changed. Try again in a moment.`
+  if (/export failed on the board/i.test(reason)) return 'The signer could not finish reading its pairings for the export. Try again; if it keeps failing, restart the signer.'
   if (/declined/i.test(reason)) return `The ${action} was declined on the signer, or its prompt timed out. Nothing was changed.`
   if (reason) return `The signer refused the ${action}: ${reason}.`
   return ''
 }
 
 /** The owner-facing reason for a NACKed BACKUP_EXPORT_REQUEST. */
-export function exportRefusalMessage(payload: Uint8Array): string {
+export function exportRefusalMessage(payload: Uint8Array, streams?: boolean): string {
   // Firmware before reason texts NACKed empty both for "not paired" and for
   // "declined", so the old two-way message is the fallback.
-  return nackRefusalMessage(payload, 'export')
+  return nackRefusalMessage(payload, 'export', streams)
     || 'The signer refused the export. If it showed a prompt, confirm it with the button; if it showed nothing, this browser is not paired to it over USB (the export needs an authenticated bridge session).'
 }
 
 /** How to restore. */
-export interface ImportOptions {
+export interface ImportOptions extends TransferOptions {
   /** False sends the backup without its bridge secret, so the signer keeps
    *  its current USB pairing and skips the "Replace bridge secret?" prompt.
    *  Default true. */
   keepBridgeSecret?: boolean
+  /** The signer's pairing limit per identity, when it was read (FIRMWARE_INFO's
+   *  `max_client_slots`, 16 if absent). Only used to word refusal 3. */
+  maxClientSlots?: number | null
+  /** The owner chose to restore the pairings without the personas in the
+   *  backup. The stream sent is then the version 1 stream, as before personas
+   *  existed. Without it, a backup that carries personas is never sent to a
+   *  signer that cannot take them: {@link PersonaRestoreError} is thrown first. */
+  withoutPersonas?: boolean
 }
 
 /** The result of a restore: how many slots were sent, and the per-master report. */
 export interface ImportResult {
   restored: number
+  /** Persona records sent. The signer adds the ones it did not already hold, so
+   *  this is what was offered, not what was added. */
+  personas: number
+  /** Readable personas in the matched identities that were left out because
+   *  the owner chose to restore without them. */
+  personasLeftOut: number
   masters: MasterMatch[]
+}
+
+/** Why a persona-carrying restore did not go ahead. Nothing was sent or
+ *  changed. The owner may retry with `withoutPersonas`. */
+export type PersonaIssue =
+  /** The signer's firmware cannot take personas in a backup. */
+  | 'unsupported'
+  /** Refusal 12: a persona does not re-derive to its pubkey. */
+  | 'mismatch'
+  /** Refusal 13: the signer has no room for them. */
+  | 'room'
+  /** Sapwood cannot send them: more than any signer holds, a record too long, or a key twice. */
+  | 'unsendable'
+
+export class PersonaRestoreError extends BackupError {
+  constructor(readonly issue: PersonaIssue, readonly personas: number) {
+    super(personaIssueMessage(issue, personas))
+    this.name = 'PersonaRestoreError'
+  }
+
+  /** Whether restoring without the personas is the way on. Always: a backup
+   *  from a bigger signer must still be able to restore its pairings. Kept as
+   *  a getter so the screen and the CLI follow one rule. */
+  get canRestoreWithout(): boolean {
+    return true
+  }
+}
+
+function personaIssueMessage(issue: PersonaIssue, personas: number): string {
+  switch (issue) {
+    case 'unsupported':
+      return `This backup holds ${personas} persona${personas === 1 ? '' : 's'}, but this signer\u2019s firmware cannot restore personas, so ${personas === 1 ? 'it' : 'they'} will not be restored. Update the signer\u2019s firmware to restore ${personas === 1 ? 'it' : 'them'}. Nothing was sent.`
+    case 'mismatch':
+      return PERSONA_MISMATCH
+    case 'room':
+      return PERSONA_ROOM
+    case 'unsendable':
+      return 'This backup holds personas Sapwood cannot send: more than any signer holds, one that is too long, or a key listed twice. Nothing was sent. You can restore the app pairings without the personas.'
+  }
 }
 
 /**
@@ -419,27 +790,149 @@ export async function importBackup(
   // the board, not restored to it), and BACKUP_IMPORT_REQUEST has a 32 KB
   // frame budget the inventory would eat into for nothing. Strip it here so
   // masters and slots are the only thing sent.
-  const { note_inventory: _inventory, note_inventory_unreadable: _unreadable, ...withoutInventory } = payload
+  const { note_inventory: _inventory, note_inventory_unreadable: _unreadable, persona_registry_unreadable: _registry, ...withoutInventory } = payload
+  const info = options.streams === undefined ? await readBackupInfo(t) : null
+  const streams = options.streams ?? info?.streams ?? false
+  const boardPersonas = streams && (options.personas ?? info?.personas ?? false)
+  const maxClientSlots = options.maxClientSlots ?? info?.maxClientSlots ?? null
+  const carried = matched.reduce((total, master) => total + personasOf(master).length, 0)
+  // A signer that cannot take personas is only ever sent what it always was:
+  // the owner has to say so first, and then `personas` is stripped from the
+  // masters, so the bytes of a version 1 stream and of the one-frame import
+  // are those of the same backup without personas.
+  if (carried > 0 && !boardPersonas && !options.withoutPersonas) throw new PersonaRestoreError('unsupported', carried)
+  const sendPersonas = boardPersonas && !options.withoutPersonas
   // Without the bridge secret the signer skips its second prompt
   // ("Replace bridge secret?") and keeps the USB pairing it has.
   const filtered: BackupPayload = {
     ...withoutInventory,
-    masters: matched,
+    masters: sendPersonas ? matched : matched.map(({ personas: _personas, ...master }) => master),
     bridge_secret: options.keepBridgeSecret === false ? '' : withoutInventory.bridge_secret,
   }
-  const resp = await t.sendAndReceive(
-    buildBackupImportRequest(JSON.stringify(filtered)),
-    [FrameType.BACKUP_IMPORT_RESPONSE, FrameType.NACK],
-    BUTTON_TIMEOUT_MS,
-  )
-  if (resp.type === FrameType.NACK) {
-    throw new BackupError(nackRefusalMessage(resp.payload, 'restore'))
-  }
-  if (resp.payload[0] !== 0x01) {
-    throw new BackupError(importRefusalMessage(resp.payload))
+  if (sendPersonas && payload.persona_registry_unreadable) filtered.persona_registry_unreadable = payload.persona_registry_unreadable
+  if (streams) {
+    await importStreamed(t, filtered, { ...options, maxClientSlots }, sendPersonas)
+  } else {
+    const json = encoder.encode(JSON.stringify(filtered))
+    if (json.length > MAX_PAYLOAD) {
+      throw new BackupError('This backup is too big for the signer\'s firmware to restore in one go. Update the signer\'s firmware, then try again. Nothing was sent.')
+    }
+    const resp = await t.sendAndReceive(
+      buildBackupImportRequest(JSON.stringify(filtered)),
+      [FrameType.BACKUP_IMPORT_RESPONSE, FrameType.NACK],
+      BUTTON_TIMEOUT_MS,
+    )
+    if (resp.type === FrameType.NACK) {
+      throw new BackupError(nackRefusalMessage(resp.payload, 'restore', false))
+    }
+    if (resp.payload[0] !== 0x01) {
+      throw new BackupError(importRefusalMessage(resp.payload, maxClientSlots))
+    }
   }
   const restored = matched.reduce((total, master) => total + master.connection_slots.length, 0)
-  return { restored, masters: report }
+  return { restored, personas: sendPersonas ? carried : 0, personasLeftOut: sendPersonas ? 0 : carried, masters: report }
+}
+
+/** Raised inside {@link importStreamed} when the board has lost the session. */
+class SessionGoneError extends BackupError {}
+
+/** One import attempt: BEGIN, every chunk, COMMIT. Resolves on a restore, throws otherwise. */
+async function importAttempt(
+  t: BackupTransport,
+  stream: Uint8Array,
+  manifest: Manifest,
+  options: ImportOptions,
+  sleep: (ms: number) => Promise<void>,
+  personas: number | null,
+): Promise<void> {
+  const answer = (payload: Uint8Array): void => {
+    if (payload[0] === 0x01) return
+    // Only a version 2 stream can be refused for its personas.
+    if (personas !== null && payload.length > 1 && (payload[1] === 12 || payload[1] === 13)) {
+      throw new PersonaRestoreError(payload[1] === 12 ? 'mismatch' : 'room', personas)
+    }
+    throw new BackupError(importRefusalMessage(payload, options.maxClientSlots))
+  }
+  const guard = async (frame: Uint8Array, expected: FrameTypeValue[], timeoutMs: number) => {
+    try {
+      return await step(t, frame, expected, timeoutMs, 'restore')
+    } catch (e) {
+      if (e instanceof NackError && /^backup session unknown/i.test(e.reason)) throw new SessionGoneError(e.message)
+      throw e
+    }
+  }
+  const reply = await guard(
+    buildFrame(FrameType.BACKUP_IMPORT_BEGIN, encodeImportBegin(manifest, personas ?? undefined)),
+    [FrameType.BACKUP_IMPORT_ACK, FrameType.BACKUP_IMPORT_RESPONSE],
+    STEP_TIMEOUT_MS,
+  )
+  if (reply.type === FrameType.BACKUP_IMPORT_RESPONSE) return answer(reply.payload)
+  const ack = decodeImportAck(reply.payload)
+  if (!ack) throw new BackupError('The signer answered the restore in a way Sapwood cannot read. Nothing was changed.')
+  const budget = Math.min(Math.max(ack.budget, 1), IMPORT_BUDGET)
+  const ranges = chunkRanges(stream, budget)
+  let next = ack.next
+  let sends = 0
+  // Chunks go back to back: the board's session has an idle end and a lifetime.
+  while (next < manifest.records) {
+    const range = ranges.find((r) => r.from === next)
+    if (!range) throw new BackupError('The signer asked to resume in the middle of a part. Nothing was changed. Try the restore again.')
+    if (++sends > 2 * ranges.length) throw new BackupError('The restore is not getting anywhere. Nothing was changed. Try again.')
+    const resp = await guard(
+      buildFrame(FrameType.BACKUP_IMPORT_CHUNK, encodeImportChunk(ack.session, range.from, stream.subarray(range.start, range.end))),
+      [FrameType.BACKUP_IMPORT_ACK, FrameType.BACKUP_IMPORT_RESPONSE],
+      STEP_TIMEOUT_MS,
+    )
+    if (resp.type === FrameType.BACKUP_IMPORT_RESPONSE) return answer(resp.payload)
+    const acked = decodeImportAck(resp.payload)
+    if (!acked || !bytesEqual(acked.session, ack.session)) {
+      throw new BackupError('The signer answered the restore out of turn. Nothing was changed. Try again.')
+    }
+    next = acked.next
+    options.onProgress?.(Math.min(next, manifest.records), manifest.records)
+  }
+  for (let tries = 0; ; tries++) {
+    try {
+      const resp = await guard(
+        buildFrame(FrameType.BACKUP_IMPORT_COMMIT, ack.session),
+        [FrameType.BACKUP_IMPORT_RESPONSE],
+        COMMIT_TIMEOUT_MS,
+      )
+      return answer(resp.payload)
+    } catch (e) {
+      // A card of the board's own is up: its staging stays for now, so ask again.
+      if (e instanceof NackError && /^approval on screen/i.test(e.reason) && tries < COMMIT_RETRIES) {
+        await sleep(COMMIT_PAUSE_MS)
+        continue
+      }
+      throw e
+    }
+  }
+}
+
+async function importStreamed(t: BackupTransport, filtered: BackupPayload, options: ImportOptions, withPersonas: boolean): Promise<void> {
+  let built: { stream: Uint8Array; manifest: Manifest; personas: number }
+  try {
+    built = importStream(filtered, withPersonas ? STREAM_VERSION_PERSONAS : undefined)
+  } catch (e) {
+    if (e instanceof PersonaStreamError) {
+      throw new PersonaRestoreError('unsendable', filtered.masters.reduce((total, m) => total + personasOf(m).length, 0))
+    }
+    if (e instanceof RecordTooLargeError) {
+      throw new BackupError(`The backup holds ${e.slotIndex === null ? 'an identity' : 'an app pairing'} the signer cannot take because its label is too long (identity ${e.masterSlot}${e.slotIndex === null ? '' : `, slot ${e.slotIndex}`}). Nothing was sent.`)
+    }
+    throw e
+  }
+  const sleep = options.sleep ?? defaultSleep
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await importAttempt(t, built.stream, built.manifest, options, sleep, withPersonas ? built.personas : null)
+    } catch (e) {
+      // The board dropped the session (idle end or its lifetime): start again from BEGIN.
+      if (e instanceof SessionGoneError && attempt < IMPORT_RESTARTS) continue
+      throw e
+    }
+  }
 }
 
 // --- encrypted envelope ---

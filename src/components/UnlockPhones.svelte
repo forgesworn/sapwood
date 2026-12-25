@@ -5,7 +5,7 @@
   // seals each phone's unlock secret to a key only that phone holds.
   import { onDestroy, tick, untrack } from 'svelte'
   import { SimplePool } from 'nostr-tools/pool'
-  import { encodeQR } from '@paulmillr/qr'
+  import { qrSvg } from '../lib/qr.js'
   import {
     device, listUnlockPhones, revokeUnlockPhone, setAnnounceOperator, enrolUnlockPhone,
     PhoneUnlockAuthRequired, supportsPhoneEnrolRelay,
@@ -23,17 +23,17 @@
   import ConfirmButton from './ConfirmButton.svelte'
   import QrScanner from './QrScanner.svelte'
   import WordPairs from './WordPairs.svelte'
-  import { DEFAULT_SIGNER_RELAYS } from '../lib/wizard.js'
+  import { defaultSignerRelays } from '../lib/wizard.js'
   import TogglePair from './TogglePair.svelte'
 
   /** Fallback relays for a fresh invite: the ones Sapwood already uses for
    *  this signer over the relay, its USB-reported WiFi relays, or failing
-   *  both the default signer relays. The invite names its relays, so the
+   *  both the owner's default relays. The invite names its relays, so the
    *  phone follows whichever are chosen here. */
   function defaultInviteRelays(): string[] {
     if (device.mode === 'relay' && device.relayConfiguredRelays?.length) return [...device.relayConfiguredRelays]
     if (device.mode === 'serial' && device.usbNetworkState?.relays?.length) return [...device.usbNetworkState.relays]
-    return [...DEFAULT_SIGNER_RELAYS]
+    return defaultSignerRelays()
   }
 
   function formatCountdown(totalSeconds: number): string {
@@ -193,7 +193,7 @@
   let inviteTicker: ReturnType<typeof setInterval> | null = null
   let inviteNow = $state(Date.now())
 
-  const inviteQr = $derived(invite ? encodeQR(invite.uri, 'svg') : '')
+  const inviteQr = $derived(invite ? qrSvg(invite.uri) : '')
   const inviteSecondsLeft = $derived(invite ? Math.ceil((invite.expiresAt * 1000 - inviteNow) / 1000) : 0)
 
   /** Close the invite's subscription and pool, and zero its secret. Safe to

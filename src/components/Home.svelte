@@ -6,10 +6,11 @@
   // key, update old firmware — and offers the phone handoff. The advanced
   // console is one tap away via `onadvanced`.
   import {
-    device, refreshSlots, refreshMasters, disconnect, connectSerial, connectRelay, reconnectRelay,
+    device, forgetSlotsUnless, refreshSlots, refreshMasters, disconnect, connectSerial, connectRelay, reconnectRelay,
     mgmtRevokeClient, mgmtApproveSigning, mgmtUpdateClient, mgmtCanApproveSigning,
     mgmtClientUri, getFirmwareVersion,
   } from '../lib/device.svelte.js'
+  import { appIdentity, describeAppIdentity, linkIdentity } from '../lib/app-identity.js'
   import { copyText } from '../lib/clipboard.js'
   import {
     npubShort, npubToHex, getDeviceLabel, setDeviceLabel,
@@ -22,7 +23,7 @@
     PAIRING_BACKUP_EVENT, pairingBackupStatus, pairingBackupRelativeTime,
     type PairingBackupStatus,
   } from '../lib/pairing-backup.js'
-  import { DEFAULT_SIGNER_RELAYS } from '../lib/wizard.js'
+  import { DEFAULT_SIGNER_RELAYS, defaultSignerRelays } from '../lib/wizard.js'
   import ConnectApp from './ConnectApp.svelte'
   import FirstIdentity from './FirstIdentity.svelte'
   import PhoneHandoff from './PhoneHandoff.svelte'
@@ -32,14 +33,18 @@
   import ConfirmButton from './ConfirmButton.svelte'
   import type { ConnectSlot } from '../lib/types.js'
   import { identityKey } from '../lib/identity-key.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
   import { isUpgrade } from '../lib/version.js'
+  import { bundledFirmwareVersion } from '../lib/update-check.js'
+  import { fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets.js'
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
   interface Props {
-    /** Switch to the advanced console, optionally on a specific tab. */
-    onadvanced?: (tab?: AdvancedTab) => void
+    /** Switch to the advanced console, optionally on a specific tab and setting. */
+    onadvanced?: (tab?: AdvancedTab, section?: 'relays') => void
   }
   let { onadvanced }: Props = $props()
+  const openRelays = () => onadvanced?.('device', 'relays')
 
   // A brand-new device (just flashed) has no identity until it's set up.
   // Until then, Home leads with the guided setup.
@@ -63,7 +68,11 @@
   let nameInput = $state('')
   let busySlot = $state<number | null>(null)
   let updatingSlot = $state<number | null>(null)
-  let reconnectSlot = $state<number | null>(null)
+  // The one app showing its pairing link: the QR alone, or the reconnect steps.
+  let linkPanel = $state<{ slot: number; view: 'qr' | 'reconnect' } | null>(null)
+  function toggleLinkPanel(slot: number, view: 'qr' | 'reconnect') {
+    linkPanel = linkPanel?.slot === slot && linkPanel.view === view ? null : { slot, view }
+  }
 
   // Re-read the saved label whenever the connected device changes.
   $effect(() => {
@@ -121,13 +130,27 @@
   // firmware re-issues it; over WiFi it comes from this session's cache.
   let copiedSlot = $state<number | null>(null)
   async function copyAppLink(slot: ConnectSlot) {
+    // Nobody can say which persona the link should name but the owner, so show
+    // the choice instead of copying a link that may be wrong.
+    const app = appIdentity(slot, device.masters, device.selectedSlot)
+    if (app.choices.length > 0 && !linkIdentity(app)) {
+      linkPanel = { slot: slot.slot_index, view: 'qr' }
+      return
+    }
+    // A link that arrives after switching identity belongs to an app no longer
+    // on screen: never copy it, and never mark the new identity's row.
+    const generation = device.connectionGeneration
+    const identity = device.selectedSlot
+    const current = () => device.connectionGeneration === generation && device.selectedSlot === identity
     try {
       const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
-      if (await copyText(uri)) {
+      if (!current()) return
+      if (await copyText(uri) && current()) {
         copiedSlot = slot.slot_index
         setTimeout(() => { if (copiedSlot === slot.slot_index) copiedSlot = null }, 1800)
       }
     } catch (e) {
+      if (!current()) return
       device.error = e instanceof Error ? e.message : 'Could not fetch the connection link.'
     }
   }
@@ -183,17 +206,16 @@
   // Over USB we can ask the board what it runs and compare with the firmware
   // bundled into this app. One quiet line when they differ; the update itself
   // lives in Advanced › Device.
-  let fwUsbRunning = $state<string | null>(null)
-  let fwLatest = $state<string | null>(null)
+  let fwUsbInfo = $state<{ version: string; board: string } | null>(null)
+  let fwManifest = $state<FirmwareManifest | null>(null)
   $effect(() => {
     if (!(device.connected && (device.mode === 'serial' || device.mode === 'relay') && hasIdentity)) return
     void (async () => {
       try {
-        const res = await fetch('/firmware/version.json', { cache: 'no-store' })
-        if (res.ok) fwLatest = (await res.json()).version ?? null
+        fwManifest = await fetchFirmwareManifest()
       } catch { /* not bundled / offline — no nudge */ }
       if (device.mode === 'serial') {
-        try { fwUsbRunning = (await getFirmwareVersion())?.version ?? null }
+        try { fwUsbInfo = await getFirmwareVersion() }
         catch { /* older firmware doesn't answer — no nudge */ }
       }
     })()
@@ -201,7 +223,11 @@
   // Over WiFi the running version rides get_status (firmware ≥0.13.2).
   const fwRunning = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
-    : fwUsbRunning)
+    : fwUsbInfo?.version ?? null)
+  const fwBoard = $derived(device.mode === 'relay'
+    ? device.relayStatus?.board ?? null
+    : fwUsbInfo?.board ?? null)
+  const fwLatest = $derived(fwManifest ? bundledFirmwareVersion(fwManifest, fwBoard) : null)
   // Only nudge for a genuine upgrade. A plain `!==` fires in either direction,
   // so a signer running firmware NEWER than the bundled manifest — a locally
   // built image, or a manifest lagging a release — was told to install the
@@ -236,9 +262,9 @@
     wifiErr = ''
     try {
       // Cast a wider net on a flaky link: the signer's remembered relays plus the
-      // standard defaults, so a single slow or dead relay isn't the only path and
-      // we still share one with a signer (re)configured with the defaults.
-      const relays = [...new Set([...d.relays, ...DEFAULT_SIGNER_RELAYS])]
+      // built-in set and the owner's set, so a board on either is reached and a
+      // single slow or dead relay isn't the only path.
+      const relays = [...new Set([...d.relays, ...DEFAULT_SIGNER_RELAYS, ...defaultSignerRelays()])]
       await connectRelay(d.pubHex, relays, d.label)
     } catch (e) {
       wifiErr = e instanceof Error ? e.message
@@ -283,7 +309,9 @@
   {#if device.error}
     <div class="home-error" role="status">
       <span class="home-error-msg">⚠ {device.error}</span>
-      {#if device.mode === 'serial' && 'serial' in navigator}
+      <!-- Reconnecting cannot fix a refused USB pairing: it is offered as a
+           hand-over (UsbHandover, in the app shell) instead. -->
+      {#if device.mode === 'serial' && 'serial' in navigator && !device.usbPairingRefused}
         <button class="btn btn-warn btn-sm" onclick={reconnect} disabled={reconnecting}>
           {reconnecting ? 'Reconnecting…' : 'Reconnect'}
         </button>
@@ -519,7 +547,11 @@
   {/if}
 
   <!-- The one thing most people come here to do -->
-  <ConnectApp ondone={() => refreshSlots()} />
+  <ConnectApp ondone={() => refreshSlots()} onrelays={canManageInline ? openRelays : undefined} />
+  {#if canManageInline}
+    <p class="relays-line">Apps reach your signer through its relays.
+      <button class="btn-link" onclick={openRelays}>Manage relays</button></p>
+  {/if}
 
   <!-- Firmware nudge (USB only — the cable is the only place updates happen) -->
   {#if fwUpdateAvailable}
@@ -540,10 +572,10 @@
           class="field-input apps-identity"
           aria-label="Identity whose apps are shown"
           value={device.selectedSlot}
-          onchange={(e) => { device.selectedSlot = parseInt((e.target as HTMLSelectElement).value); refreshSlots(device.selectedSlot) }}
+          onchange={(e) => { const next = parseInt((e.target as HTMLSelectElement).value); forgetSlotsUnless(next); device.selectedSlot = next; refreshSlots(next) }}
         >
           {#each device.masters.filter((m) => !m.persona) as m (identityKey(m))}
-            <option value={m.slot}>{m.label ?? `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
+            <option value={m.slot}>{identityName(m) || `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
           {/each}
         </select>
       {:else if device.slots.length > 0}
@@ -552,7 +584,9 @@
     </div>
 
     {#if device.slots.length === 0}
-      <p class="empty">No apps connected yet. Use “Connect an app” above to add your first.</p>
+      <p class="empty">{device.masters.some((m) => !m.persona && m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
+        ? 'Reading this identity’s apps…'
+        : 'No apps connected yet. Use “Connect an app” above to add your first.'}</p>
     {:else}
       {#each device.slots as slot (slot.slot_index)}
         <div class="card app-card">
@@ -571,6 +605,9 @@
                   <span class="app-badge waiting">waiting</span>
                 {/if}
               </span>
+              {#if describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}
+                <span class="app-state">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
+              {/if}
               <span class="app-state">
                 {#if !slot.current_pubkey}
                   Waiting for the app to connect with the link.
@@ -592,7 +629,10 @@
               <button class="btn btn-secondary btn-sm" onclick={() => copyAppLink(slot)}>
                 {copiedSlot === slot.slot_index ? 'Link copied ✓' : 'Copy link'}
               </button>
-              <button class="btn btn-secondary btn-sm" onclick={() => { reconnectSlot = reconnectSlot === slot.slot_index ? null : slot.slot_index }}>
+              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'qr')}>
+                {linkPanel?.slot === slot.slot_index && linkPanel.view === 'qr' ? 'Hide QR' : 'Show QR'}
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'reconnect')}>
                 Reconnect app
               </button>
               {#if slot.current_pubkey && !slot.signing_approved && canApprove && !slot.strict_permissions}
@@ -610,7 +650,7 @@
               {/if}
               <ConfirmButton
                 label="Disconnect"
-                question="Disconnect this app?"
+                question="Disconnect this app? It loses access straight away. No button press is needed. To use it again, you’ll have to pair it again."
                 confirmLabel="Yes, disconnect"
                 busyLabel="Disconnecting…"
                 busy={busySlot === slot.slot_index}
@@ -619,9 +659,9 @@
               />
             </div>
           </div>
-          {#if reconnectSlot === slot.slot_index}
+          {#if linkPanel?.slot === slot.slot_index}
             {#key slot.secret_fingerprint}
-              <ReconnectApp {slot} onclose={() => { reconnectSlot = null }} />
+              <ReconnectApp {slot} instructions={linkPanel.view === 'reconnect'} onclose={() => { linkPanel = null }} />
             {/key}
           {/if}
           {#if canManageInline}
@@ -654,6 +694,7 @@
 
 <style>
   .home { display: flex; flex-direction: column; gap: 1.6rem; }
+  .relays-line { margin: -0.8rem 0 0; font-size: 0.85rem; color: var(--text-dim); }
 
   .home-error {
     margin: 0;
@@ -820,6 +861,11 @@
   .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
   /* Home's app rows read calmer with a borderless disconnect. */
   .app-actions :global(.btn-danger.borderless) { border-color: transparent; }
+  /* While a disconnect question is open, the actions take a line of their own:
+     the full-sentence question otherwise widens the no-shrink action row past
+     the card and squeezes the app's details into a thin column. */
+  .app-row:has(:global(.confirm-inline)) { flex-wrap: wrap; }
+  .app-actions:has(:global(.confirm-inline)) { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 
   .footer { border-top: 1px solid var(--border); padding-top: 1.2rem; }
   .footer-link {

@@ -5,7 +5,7 @@
 export class UsageError extends Error {}
 
 const VALUE_FLAGS = new Set(['port', 'parent', 'identity', 'signature', 'timeout', 'baud', 'out', 'bridge-secret'])
-const BOOL_FLAGS = new Set(['json', 'all', 'help', 'version', 'yes'])
+const BOOL_FLAGS = new Set(['json', 'all', 'help', 'version', 'yes', 'without-personas'])
 
 export interface ParsedArgs {
   positionals: string[]
@@ -84,6 +84,7 @@ OPTIONS
   --baud <rate>       Serial baud rate (default 115200)
   --all               ports: include non-signer serial ports
   --yes               identities remove: skip the typed-name confirmation
+  --without-personas  backup import: restore the app pairings without the backup's personas
   --json              Machine-readable output
   -h, --help          Show this help
   --version           Show the version

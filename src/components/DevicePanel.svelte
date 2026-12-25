@@ -4,23 +4,25 @@
   // after-a-power-cut recovery (modes, phones, vault key, boot PIN), firmware,
   // backup, network (incl. the bridge secret), display and light, diagnostics,
   // bridge, and the danger zone.
-  import { tick } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import {
     device, serialTransport, httpTransport, bridgeRestart, mgmtRevokeClient,
     relaySetLogQuiet, ensureBridgeAuth, usbDisplayFlip, setDisplayFlip,
+    refreshUsbMoveState, setUsbMoveRequiresOperator, whileAwaitingHold,
   } from '../lib/device.svelte.js'
   import {
     deviceSummaryRows, attentionRows, type DeviceSummaryInput, type AttentionRowId,
   } from '../lib/device-summary.js'
   import { FrameType, buildSetPin, buildSetBridgeSecret, buildFactoryReset } from '../lib/frame.js'
-  import { getFirmwareVersion } from '../lib/device.svelte.js'
+  import { getFirmwareVersion, adoptUsbPairing } from '../lib/device.svelte.js'
+  import { holdPrompt } from '../lib/button-prompt.js'
   import { storageGauge } from '../lib/storage-gauge.js'
   import { describeReset, formatUptime, formatBytes } from '../lib/reset-reason.js'
   import { npubToHex } from '../lib/known-devices.js'
   import { copyText } from '../lib/clipboard.js'
   import {
     generateVaultKeyHex, loadVaultKey, storeVaultKey, removeVaultKey,
-    normaliseVaultKeyHex, serialVaultSet,
+    normaliseVaultKeyHex, serialVaultSet, nackReason,
   } from '../lib/vault.js'
   import { checkForUpdate, type UpdateCheck } from '../lib/update-check.js'
   import {
@@ -28,6 +30,7 @@
   } from '../lib/pairing-backup.js'
   import { resolveUnlockMode, shouldRetireEncryptionKnown, type UnlockMode } from '../lib/phone-unlock.js'
   import Connectivity from './Connectivity.svelte'
+  import DefaultRelays from './DefaultRelays.svelte'
   import UnlockPhones from './UnlockPhones.svelte'
   import OtaUpdate from './OtaUpdate.svelte'
   import Backup from './Backup.svelte'
@@ -35,6 +38,12 @@
   import ConfirmButton from './ConfirmButton.svelte'
   import VaultUnlock from './VaultUnlock.svelte'
   import TogglePair from './TogglePair.svelte'
+
+  interface Props {
+    /** Open and scroll to this setting on arrival. */
+    initialSection?: 'relays'
+  }
+  let { initialSection }: Props = $props()
 
   const overUsb = $derived(device.mode === 'serial')
   const overBridge = $derived(device.mode === 'http')
@@ -70,6 +79,7 @@
   // from FIRMWARE_INFO. Turns "it keeps rebooting" from an anecdote into data —
   // a planned restart reads differently from a crash.
   let usbHealth = $state<{
+    board?: string
     version?: string
     uptime_s?: number; last_reset?: string; crashed_during?: string
     max_sign_bytes?: number; max_sign_bytes_object?: number
@@ -115,13 +125,21 @@
   const runningVersion = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
     : usbHealth?.version ?? null)
+  const firmwareBoard = $derived(device.mode === 'relay'
+    ? device.relayStatus?.board ?? null
+    : usbHealth?.board ?? null)
   $effect(() => {
     const running = runningVersion
+    const board = firmwareBoard
     if (!device.connected || !running) {
       updateInfo = null
       return
     }
-    void checkForUpdate(running).then((check) => { updateInfo = check })
+    let active = true
+    void checkForUpdate(running, board).then((check) => {
+      if (active) updateInfo = check
+    })
+    return () => { active = false }
   })
 
   const health = $derived(device.mode === 'relay'
@@ -194,14 +212,16 @@
     pinPending = true
     pinStatus = null
     try {
-      const frame = await serialTransport.sendAndReceive(
+      const frame = await whileAwaitingHold(holdPrompt(pinValue ? 'Set PIN?' : 'Remove PIN?'), () => serialTransport.sendAndReceive(
         buildSetPin(pinValue),
         [FrameType.ACK, FrameType.NACK],
         60_000,
-      )
+      ))
       pinStatus = frame.type === FrameType.ACK
         ? (pinValue ? 'PIN set.' : 'PIN cleared. The signer stores its keys in plaintext again, and no phone can unlock it.')
-        : 'The device rejected the PIN change.'
+        // The signer names why it refused (for example, keeping at-rest on
+        // while a note cannot be read); show that rather than a bare refusal.
+        : nackReason(frame.payload, 'The device rejected the PIN change.')
       if (frame.type === FrameType.ACK) {
         setEncryptionKnown(!!pinValue)
         // Clearing turns encryption off whichever secret held it, so a vault
@@ -237,14 +257,19 @@
     secretPending = true
     secretStatus = null
     try {
-      const frame = await serialTransport.sendAndReceive(
+      const frame = await whileAwaitingHold(holdPrompt('Set bridge secret?'), () => serialTransport.sendAndReceive(
         buildSetBridgeSecret(secretValue),
         [FrameType.ACK, FrameType.NACK],
         60_000,
-      )
-      secretStatus = frame.type === FrameType.ACK
-        ? 'Bridge secret set.'
-        : 'The device rejected it. Is a bridge currently authenticated?'
+      ))
+      if (frame.type === FrameType.ACK) {
+        // The signer now takes USB management from this secret only, so this
+        // browser must present it too, or it would lock itself out.
+        adoptUsbPairing(secretValue)
+        secretStatus = 'Bridge secret set. This browser and any bridge given the same secret can manage the signer over USB.'
+      } else {
+        secretStatus = 'The signer refused it. Either its button was not held for 2 seconds, it is locked after a power cut, or a bridge program is connected to it right now.'
+      }
       secretValue = ''
     } catch (e) {
       secretStatus = e instanceof Error ? e.message : 'Failed'
@@ -309,12 +334,7 @@
     vaultStatus = null
     try {
       await ensureBridgeAuth()
-      device.awaitingButton = 'Confirm on your signer: it shows “Encrypt at rest?”. Press its button within 30 seconds.'
-      try {
-        await serialVaultSet(serialTransport, key)
-      } finally {
-        device.awaitingButton = null
-      }
+      await whileAwaitingHold(holdPrompt('Enable vault?'), () => serialVaultSet(serialTransport, key))
       vaultStored = key
       vaultEscrowKey = null
       vaultShowKey = true
@@ -339,12 +359,7 @@
     vaultStatus = null
     try {
       await ensureBridgeAuth()
-      device.awaitingButton = 'Confirm on your signer: it shows “Disable encryption?”. Press its button within 30 seconds.'
-      try {
-        await serialVaultSet(serialTransport, null)
-      } finally {
-        device.awaitingButton = null
-      }
+      await whileAwaitingHold(holdPrompt('Disable vault?'), () => serialVaultSet(serialTransport, null))
       removeVaultKey(vaultDeviceKey)
       vaultStored = null
       vaultShowKey = false
@@ -446,26 +461,61 @@
     NO_ENCRYPTION_RISK + ((effectivePhoneCount ?? 0) > 0 ? ' Every phone stops being able to unlock it.' : ''),
   )
 
-  const MODES: { id: UnlockMode; name: string; after: string; taken: string }[] = [
+  // `move` is what it takes to manage the signer from another computer over
+  // USB. The firmware replaces the USB pairing after a button hold, and a
+  // signer locked after a power cut refuses until it is unlocked, so the
+  // unlock mode is also the theft protection for management.
+  const MODES: { id: UnlockMode; name: string; after: string; taken: string; move: string }[] = [
     {
       id: 'phone',
       name: 'Phone unlock',
       after: 'Your phone shows a notification. One tap and its screen lock.',
       taken: 'Keys stay sealed unless you tap a prompt you were not expecting.',
+      move: 'Unlock it from your phone, then hold its button. A locked signer refuses a new computer.',
     },
     {
       id: 'sapwood',
       name: 'Sapwood or PIN only',
       after: 'Unlock from Sapwood, or type the PIN over the cable. The slowest recovery.',
       taken: 'Keys stay sealed.',
+      move: 'Unlock it with its PIN, then hold its button. A locked signer refuses a new computer.',
     },
     {
       id: 'none',
       name: 'No encryption',
       after: 'Signs again straight away.',
       taken: 'Every key can be copied off it.',
+      move: 'Hold its button. Anyone holding the board can do the same.',
     },
   ]
+
+  // --- Moving USB management: the owner's "require the operator key" ---
+  let usbMoveBusy = $state(false)
+  let usbMoveStatus = $state<string | null>(null)
+  $effect(() => {
+    if (modesOpen && overUsb && device.usbMove === null) void refreshUsbMoveState().catch(() => {})
+  })
+  /** With the setting on, every mode needs the operator key as well. */
+  function moveText(mode: { id: UnlockMode; move: string }): string {
+    if (!device.usbMove?.required) return mode.move
+    return mode.id === 'none'
+      ? 'Use your operator key in that browser, then hold its button. The button alone is refused.'
+      : 'Unlock it, use your operator key in that browser, then hold its button. The button alone is refused.'
+  }
+  async function changeUsbMove(on: boolean) {
+    usbMoveBusy = true
+    usbMoveStatus = null
+    try {
+      await setUsbMoveRequiresOperator(on)
+      usbMoveStatus = on
+        ? 'Done. Moving USB management to another computer now needs your operator key and the button.'
+        : 'Done. The button alone can move USB management to another computer again.'
+    } catch (e) {
+      usbMoveStatus = e instanceof Error ? e.message : 'The signer did not change the setting.'
+    } finally {
+      usbMoveBusy = false
+    }
+  }
 
   function switchToMode(i: number) {
     chosenMode = MODES[i].id
@@ -558,6 +608,7 @@
   let modesOpen = $state(false)
   let backupOpen = $state(false)
   let networkOpen = $state(false)
+  let networkSection = $state<HTMLElement | null>(null)
   let displayOpen = $state(false)
   let diagnosticsOpen = $state(false)
   let bridgeOpen = $state(false)
@@ -588,6 +639,14 @@
     else if (id === 'backup') void openAndScroll(() => { backupOpen = true }, () => backupSection)
     else void openAndScroll(() => { diagnosticsOpen = true }, () => diagnosticsSection) // storage, health
   }
+
+  onMount(() => {
+    if (initialSection !== 'relays') return
+    void openAndScroll(
+      () => { networkOpen = true },
+      () => networkSection?.querySelector<HTMLElement>('[data-section="relays"]') ?? networkSection,
+    )
+  })
 
   const locked = $derived(overUsb && device.masters.some((m) => m.locked === true))
 
@@ -684,6 +743,7 @@
                   </div>
                   <p class="hint-sm"><span class="mode-label">After a power cut:</span> {mode.after}</p>
                   <p class="hint-sm"><span class="mode-label">If someone takes the board:</span> {mode.taken}</p>
+                  <p class="hint-sm"><span class="mode-label">To manage it from a new computer:</span> {moveText(mode)}</p>
                   {#if chosenMode === mode.id && currentMode !== mode.id}
                     <div class="mode-steps" id={`mode-steps-${mode.id}`}>
                       {#if mode.id === 'phone'}
@@ -742,6 +802,48 @@
                 <p class="hint-sm">Over WiFi, Sapwood can tell only from the phones listed to the
                   side. Connect by USB to see whether this browser holds the signer's vault key.</p>
               {/if}
+            {/if}
+            {#if overUsb && device.usbMove?.supported}
+              <div class="usb-move">
+                <h4 class="sub-title">Moving to a new computer</h4>
+                <p class="hint-sm">
+                  {#if device.usbMove.required}
+                    <span class="tag tag--green">Operator key required</span>
+                    A new computer needs your operator key and the button to manage this signer over USB.
+                  {:else}
+                    The button alone moves USB management to a new computer. Require your operator key as
+                    well, so that someone using Sapwood or the cable cannot take over management while the signer
+                    is unlocked.
+                  {/if}
+                </p>
+                {#if currentMode === 'none'}
+                  <p class="hint-sm">
+                    With no encryption this is a deterrent, not a lock: reinstalling an older signed firmware over
+                    the cable gets round it. Unlock with a PIN or a phone to protect the keys themselves.
+                  </p>
+                {:else if currentMode === null}
+                  <p class="hint-sm">
+                    If this signer has no encryption, this is a deterrent, not a lock: reinstalling an older signed
+                    firmware over the cable gets round it.
+                  </p>
+                {/if}
+                {#if !device.usbMove.operatorPubHex}
+                  <p class="hint-sm">This signer has no operator key set, so this cannot be turned on.</p>
+                {:else}
+                  <ConfirmButton
+                    label={device.usbMove.required ? 'Allow the button alone' : 'Require the operator key'}
+                    question={device.usbMove.required
+                      ? 'Let the button alone move USB management again? Anyone holding an unlocked board could then take it over.'
+                      : 'Require your operator key to move USB management? Keep its recovery phrase: without it, only a factory reset moves management.'}
+                    confirmLabel="Yes, ask the signer"
+                    busyLabel="Waiting for the button…"
+                    busy={usbMoveBusy}
+                    buttonClass="btn btn-secondary btn-sm"
+                    onconfirm={() => changeUsbMove(!device.usbMove?.required)}
+                  />
+                {/if}
+                {#if usbMoveStatus}<p class="hint-sm status">{usbMoveStatus}</p>{/if}
+              </div>
             {/if}
             <details class="disclosure">
               <summary>Why is there no automatic phone unlock?</summary>
@@ -944,12 +1046,13 @@
     {/if}
 
     <!-- Network mode -->
-    <details class="section-row" bind:open={networkOpen}>
+    <details class="section-row" bind:this={networkSection} bind:open={networkOpen}>
       <summary>
         <h3 class="section-row-title">Network</h3>
         <span class="section-row-state">{networkStateWord}</span>
       </summary>
       <Connectivity heading={false} />
+      <DefaultRelays />
       {#if overUsb}
         <details class="disclosure advanced-block">
           <summary>Advanced: bridge secret</summary>

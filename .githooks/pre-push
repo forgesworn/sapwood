@@ -1,0 +1,8 @@
+#!/bin/sh
+# This repository has no pre-push check of its own. Pointing core.hooksPath at
+# .githooks (the package.json "prepare" script) switches off the developer's
+# global hooks, so hand over to their pre-push hook if they have one.
+global="$(git config --global --type=path --get core.hooksPath 2>/dev/null || true)"
+if [ -n "$global" ] && [ -x "$global/pre-push" ] && ! [ "$global/pre-push" -ef "$0" ]; then
+  exec "$global/pre-push" "$@"
+fi

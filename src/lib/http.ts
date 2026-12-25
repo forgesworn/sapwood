@@ -3,7 +3,8 @@
 // Used when the bridge is running on a Pi and Sapwood is loaded from
 // GitHub Pages or another origin. Speaks REST to /api/* endpoints.
 
-import { FrameType } from './frame.js'
+import { FrameType, slotListRefusal } from './frame.js'
+import { SlotCreateError } from './slot-create-error.js'
 import type { Frame, FrameTypeValue } from './frame.js'
 
 /**
@@ -87,8 +88,9 @@ export interface PendingClientInfo {
 export type HttpEvent =
   | { kind: 'connected'; port: string }
   | { kind: 'disconnected' }
-  | { kind: 'frame'; frame: Frame }
-  | { kind: 'pending-clients'; clients: PendingClientInfo[] }
+  /** `masterSlot` says which identity an app list is for. */
+  | { kind: 'frame'; frame: Frame; masterSlot?: number }
+  | { kind: 'pending-clients'; clients: PendingClientInfo[]; masterSlot: number }
   | { kind: 'log'; line: string }
   | { kind: 'error'; message: string }
   /** The bridge answered 401: it needs a token we do not have, or rejected the
@@ -447,16 +449,39 @@ export class HttpTransport {
   /** True once we know the backend is heartwoodd (native daemon API). */
   private heartwooddMode = false
 
+  /** The board's own words when heartwoodd answers 422 (a board NACK with a
+   *  reason, passed through `{"error": "<reason>"}`), else null. Older
+   *  heartwoodd answers 500 "ESP32 sent NACK" and gets null: unchanged. */
+  private async refusalReason(res: Response): Promise<string | null> {
+    if (res.status !== 422) return null
+    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    return typeof body?.error === 'string' ? body.error : null
+  }
+
+  /** A NACK frame carrying a refusal's reason as UTF-8, as the USB path does. */
+  private nackWith(reason: string | null): Frame {
+    return {
+      type: FrameType.NACK as FrameTypeValue,
+      payload: reason === null ? new Uint8Array(0) : new TextEncoder().encode(reason),
+    }
+  }
+
   async fetchSlots(slot: number): Promise<void> {
     try {
       if (this.heartwooddMode) {
         // heartwoodd: /api/slots/{master} returns ConnectSlot[] directly.
         const res = await this.fetch(`/api/slots/${slot}`)
         if (res.status === 423) return
+        const refused = await this.refusalReason(res)
+        if (refused !== null) {
+          this.emit({ kind: 'error', message: slotListRefusal(new TextEncoder().encode(refused)) })
+          return
+        }
         const data = await res.json()
         this.emit({
           kind: 'frame',
           frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
+          masterSlot: slot,
         })
         return
       }
@@ -472,6 +497,7 @@ export class HttpTransport {
           this.emit({
             kind: 'frame',
             frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
+            masterSlot: slot,
           })
           return
         }
@@ -497,6 +523,7 @@ export class HttpTransport {
       this.emit({
         kind: 'frame',
         frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(slots)) },
+        masterSlot: slot,
       })
       // Emit pending clients separately.
       const pending: PendingClientInfo[] = Object.entries(data.pending ?? {}).map(([pubkey, info]) => ({
@@ -505,7 +532,7 @@ export class HttpTransport {
         lastSeen: (info as Record<string, unknown>).lastSeen as string ?? '',
         attempts: (info as Record<string, unknown>).attempts as number ?? 0,
       }))
-      this.emit({ kind: 'pending-clients', clients: pending })
+      this.emit({ kind: 'pending-clients', clients: pending, masterSlot: slot })
     } catch (e) {
       this.handleError(e)
     }
@@ -537,6 +564,10 @@ export class HttpTransport {
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+        // The board refused and said why: the same error the USB path throws.
+        if (res.status === 422 && typeof (err as Record<string, unknown>).error === 'string') {
+          throw new SlotCreateError((err as Record<string, string>).error)
+        }
         throw new Error((err as Record<string, string>).error ?? `Create failed: ${res.status}`)
       }
       return res.json()
@@ -568,8 +599,8 @@ export class HttpTransport {
   async revokeSlot(masterSlot: number, slotIndex: number): Promise<Frame> {
     if (this.heartwooddMode) {
       const res = await this.fetch(`/api/slots/${masterSlot}/${slotIndex}`, { method: 'DELETE' })
-      const type = res.ok ? FrameType.ACK : FrameType.NACK
-      return { type: type as FrameTypeValue, payload: new Uint8Array(0) }
+      if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
+      return this.nackWith(await this.refusalReason(res))
     }
     if (this.piMode) {
       // In Pi mode, slotIndex is the index into the approved clients list.
@@ -630,8 +661,8 @@ export class HttpTransport {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(changes),
       })
-      const type = res.ok ? FrameType.ACK : FrameType.NACK
-      return { type: type as FrameTypeValue, payload: new Uint8Array(0) }
+      if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
+      return this.nackWith(await this.refusalReason(res))
     }
     if (this.piMode) {
       // Pi mode: look up pubkey from client list, then re-approve with updated fields.
@@ -684,8 +715,8 @@ export class HttpTransport {
 
   async factoryReset(): Promise<Frame> {
     const res = await this.fetch('/api/device/factory-reset', { method: 'POST' })
-    const type = res.ok ? FrameType.ACK : FrameType.NACK
-    return { type: type as FrameTypeValue, payload: new Uint8Array(0) }
+    if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
+    return this.nackWith(await this.refusalReason(res))
   }
 
   async bridgeInfo(): Promise<Record<string, unknown>> {

@@ -1,41 +1,46 @@
 {
-  "version": "0.18.0-beta.34",
-  "builtAt": "2026-11-11T10:20:01Z",
+  "version": "0.18.0-beta.52",
+  "builtAt": "2026-12-25T11:02:34Z",
   "boards": {
-    "esp8266": {
+    "heltec-v4": {
+      "version": "0.18.0-beta.39",
       "app": "app.bin",
-      "sha256": "f2c628b0e78abf7eb91a3829a79efeaddd185e9f03a5d00d14d6620b173cf60b",
-      "bytes": 219732,
+      "sha256": "e055f74396b28727e7578597bd2e2ab63b7165c33213b871b912c7a005f98d42",
+      "bytes": 2015632,
+      "ota": true,
+      "signature": "1caea97389e873de3a44f4146ab2a69942437591d53f6d1a4466df7d5868cb9fe38c71cee8ba7bf84403e153bb097e08bce17339e238143f0beda5b649258402"
+    },
+    "esp8266": {
+      "version": "0.18.0-beta.52",
+      "app": "app.bin",
+      "sha256": "afd75b79d5da0a93ddef04b737d37d25868326ffe31855eb49b2683da57a0290",
+      "bytes": 221908,
       "ota": false,
-      "signature": "311b61f1208ee23dd4cd103d21224a1ff4feb74498dada7e567ee1a0bfa9575f3e2b5aa1a926e6858f1acf93074021c1e0621c637b87f0d812037ff5b0da1600"
+      "signature": "01608698e40cdc4bfc653427ecf9f9e20fe6f754be848f8eb6cbd60246d3ec3b9e9a98ec7bb0544044fc0ac8249b80abe023d354ed0cd3594cf0ec2d8b9e3a01"
     },
     "c6": {
+      "version": "0.18.0-beta.52",
       "app": "app.bin",
-      "sha256": "04a0237488b3846dd9fabeee954627bfc93329eb9bb93aee835331e93f7c661e",
-      "bytes": 2244096,
+      "sha256": "99e391595d7fa3f602e8c6a41297cbce09ea17a3c4c083890e5af9e8d405ab5d",
+      "bytes": 2266304,
       "ota": false,
-      "signature": "79765c81212519399eb4f2d421d380cc4edde298f5dd17e150d93aa05c6451647115038cbe46147a0356da477e765f1e906ec7c4f0638bcce745fc7bcf17c409"
-    },
-    "tdisplay": {
-      "app": "app.bin",
-      "sha256": "0773de2a7dfc054d06a87ffef9fe7a97f909b4a9833efc2431a3cd638353b9e9",
-      "bytes": 2280816,
-      "ota": false,
-      "signature": "30e5ec7df3908ead144726525612d23bc9e0c2be25d051d6bbf6607164fd2e5cfe9ffe4ee2cbf79f818f231e50ff1652bd6afee084bc9b8f0e3f9619244e8b07"
+      "signature": "07d3f66f0b823f903b62e53b5fa9b2a1b895c563d1a8f0043241596bb8439bd0e5d08c1dced394e3ff5e41cf9fb933aa374b9bae4963a90b2f2d60e34a0b6a0e"
     },
     "heltec-v3": {
+      "version": "0.18.0-beta.39",
       "app": "app.bin",
-      "sha256": "1413964d4819a545d702034cce1e28ab3aadd766ebbfe74752cacb7d38612803",
-      "bytes": 2090880,
+      "sha256": "1f935793a5708a1e295baca4fad6d1d7a0e4fcb53cbffe0b81f2ca4d6d33f5c6",
+      "bytes": 2013488,
       "ota": true,
-      "signature": "da67e79e9e0058c4f4ba7c05eaf76f8afb92ce57d25590c119f61bebce9a24ced2561ba5109647ff4ce06cae26ee8d55fa69f5572191be7043b8cccaaa68c809"
+      "signature": "89b290e5d17510266625a08e79242c1cf32f78aec1a5848c5e9a34c81456c3fe9a17cc0764c3d8985687583d5a14821b2ac032324d08b1e93f3189f89175310e"
     },
-    "heltec-v4": {
+    "tdisplay": {
+      "version": "0.18.0-beta.52",
       "app": "app.bin",
-      "sha256": "6e6cdf28e9cbd29c9415bb9f8e54520337b953a0adf566e8acdf915c163aad03",
-      "bytes": 2095040,
-      "ota": true,
-      "signature": "f8eba6fac0215702328fc8f1c46d088b51651ef1440df995b8c79ba751098d94a5ee3fd23479dda885cb50c98528fd53247cfe222f4e4cc1410adfd5da262b0c"
+      "sha256": "1697ca88124e72c0fef5b6d6a7c1a1ee17bd4a927da90a93737c8a05e607af59",
+      "bytes": 2313984,
+      "ota": false,
+      "signature": "5e151ee01bf8a41db29f70be92d4afd4b41a38f11c8628d81495c74ae8abe6b6793dc3f58038c8355b6bc7b892f43e781a2f1aeb666862e9a18a45746baa7d0d"
     }
   }
 }

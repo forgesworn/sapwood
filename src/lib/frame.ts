@@ -76,12 +76,26 @@ export const FrameType = {
   BACKUP_EXPORT_RESPONSE: 0x51,
   BACKUP_IMPORT_REQUEST:  0x52,
   BACKUP_IMPORT_RESPONSE: 0x53,
+  // Streamed backup (heartwood-esp32 backup_stream_v1): whole records, not one frame.
+  BACKUP_STREAM_BEGIN:    0x68,
+  BACKUP_CHUNK_REQUEST:   0x69,
+  BACKUP_CHUNK:           0x6a,
+  BACKUP_IMPORT_BEGIN:    0x6b,
+  BACKUP_IMPORT_ACK:      0x6c,
+  BACKUP_IMPORT_CHUNK:    0x6d,
+  BACKUP_IMPORT_COMMIT:   0x6e,
   // Bearer-note locker (USB tier only; WiFi-standalone NACKs these and serves
   // the locker as heartwood_note_* NIP-46 extensions instead). NOTE_CMD carries
   // one lnurl-vault-protocol JSON command; NOTE_RESP the matching JSON reply —
   // always answered, never silent. Mirrors heartwood-common/src/types.rs.
   NOTE_CMD:               0x70,
   NOTE_RESP:              0x71,
+  // Operator-approved moves of USB management (usb_move_v1; usb-move.ts).
+  // Mirrors heartwood-common/src/types.rs and common/src/usb_move.rs.
+  USB_MOVE_CHALLENGE:      0x72,
+  USB_MOVE_CHALLENGE_RESP: 0x73,
+  USB_MOVE:                0x74,
+  USB_MOVE_SETTING:        0x75,
 } as const
 
 export type FrameTypeValue = (typeof FrameType)[keyof typeof FrameType]
@@ -431,9 +445,35 @@ export function buildConnSlotCreate(masterSlot: number, label: string): Uint8Arr
   return buildFrame(FrameType.CONNSLOT_CREATE, payload)
 }
 
-/** CONNSLOT_LIST: payload [master_slot]. No auth required (secrets redacted). */
-export function buildConnSlotList(masterSlot: number): Uint8Array {
-  return buildFrame(FrameType.CONNSLOT_LIST, new Uint8Array([masterSlot]))
+/** CONNSLOT_LIST: payload [master_slot], or [master_slot, from] to ask for one
+ *  page. No auth required (secrets redacted). Firmware before paging reads only
+ *  the first byte and answers the whole list, so `from` is sent only to a board
+ *  that said it pages (`max_client_slots` above 16). */
+export function buildConnSlotList(masterSlot: number, from?: number): Uint8Array {
+  return buildFrame(
+    FrameType.CONNSLOT_LIST,
+    new Uint8Array(from === undefined ? [masterSlot] : [masterSlot, from]),
+  )
+}
+
+/** Why the signer refused CONNSLOT_LIST, in words for the owner, from its NACK
+ *  payload. Newer firmware names the reason (`slot list too large`, `low
+ *  memory`, `bad slot list cursor`, `bad slot list request`); older builds send
+ *  a bare NACK. */
+export function slotListRefusal(payload: Uint8Array): string {
+  const reason = new TextDecoder().decode(payload).trim()
+  if (/too large/i.test(reason)) {
+    return 'The signer\'s connection list is too large to send over USB.'
+  }
+  if (/low memory/i.test(reason)) {
+    return 'The signer is low on memory, so it could not list its connections. Wait a moment and try again.'
+  }
+  if (/bad slot list (cursor|request)/i.test(reason)) {
+    return 'The signer did not understand Sapwood\'s request for its connection list. Update Sapwood, then try again.'
+  }
+  return reason
+    ? `The signer would not list its connections: ${reason}.`
+    : 'The signer would not list its connections.'
 }
 
 /** CONNSLOT_UPDATE: payload [master_slot][JSON {slot_index, label?, allowed_kinds?, auto_approve?}]. Button-confirmed. */
@@ -473,6 +513,17 @@ export function buildBackupExportRequest(): Uint8Array {
 }
 
 /**
+ * BACKUP_EXPORT_REQUEST with `[0x01]`: asks a board that lists `backup_stream_v1`
+ * for a record stream (BACKUP_STREAM_BEGIN, 0x68) instead of one frame. Only sent
+ * to a board that listed the capability; other firmware gets the empty request.
+ * `version` 2 (`[0x02]`) asks for the stream that also carries the persona
+ * registry, and is only sent to a board that lists `backup_personas_v1`.
+ */
+export function buildBackupExportStreamRequest(version = 1): Uint8Array {
+  return buildFrame(FrameType.BACKUP_EXPORT_REQUEST, new Uint8Array([version]))
+}
+
+/**
  * BACKUP_IMPORT_REQUEST (0x52). Payload: the backup payload as JSON, with masters
  * pre-filtered to those the device currently holds. The device confirms on the
  * button and replies BACKUP_IMPORT_RESPONSE (0x53) with [0x01] on success or
@@ -480,4 +531,49 @@ export function buildBackupExportRequest(): Uint8Array {
  */
 export function buildBackupImportRequest(payloadJson: string): Uint8Array {
   return buildFrame(FrameType.BACKUP_IMPORT_REQUEST, new TextEncoder().encode(payloadJson))
+}
+
+/** USB_MOVE_CHALLENGE (0x72, empty): what an operator-approved move needs. */
+export function buildUsbMoveChallenge(): Uint8Array {
+  return buildFrame(FrameType.USB_MOVE_CHALLENGE)
+}
+
+/** USB_MOVE (0x74): the new bridge secret (32) and the operator's BIP-340
+ *  signature (64) over `usbMoveDigest(challenge, secret)`. */
+export function buildUsbMove(secretHex: string, signature: Uint8Array): Uint8Array {
+  if (signature.length !== 64) throw new Error('expected a 64-byte signature')
+  const payload = new Uint8Array(96)
+  payload.set(hexToBytes32(secretHex), 0)
+  payload.set(signature, 32)
+  return buildFrame(FrameType.USB_MOVE, payload)
+}
+
+/** USB_MOVE_SETTING (0x75): on (1 byte) and the operator's signature (64)
+ *  over `usbMoveSettingDigest(challenge, on)`. */
+export function buildUsbMoveSetting(on: boolean, signature: Uint8Array): Uint8Array {
+  if (signature.length !== 64) throw new Error('expected a 64-byte signature')
+  const payload = new Uint8Array(65)
+  payload[0] = on ? 1 : 0
+  payload.set(signature, 1)
+  return buildFrame(FrameType.USB_MOVE_SETTING, payload)
+}
+
+export interface UsbMoveChallenge {
+  /** The owner requires the operator key to move USB management. */
+  required: boolean
+  challenge: Uint8Array
+  /** The board's operator pubkey (hex), or null when none is configured. */
+  operatorPubHex: string | null
+}
+
+/** Parse USB_MOVE_CHALLENGE_RESP: [flags][challenge 32][operator 32]. */
+export function parseUsbMoveChallenge(payload: Uint8Array): UsbMoveChallenge {
+  if (payload.length !== 65) throw new Error('malformed USB move challenge')
+  const flags = payload[0]
+  const operator = payload.slice(33)
+  return {
+    required: (flags & 0x01) !== 0,
+    challenge: payload.slice(1, 33),
+    operatorPubHex: (flags & 0x02) !== 0 ? Array.from(operator, b => b.toString(16).padStart(2, '0')).join('') : null,
+  }
 }
