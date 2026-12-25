@@ -80,6 +80,10 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 - **Home no longer calls a quiet signer live.** Over WiFi or a bridge, it went on
   saying "Your signer is live" after a status check had failed. It now says "Last
   check failed" until one works.
+- **Moving from the cable to WiFi lets go of the USB port.** Sapwood kept it open,
+  so no other program could use it until the page was closed. Disconnecting while
+  a picture was being sent could leave it open too. If the cable is opened again
+  before WiFi connects, WiFi no longer takes over.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

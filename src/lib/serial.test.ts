@@ -46,7 +46,11 @@ function makeFakePort(opts: { writeDelayMs?: number; hang?: boolean } = {}) {
   return {
     port: {
       writable,
-      async close() { closed = true },
+      // The browser's own rule: a port stays open while anyone holds a stream.
+      async close() {
+        if (locked) throw new TypeError('Cannot close a port with a locked stream')
+        closed = true
+      },
     } as unknown as SerialPort,
     writes,
     get aborted() { return aborted },
@@ -420,6 +424,46 @@ describe('reconnect is user-gesture safe', () => {
 
     // The smart-connect path: no user gesture needed, no port chooser shown.
     expect(requestPort).not.toHaveBeenCalled()
+  })
+})
+
+describe('letting go of the port', () => {
+  const bytes = (writes: Uint8Array[]) => writes.reduce((n, w) => n + w.length, 0)
+  /** A frame big enough to be paced, so its writer holds the port between slices. */
+  const picture = new Uint8Array(1024).fill(7)
+  const begun = (fake: ReturnType<typeof makeFakePort>) => vi.waitFor(() => expect(fake.writes.length).toBeGreaterThan(1))
+
+  it('lets the frame being written finish, starts no other, and closes', async () => {
+    const fake = makeFakePort()
+    const t = transportWith(fake.port)
+    const writing = t.write(picture)
+    const queued = t.write(new Uint8Array([1])).then(() => 'written', (e: Error) => e.message)
+    let sentWhenTold = 0
+    t.on((e) => { if (e.kind === 'disconnected') sentWhenTold = bytes(fake.writes) })
+    await begun(fake)
+    await t.disconnect()
+    expect(fake.closed).toBe(true)
+    expect(sentWhenTold).toBeLessThan(picture.length) // the screen does not wait for the rest
+    await writing
+    expect(bytes(fake.writes)).toBe(picture.length)
+    expect(await queued).toBe('Not connected')
+  })
+
+  it('makes a new connection wait until it is closed', async () => {
+    vi.stubGlobal('navigator', { serial: { getPorts: vi.fn().mockResolvedValue([]) } })
+    const fake = makeFakePort()
+    const t = transportWith(fake.port)
+    const events: string[] = []
+    t.on((e) => { if (e.kind !== 'log') events.push(e.kind) })
+    const next = {
+      readable: null, getInfo: () => ({}),
+      open: vi.fn(async () => { events.push(`opened, the old one ${fake.closed ? 'closed' : 'still open'}`) }),
+    }
+    void t.write(picture)
+    await begun(fake)
+    void t.disconnect()
+    await t.connect(115200, next as unknown as SerialPort)
+    expect(events).toEqual(['disconnected', 'opened, the old one closed', 'connected'])
   })
 })
 

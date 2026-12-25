@@ -388,8 +388,22 @@ function clearErrors(): void {
   bridgeReads.identities = bridgeReads.apps = null
 }
 
-/** A transport the session has moved off still reports: a cable left in after
- *  the switch to WiFi, or a bridge that answers late. That is not this
+/** What holds only for the cable session it was learnt in. */
+function forgetCable(): void {
+  device.slotUris = {}
+  device.bridgeAuthed = false
+  device.usbPairingRefused = false
+  device.usbMove = null
+  device.usbProbing = false
+  device.usbSilent = false
+  device.usbNetworkState = null
+  device.usbNetworkSupport = 'unknown'
+  device.maxClientSlots = null
+  usbCapTried = false
+}
+
+/** A transport the session has moved off still reports: a cable that is being
+ *  let go of, or a bridge that answers late. That is not this
  *  session's trouble. With no session, it is why one could not be opened. */
 function transportError(from: 'serial' | 'http', message: string): void {
   if (device.mode === from || device.mode === 'none') device.error = message
@@ -424,21 +438,13 @@ serialTransport.on((event: SerialEvent) => {
         device.masters = []
         device.slots = []
         device.selectedSlot = 0
-        device.slotUris = {} // A cable pull bypasses disconnect().
         device.signerActivity = []
-        device.bridgeAuthed = false
-        device.usbPairingRefused = false
-        device.usbMove = null
-        device.usbProbing = false
-        device.usbSilent = false
-        device.usbNetworkState = null
-        device.usbNetworkSupport = 'unknown'
-        device.maxClientSlots = null
-        usbCapTried = false
+        forgetCable() // A cable pull bypasses disconnect().
       }
       break
     case 'frame':
-      handleFrame(event.frame)
+      // Closing the port takes a moment, and WiFi may be in charge by then.
+      if (device.mode === 'serial') handleFrame(event.frame)
       break
     case 'log':
       addLog(event.line)
@@ -1346,6 +1352,7 @@ export async function connectRelay(
   opts: { surfaceLockedSigner?: boolean } = {},
 ) {
   resetIdMetaSync() // a reconnect should retry the identity-card push, not stay given-up
+  const dialledFrom = device.connectionGeneration
   // A killed/reloaded mobile tab may have left an activated handoff whose
   // terminal route is not known yet. Subscribe to B + A from the password-free
   // journal so either commit or rollback remains reachable.
@@ -1380,9 +1387,19 @@ export async function connectRelay(
     throw error
   }
   const { transport: t, status } = selected
-  if (signal?.aborted) {
-    t.close()
+  /** Throws if this was called off, or if the owner connected another way, while
+   *  it was dialling. */
+  const checkStillWanted = () => {
+    const overtaken = device.connected && device.connectionGeneration !== dialledFrom
+    if (signal?.aborted || overtaken) t.close()
     throwIfSignalAborted(signal)
+    if (overtaken) throw new Error('Another connection was made first.')
+  }
+  checkStillWanted()
+  const fromCable = device.mode === 'serial'
+  if (fromCable) {
+    await endBridgeSession()
+    checkStillWanted()
   }
   relayTransport = t
   resetRelayRefreshGuard()
@@ -1405,6 +1422,12 @@ export async function connectRelay(
   device.relayConfiguredRelays = null
   device.relayStatus = null
   lastRelayAuditSeq = 0
+  if (fromCable) {
+    // Not `disconnect()`, which would show the connect screen on the way.
+    usbAuthorityMutationToken = null
+    forgetCable()
+    void serialTransport.disconnect()
+  }
   rememberDevice(devicePubHex, relays, label)
   // Watch for a locked signer asking for its vault key. This has to run even
   // when management replies never come (a locked signer can't answer them), so
