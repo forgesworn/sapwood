@@ -1,14 +1,14 @@
 <script lang="ts">
   // The Apps section of the advanced console — one surface for every transport.
-  // Over WiFi and USB it manages apps through the mgmt* layer; over a bridge it
-  // talks HTTP. The transport only changes the plumbing and a few capabilities
+  // It manages apps through the mgmt* layer, except to create and approve them
+  // over a bridge. The transport only changes the plumbing and a few capabilities
   // (pending approvals and per-app links exist only on the bridge; pre-approval
   // needs operator authority), never the vocabulary.
   import {
     device, forgetSlotsUnless, refreshSlots, httpTransport,
     mgmtCreateClient, mgmtApproveSigning, mgmtRevokeClient, mgmtUpdateClient,
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
-    mgmtSetAwayApproval, whileAwaitingHold,
+    mgmtSetAwayApproval,
   } from '../lib/device.svelte.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
@@ -24,7 +24,7 @@
   import { appIdentity, describeAppIdentity } from '../lib/app-identity.js'
   import { identityKey } from '../lib/identity-key.js'
   import { ensureProfiles, profileName } from '../lib/profiles.svelte.js'
-  import { HOLD_MISSED, holdPrompt, updateCard } from '../lib/button-prompt.js'
+  import { HOLD_MISSED } from '../lib/button-prompt.js'
   import { copyText } from '../lib/clipboard.js'
   import { clampLabel, labelCounter } from '../lib/slot-label.js'
   import { bunkerHasRelay } from '../lib/bunker.js'
@@ -279,26 +279,17 @@
     }
   }
 
-  async function handleUpdate(slot: ConnectSlot, changes: { label?: string; allowed_kinds?: number[] | null; auto_approve?: boolean }) {
+  async function handleUpdate(slot: ConnectSlot, changes: { label?: string; allowed_kinds?: number[]; auto_approve?: boolean }) {
     if (reviewBusy) return
     updatingSlot = slot.slot_index
+    device.error = null
     try {
-      if (overBridge) {
-        await whileAwaitingHold(holdPrompt(updateCard(slot.label)), () =>
-          httpTransport.updateSlot(device.selectedSlot, slot.slot_index, changes))
-        await refreshSlots()
-      } else {
-        // The mgmt layer expects an explicit list; empty means unrestricted.
-        const mapped = { ...changes, ...(changes.allowed_kinds !== undefined ? { allowed_kinds: changes.allowed_kinds ?? [] } : {}) }
-        await mgmtUpdateClient(
-          slot.slot_index,
-          mapped as { label?: string; allowed_kinds?: number[]; auto_approve?: boolean },
-          slot.secret_fingerprint,
-        )
-      }
+      await mgmtUpdateClient(slot.slot_index, changes, slot.secret_fingerprint)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Update failed'
-      device.error = /denied/i.test(msg) ? HOLD_MISSED
+      // Over a bridge the message already says what happened.
+      device.error = overBridge ? msg
+        : /denied/i.test(msg) ? HOLD_MISSED
         : /timeout/i.test(msg) ? 'Timed out waiting for the device to confirm.'
         : msg
     } finally {
@@ -316,17 +307,21 @@
     }
   }
 
-  // Bridge-only: rename via the approve endpoint (it upserts the label).
-  async function renameSlot(slot: ConnectSlot, next: string) {
-    const trimmed = next.trim()
-    if (!trimmed || trimmed === slot.label || !slot.current_pubkey) return
-    const ok = await httpTransport.approveClient(device.selectedSlot, slot.current_pubkey, trimmed)
-    if (ok) await refreshSlots()
+  // Bridge only.
+  async function renameSlot(slot: ConnectSlot, box: HTMLInputElement) {
+    const label = box.value.trim()
+    if (label && label !== slot.label) await handleUpdate(slot, { label })
+    // Show the name the signer holds: it may have refused this one.
+    box.value = device.slots.find((s) => s.slot_index === slot.slot_index)?.label ?? slot.label
   }
 
   async function approveWithLabel(pubkey: string, label: string) {
-    const ok = await httpTransport.approveClient(device.selectedSlot, pubkey, label.trim() || 'approved')
-    if (ok) await refreshSlots()
+    device.error = null
+    try {
+      const ok = await httpTransport.approveClient(device.selectedSlot, pubkey, label.trim() || 'approved')
+      if (!ok) throw new Error('The bridge did not approve the app.')
+      await refreshSlots()
+    } catch (e) { device.error = e instanceof Error ? e.message : 'Approve failed' }
   }
 
   async function toggleUri(slot: ConnectSlot) {
@@ -602,12 +597,13 @@
                   class="app-name-input"
                   type="text"
                   value={slot.label}
+                  disabled={updatingSlot === slot.slot_index}
                   oninput={(e) => {
                     const el = e.target as HTMLInputElement
                     const clamped = clampLabel(el.value)
                     if (clamped !== el.value) el.value = clamped
                   }}
-                  onblur={(e) => renameSlot(slot, (e.target as HTMLInputElement).value)}
+                  onblur={(e) => renameSlot(slot, e.target as HTMLInputElement)}
                   onkeydown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
                 />
               {:else}
@@ -707,7 +703,7 @@
             strictPermissions={slot.strict_permissions ?? false}
             signingIncluded={(slot.allowed_methods ?? []).includes('sign_event')}
             updating={updatingSlot === slot.slot_index || (reviewBusy && review?.slot.slot_index === slot.slot_index)}
-            onchange={(kinds) => handleUpdate(slot, { allowed_kinds: kinds })}
+            onchange={(kinds) => handleUpdate(slot, { allowed_kinds: kinds ?? [] })}
           />
 
           {#if overUsbRelay && awayApprovalOffered(slot)}

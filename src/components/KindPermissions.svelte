@@ -159,7 +159,7 @@
         <span class="perms-chevron" class:open={expanded}>{'\u25B8'}</span>
         <span class="perms-label">Signing</span>
         {#if updating}
-          <span class="perms-waiting">Confirm on device\u2026</span>
+          <span class="perms-waiting">Confirm on device…</span>
         {:else}
           <span class="perms-summary" class:restricted={!unrestricted}>{summaryText}</span>
         {/if}

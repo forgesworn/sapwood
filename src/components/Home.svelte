@@ -53,7 +53,7 @@
   const pubHex = $derived(master ? npubToHex(master.npub) : null)
   const address = $derived(pubHex ? npubShort(pubHex) : (master?.npub ?? ''))
   const canApprove = $derived(mgmtCanApproveSigning())
-  // The mgmt layer speaks USB and WiFi; over a bridge, editing happens in Advanced.
+  // Over a bridge, editing happens in Advanced.
   const canManageInline = $derived(device.mode === 'serial' || device.mode === 'relay')
 
   // How this signer is reached, in plain words — folded into the signer card so

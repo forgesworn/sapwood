@@ -47,7 +47,7 @@ vi.mock('./nip46-usb.js', () => ({
 vi.mock('./http.js', () => ({
   httpTransport: {
     on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
-    revokeSlot: vi.fn(), fetchSlots: vi.fn(),
+    revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchSlots: vi.fn(),
   },
   HttpTransport: class {},
 }))
@@ -4774,5 +4774,75 @@ describe('a change the signer makes but cannot save', () => {
     expect(device.storageNotice?.message).toMatch(/^gossip is disconnected, but the bridge did not say/)
     expect(await revoke(FrameType.ACK, '', [])).toBe(true)
     expect(device.storageNotice).toBeNull()
+  })
+
+  describe('permission changes over a bridge', () => {
+    const update = vi.mocked(httpTransport.updateSlot)
+    const reply = (type: typeof FrameType.ACK | typeof FrameType.NACK, reason = '') => ({ type, payload: bytes(reason) })
+    const limited = { ...app(2, 'gossip'), allowed_kinds: [1] }
+    /** What the signer lists once it has been asked. */
+    let held: ConnectSlot[]
+
+    beforeEach(() => {
+      device.mode = 'http'; device.connected = true; device.selectedSlot = 0
+      device.masters = [freshMaster().master]
+      device.slots = [app(2, 'gossip')]
+      held = [app(2, 'gossip')]
+      update.mockReset()
+      vi.mocked(httpTransport.fetchSlots).mockImplementation(async () => { device.slots = held })
+    })
+
+    it('asks for the button, and shows the change once it is made', async () => {
+      let prompt: string | null = null
+      update.mockImplementation(async () => { prompt = device.awaitingButton; held = [limited]; return reply(FrameType.ACK) })
+      expect(await mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).toBe(true)
+      expect(update).toHaveBeenCalledWith(0, 2, { allowed_kinds: [1] }, CLIENT)
+      expect(prompt).toMatch(/“Update gossip\?”.*hold its button/)
+      expect(device.awaitingButton).toBeNull()
+      expect(device.slots[0]?.allowed_kinds).toEqual([1])
+    })
+
+    it('reports a refusal, with the reason when there is one', async () => {
+      update.mockResolvedValueOnce(reply(FrameType.NACK))
+      await expect(mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).rejects.toThrow(/^Not approved on the signer, so nothing was changed/)
+      update.mockResolvedValueOnce(reply(FrameType.NACK, 'storage_unavailable: permissions were not saved'))
+      await expect(mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).rejects.toThrow('The signer refused the change: permissions were not saved.')
+      expect(device.storageNotice).toBeNull()
+    })
+
+    it('never calls a change that took hold a refusal, and a clean save settles it', async () => {
+      held = [limited]
+      update.mockResolvedValueOnce(reply(FrameType.NACK, heldUntilRestart('permission change')))
+      expect(await mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).toBe(false)
+      expect(device.storageNotice?.message).toMatch(/^gossip has its new permissions for now, .* a restart may undo it/)
+      update.mockResolvedValueOnce(reply(FrameType.ACK))
+      expect(await mgmtUpdateClient(2, { auto_approve: false }, FP)).toBe(true)
+      expect(device.storageNotice).toBeNull()
+    })
+
+    it('trusts the app list over an older bridge that drops the reason', async () => {
+      update.mockImplementation(async () => { held = [limited]; return reply(FrameType.NACK) })
+      expect(await mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).toBe(false)
+      expect(device.storageNotice?.message).toMatch(/^gossip has its new permissions, but the bridge did not say whether the signer saved that/)
+    })
+
+    it('does not read another identity’s list as the answer', async () => {
+      update.mockImplementation(async () => { device.selectedSlot = 1; held = [limited]; return reply(FrameType.NACK) })
+      await expect(mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).rejects.toThrow(/^Not approved on the signer/)
+      expect(device.storageNotice).toBeNull()
+    })
+
+    it('shows what the signer holds when its answer never came', async () => {
+      update.mockImplementation(async () => { held = [limited]; throw new Error('no answer') })
+      await expect(mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).rejects.toThrow('no answer')
+      expect(device.slots[0]?.allowed_kinds).toEqual([1])
+      expect(device.awaitingButton).toBeNull()
+    })
+
+    it('calls an unsaved rename a name', async () => {
+      update.mockResolvedValueOnce(reply(FrameType.NACK, heldUntilRestart('permission change')))
+      await mgmtUpdateClient(2, { label: 'Gossip' }, FP)
+      expect(device.storageNotice?.message).toMatch(/^gossip has its new name for now/)
+    })
   })
 })
