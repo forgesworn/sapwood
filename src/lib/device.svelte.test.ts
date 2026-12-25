@@ -127,6 +127,7 @@ import {
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
+import { RelayTransport } from './relay-transport.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { usbMoveDigest, usbMoveSettingDigest } from './usb-move.js'
 import { joinedSsid } from './joined-network.js'
@@ -3754,6 +3755,96 @@ describe('per-device consent withdrawal over USB', () => {
     })
     await expect(mgmtWithdrawConsent(consentSlot(), client)).rejects.toThrow('Connection changed')
     expect(serialMock.sendAndReceive).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('moving from the cable to WiFi', () => {
+  const { pubHex, master } = freshMaster()
+  const tell = (event: object) => { for (const listener of serialMock.listeners) listener(event) }
+  const list = (type: number, entries: unknown[]) => tell({ kind: 'frame', frame: { type, payload: new TextEncoder().encode(JSON.stringify(entries)) } })
+  const sent = () => serialMock.sendAndReceive.mock.calls.map((call) => parseFrame(call[0] as Uint8Array)!.type)
+  const app = { slot_index: 1, label: 'Primal', current_pubkey: 'aa'.repeat(32) }
+  const go = () => connectRelay(pubHex, ['wss://r.example'], undefined, undefined, undefined, undefined, { surfaceLockedSigner: false })
+  let dial: ReturnType<typeof vi.spyOn>
+  /** What was connected at the moment the port was closed. */
+  let atClose: unknown[]
+
+  beforeEach(() => {
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    dial = vi.spyOn(RelayTransport.prototype, 'connect')
+    relayInstances.length = 0
+    relayRequestMock.mockReset().mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return { master_count: 1, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      return method === 'list_clients' ? { clients: [app] } : { ok: true }
+    })
+    atClose = []
+    serialMock.disconnect.mockReset().mockImplementation(async () => {
+      atClose.push(device.mode, device.connected)
+      tell({ kind: 'disconnected' })
+    })
+    serialMock.sendAndReceive.mockReset().mockResolvedValue(ACK)
+    Object.assign(device, {
+      mode: 'serial', connected: true, masters: [master], bridgeAuthed: true, usbPairingRefused: true,
+      usbMove: { supported: true, required: true, operatorPubHex: null }, usbSilent: true, maxClientSlots: 32,
+    })
+  })
+  afterEach(async () => {
+    dial.mockRestore()
+    serialMock.disconnect.mockReset()
+    if (device.mode === 'serial') tell({ kind: 'disconnected' })
+    await disconnect()
+  })
+
+  it('ends the session on the signer, then closes the port, without dropping the screen', async () => {
+    await go()
+    expect(sent()).toEqual([FrameType.SESSION_END])
+    expect(serialMock.disconnect).toHaveBeenCalledOnce()
+    expect(atClose).toEqual(['relay', true])
+    expect([device.mode, device.connected]).toEqual(['relay', true])
+    expect([device.bridgeAuthed, device.usbPairingRefused, device.usbMove, device.usbSilent, device.maxClientSlots])
+      .toEqual([false, false, null, false, null])
+  })
+
+  it('keeps the cable when WiFi cannot be reached', async () => {
+    dial.mockRejectedValueOnce(new Error('could not connect to any relay'))
+    await expect(go()).rejects.toThrow('could not connect to any relay')
+    expect(sent()).toEqual([])
+    expect(serialMock.disconnect).not.toHaveBeenCalled()
+    expect([device.mode, device.connected, device.bridgeAuthed]).toEqual(['serial', true, true])
+  })
+
+  it('takes nothing more from the cable', async () => {
+    await go()
+    const shown = () => [device.masters.length, ...device.slots.map((slot) => slot.label)]
+    expect(shown()).toEqual([1, 'Primal'])
+    list(0x43, [])
+    list(FrameType.PROVISION_LIST_RESPONSE, [])
+    expect(shown()).toEqual([1, 'Primal'])
+  })
+
+  describe('while WiFi is still dialling', () => {
+    let answer: () => void
+    beforeEach(() => { dial.mockImplementationOnce(() => new Promise<void>((resolve) => { answer = resolve })) })
+
+    it('gives way to a cable that is opened again', async () => {
+      const going = go()
+      tell({ kind: 'connected', port: 'USB' })
+      answer()
+      await expect(going).rejects.toThrow('Another connection was made first.')
+      expect(relayInstances.map((relay) => relay.closed)).toEqual([true])
+      expect(sent()).not.toContain(FrameType.SESSION_END)
+      expect(serialMock.disconnect).not.toHaveBeenCalled()
+      expect([device.mode, device.connected]).toEqual(['serial', true])
+    })
+
+    it('goes ahead if the cable is pulled', async () => {
+      const going = go()
+      tell({ kind: 'disconnected' })
+      answer()
+      await going
+      expect([device.mode, device.connected]).toEqual(['relay', true])
+    })
   })
 })
 

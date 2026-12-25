@@ -51,6 +51,8 @@ export class SerialTransport {
   // writes — e.g. refreshMasters racing refreshSlots on connect — would otherwise
   // fail with "Cannot create writer when WritableStream is locked".
   private writeChain: Promise<void> = Promise.resolve()
+  /** The last session letting go of its port, while it is. */
+  private closing: Promise<void> | null = null
 
   // A frame has no request id, and most mutations share the same ACK/NACK
   // response types. Serialising writes alone is therefore insufficient: two
@@ -119,6 +121,9 @@ export class SerialTransport {
         ],
       })
 
+      // One that is closing must be done first, or it would close this one.
+      if (this.closing) await this.closing
+
       // Tear down a previous session now (gesture already captured). Quiet — no
       // 'disconnected' emit, so the UI transitions straight into the new session
       // instead of flashing back to the picker.
@@ -178,24 +183,28 @@ export class SerialTransport {
   /** Tear down one serial session and reject everything that still belongs to
    *  it. `error` distinguishes an ordinary disconnect from a protocol timeout,
    *  where the late reply makes this no-request-ID stream unsafe to reuse. */
-  private async closeSession(error: Error): Promise<void> {
+  private closeSession(error: Error): Promise<void> {
+    return this.closing ??= this.tearDown(error).finally(() => { this.closing = null })
+  }
+
+  private async tearDown(error: Error): Promise<void> {
     this.cancelRequests(error)
     this.running = false
-    try {
-      if (this.reader) {
-        try { await this.reader.cancel() } catch { /* ignore */ }
-        try { this.reader.releaseLock() } catch { /* ignore */ }
-      }
-      if (this.port) {
-        try { await this.port.close() } catch { /* ignore — port may be re-grabbed on reconnect */ }
-      }
-    } finally {
-      this.reader = null
-      this.port = null
-      this.stream.reset()
-      this.writeChain = Promise.resolve()
-      this.emit({ kind: 'disconnected' })
+    if (this.reader) {
+      try { await this.reader.cancel() } catch { /* ignore */ }
+      try { this.reader.releaseLock() } catch { /* ignore */ }
     }
+    this.reader = null
+    this.stream.reset()
+    this.emit({ kind: 'disconnected' })
+    if (this.port) {
+      // The browser keeps a port open while a write holds it, and a frame cut
+      // short leaves the signer waiting for the rest. No other write starts.
+      await this.writeChain
+      try { await this.port.close() } catch { /* ignore — port may be re-grabbed on reconnect */ }
+    }
+    this.port = null
+    this.writeChain = Promise.resolve()
   }
 
   /** Disconnect from the serial port. Always resets state — even if close()
@@ -222,7 +231,7 @@ export class SerialTransport {
   }
 
   private async writeOne(data: Uint8Array, timeoutMs: number): Promise<void> {
-    if (!this.port?.writable) {
+    if (!this.running || !this.port?.writable) {
       throw new Error('Not connected')
     }
     const writer = this.port.writable.getWriter()
