@@ -124,6 +124,8 @@
   // Undefined until the check for this version and board answers, null if it
   // could not tell.
   let updateInfo = $state<UpdateCheck | null | undefined>(undefined)
+  // Raised by a retry in the update panel, so the row is checked again with it.
+  let firmwareChecks = $state(0)
   let firmwareSection = $state<HTMLElement | null>(null)
   const runningVersion = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
@@ -132,6 +134,7 @@
     ? device.relayStatus?.board ?? null
     : usbHealth?.board ?? null)
   $effect(() => {
+    void firmwareChecks
     const running = runningVersion
     const board = firmwareBoard
     updateInfo = undefined
@@ -1010,7 +1013,7 @@
         <h3 class="section-row-title">Firmware</h3>
         <span class="section-row-state"><span class="dot dot-{firmwareDot}" aria-hidden="true"></span>{firmwareStateWord}</span>
       </summary>
-      <OtaUpdate heading={false} />
+      <OtaUpdate heading={false} onretry={() => { firmwareChecks++ }} />
     </details>
 
     <!-- Backup and restore app pairings -->

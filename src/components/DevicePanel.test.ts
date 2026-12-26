@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
 import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
@@ -74,6 +74,8 @@ beforeEach(() => {
   device.error = null
   device.statusError = null
   vi.mocked(serialTransport.sendAndReceive).mockReset()
+  // The update panel asks the signer too, so an answer has to stand.
+  vi.mocked(getFirmwareVersion).mockReset().mockResolvedValue(null)
 })
 
 describe('DevicePanel errors on WiFi', () => {
@@ -158,6 +160,22 @@ describe('DevicePanel summary: the firmware row', () => {
   })
 })
 
+describe('DevicePanel: trying the list of bundled firmware again', () => {
+  it('checks the row again as well as the update panel', async () => {
+    ;(device as { mode: string }).mode = 'serial'
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.18.0', board: 'heltec-v4' })
+    const { container } = render(DevicePanel)
+    const row = () => summaryRow(container, 'Firmware').textContent
+    const panel = container.querySelector<HTMLElement>('.ota')!
+    await waitFor(() => expect(row()).toContain('Could not check for updates (v0.18.0)'))
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': {} } }))))
+    await fireEvent.click(await within(panel).findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(row()).toContain('Up to date (v0.18.0)'))
+    expect(panel.textContent).toContain('Your signer is up to date.')
+  })
+})
+
 describe('DevicePanel summary: the diagnostics row', () => {
   const word = (container: HTMLElement) =>
     summaryRow(container, 'Diagnostics').querySelector('.section-row-state')!.textContent
@@ -168,9 +186,6 @@ describe('DevicePanel summary: the diagnostics row', () => {
   }
   const nvs = (used: number) => ({ nvs: { used_entries: used, free_entries: 100 - used, total_entries: 100 } })
   const NOT_SENT = 'The signer has not sent its restart, memory or storage readings.'
-
-  // The update panel asks the signer too, so an answer has to stand.
-  afterEach(() => { vi.mocked(getFirmwareVersion).mockReset().mockResolvedValue(null) })
 
   it.each([
     ['nothing', null],
