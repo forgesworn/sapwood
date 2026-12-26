@@ -439,6 +439,15 @@ describe('HttpTransport', () => {
         expect(mockFetch.mock.lastCall![1].headers).toEqual({ Authorization: 'Bearer new' })
       })
 
+      it('opens no log socket for a session that is turned down as it opens', async () => {
+        const socket = vi.fn()
+        vi.stubGlobal('WebSocket', class { constructor() { socket() } close() {} })
+        const off = transport.on((event) => { if (event.kind === 'connected') void transport.disconnect() })
+        await open()
+        off()
+        expect([transport.connected, socket.mock.calls.length]).toEqual([false, 0])
+      })
+
       it('keeps one log socket open, and none from an earlier session', async () => {
         vi.useFakeTimers()
         try {

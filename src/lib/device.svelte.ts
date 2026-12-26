@@ -422,6 +422,10 @@ function transportError(from: 'serial' | 'http', message: string): void {
 serialTransport.on((event: SerialEvent) => {
   switch (event.kind) {
     case 'connected':
+      // WiFi or a bridge may have connected while the owner was choosing a port.
+      endReplacedSession()
+      stopVaultWatcher()
+      cancelVaultReconnect()
       device.connectionGeneration += 1
       device.connected = true
       device.mode = 'serial'
@@ -475,6 +479,13 @@ serialTransport.on((event: SerialEvent) => {
 httpTransport.on((event: HttpEvent) => {
   switch (event.kind) {
     case 'connected':
+      // The owner connected another way while this one was being opened.
+      if (device.mode === 'serial' || device.mode === 'relay') {
+        void httpTransport.disconnect()
+        break
+      }
+      stopVaultWatcher()
+      cancelVaultReconnect()
       device.connectionGeneration += 1
       device.connected = true
       device.mode = 'http'
@@ -624,10 +635,12 @@ function signerActivityFromDeviceLog(line: string): Omit<SignerActivityEntry, 'i
 
 // --- Actions ---
 
+/** What a connection says when it opens after the owner has connected another way. */
+const OVERTAKEN = 'Another connection was made first.'
+
 export async function connectSerial(baudRate = 115200, port?: SerialPort) {
   resetIdMetaSync() // a reconnect should retry the identity-card push, not stay given-up
   device.wifiJoinError = null
-  stopVaultWatcher()
   await serialTransport.connect(baudRate, port)
   device.idleReleased = false
   lastUserActivityAt = Date.now()
@@ -976,8 +989,8 @@ async function autoSyncIdentityMeta() {
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 export async function connectHttp(address: string) {
-  stopVaultWatcher()
   await httpTransport.connect(address)
+  if (device.mode !== 'http') throw new Error(OVERTAKEN)
   // Fetch bridge info after connecting.
   try {
     device.bridgeInfo = await httpTransport.bridgeInfo()
@@ -1443,7 +1456,7 @@ export async function connectRelay(
     const overtaken = device.connected && device.connectionGeneration !== dialledFrom
     if (signal?.aborted || overtaken) t.close()
     throwIfSignalAborted(signal)
-    if (overtaken) throw new Error('Another connection was made first.')
+    if (overtaken) throw new Error(OVERTAKEN)
   }
   checkStillWanted()
   const fromCable = device.mode === 'serial'
@@ -1451,6 +1464,7 @@ export async function connectRelay(
     await endBridgeSession()
     checkStillWanted()
   }
+  endReplacedSession()
   relayTransport = t
   resetRelayRefreshGuard()
   device.connectionGeneration += 1
@@ -2435,23 +2449,36 @@ export async function disconnect() {
     await httpTransport.disconnect()
     clearErrors()
   } else if (device.mode === 'relay') {
-    relayTransport?.close()
-    relayTransport = null
-    resetRelayRefreshGuard() // let the next connection's first refresh run
-    lastRelayAuditSeq = 0
-    lastRelayRefreshLog = ''
-    device.connected = false
-    device.mode = 'none'
-    device.relayDevicePub = ''
-    device.portInfo = ''
-    device.masters = []
-    device.slots = []
-    device.relays = []
-    device.relayConfiguredRelays = null
-    device.signerActivity = []
-    device.relayStatus = null
-    clearErrors()
+    endRelaySession()
   }
+}
+
+/** Another connection is taking over: end the WiFi or bridge session on screen,
+ *  or stop asking for the token of a bridge that never opened. The cable takes
+ *  longer to let go of, so `connectRelay` sees to that one. */
+function endReplacedSession(): void {
+  if (device.mode === 'relay') endRelaySession()
+  else if (device.mode === 'http') void httpTransport.disconnect()
+  device.apiTokenRequired = false
+}
+
+function endRelaySession(): void {
+  relayTransport?.close()
+  relayTransport = null
+  resetRelayRefreshGuard() // let the next connection's first refresh run
+  lastRelayAuditSeq = 0
+  lastRelayRefreshLog = ''
+  device.connected = false
+  device.mode = 'none'
+  device.relayDevicePub = ''
+  device.portInfo = ''
+  device.masters = []
+  device.slots = []
+  device.relays = []
+  device.relayConfiguredRelays = null
+  device.signerActivity = []
+  device.relayStatus = null
+  clearErrors()
 }
 
 /**
