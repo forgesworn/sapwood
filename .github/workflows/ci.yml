@@ -1,11 +1,17 @@
 name: CI
 
-# Gate every PR (and main) on the unit suite + the real-browser E2E flow.
-# Deploy (deploy.yml) stays separate and runs only on push to main.
+# Every pull request, and every push to main, runs the three checks below. On main
+# the site then goes live from this same workflow: both deploys wait for every
+# check, and publish the build the browser tests ran against. Nothing else here
+# deploys, so a failing check cannot reach the live site.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   # Fails if a tracked file, or who authored or committed anything in range,
@@ -84,9 +90,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm run check:cli
+      - run: npm run build:cli
       - run: npm test
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:e2e
+      - name: Keep the build the browser tests used
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: site
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -94,3 +110,97 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 7
+
+  # The checks take minutes, so an older push can finish after a newer one. Only
+  # the commit main points at now is published, or the site would go backwards.
+  newest:
+    needs: [identity-guard, audit, test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.tip.outputs.publish }}
+    steps:
+      - id: tip
+        run: |
+          set -euo pipefail
+          tip="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)"
+          if [ -z "$tip" ]; then
+            echo "::error::Could not read which commit main points at."
+            exit 1
+          fi
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not published: main has moved on to $tip, and its own run publishes that."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # sapwood.forgesworn.dev, on the shared `stall` routing host. Additive and
+  # tenant-isolated: only ever rsyncs into /opt/sapwood. The Caddy vhost
+  # (deploy/sapwood.Caddyfile) is installed once by hand, see deploy/README.md.
+  #
+  # Needs the HETZNER_SSH_KEY repository secret (a private key whose public half is
+  # in the box's deploy@ authorized_keys). Without it, as in a fork, nothing is
+  # deployed.
+  deploy-hetzner:
+    needs: newest
+    if: needs.newest.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-sapwood-hetzner
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: site
+          path: dist
+      - name: Deploy to Hetzner (sapwood.forgesworn.dev)
+        env:
+          HETZNER_SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+        run: |
+          if [ -z "$HETZNER_SSH_KEY" ]; then
+            echo "HETZNER_SSH_KEY not set — skipping deploy (set the secret to enable)."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          echo "$HETZNER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host keys for stall (62.238.98.53), verified against the
+          # operator's existing known_hosts trust record after the 2026-08-29
+          # migration from the retired Hetzner address. Never use a per-run
+          # ssh-keyscan here: TOFU could redirect the rsync.
+          cat > ~/.ssh/known_hosts <<'EOF'
+          62.238.98.53 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINr4gdIzT/1x6isUAmLfoap8d6TPF/3OJjVsjtyhnxx9
+          62.238.98.53 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCQmHf8EQX3JsEYgZp7k+rAIwAvtHWXpQ1Ujir+0zqpbXIUeePpWFbSobUd7nRNM4FHn311Csj4uG4qpALXtZNR69d4+QsvAfDPp/8OPEvVDFBqr9sGtuv6Lt4NG4Z0yMwHBweogwaCkL3pwZmrQnL0P2vVQ3C507vv/wdPn9UxwPjVdsj7zS2uB1Q984lpIbNLoOch/vs66evgBU6vh6eySw/A6+AcetHHIeRpychTyfWdUIEvOg3fD84pzktlkl9vGflvfEtqe+B8/3da1mDoa4FPxXL+deuXn8tcnrj6Zr9o//L3EKZot8gWmXXGsaxoT94Ro0u+IQTdeKszRJZ35SAR1fPpgJfeLNEU/E0oyQCnqT/0GJvKKPtbaI77UB6cZmDrMD+kN+XbzMsjuSKANcEdyoTPVAG+VTT/HgaCU48/073wRpPsews8oBoITWx/+oYcbR14zmCyVzMdkr+lKYPvMLaZYVmO2mWCZncmDYExKwqsY1Y6Ve914iVt57M=
+          62.238.98.53 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBNlArhQaGuK2A5GeEZ4NT01oTFMc0Dl8S4Um1lJRWmepniOQDEaBrQduoxofjOc5o6bW7w+8KB92A4OAYQU/C1k=
+          EOF
+          # Firmware binaries are committed under public/firmware/ (so the build
+          # includes them in dist/), and deploy with everything else.
+          rsync -avz --delete \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            dist/ deploy@62.238.98.53:/opt/sapwood/
+
+  deploy-pages:
+    needs: newest
+    if: needs.newest.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: site
+          path: dist
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

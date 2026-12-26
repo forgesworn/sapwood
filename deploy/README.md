@@ -4,8 +4,8 @@ Sapwood is served two ways. Both build the same static SPA:
 
 | Target | URL | How |
 |--------|-----|-----|
-| GitHub Pages | `forgesworn.github.io/sapwood/` | `.github/workflows/deploy.yml` |
-| Hetzner box | `sapwood.forgesworn.dev` | `.github/workflows/deploy-hetzner.yml` + this dir |
+| GitHub Pages | `forgesworn.github.io/sapwood/` | `deploy-pages` in `.github/workflows/ci.yml` |
+| Hetzner box | `sapwood.forgesworn.dev` | `deploy-hetzner` in `.github/workflows/ci.yml` + this dir |
 
 The custom domain is canonical. HTTPS is **required** — the flasher uses Web Serial,
 which only works in a secure context. Caddy issues the cert automatically.
@@ -56,16 +56,20 @@ git add public/firmware
 git commit -m "chore: sync signed Heartwood firmware v0.12.0"
 ```
 
-The Hetzner workflow rsyncs the complete `dist/`, including firmware, on every
-push to `main`. Verify the live `version.json`, byte counts, and SHA-256 values
+The Hetzner job rsyncs the complete `dist/`, including firmware, on every push to
+`main` that passes CI. Verify the live `version.json`, byte counts, and SHA-256 values
 against the committed manifest after deployment.
 
 ## CI auto-deploy
 
-`deploy-hetzner.yml` builds and rsyncs `dist/` to `/opt/sapwood/` on every push to
-`main`. It needs repo secret **`HETZNER_SSH_KEY`** — a private key whose public half
+On a push to `main`, the CI workflow runs every check, then the `deploy-hetzner`
+job rsyncs the `dist/` its browser tests used to `/opt/sapwood/`. If any check
+fails, nothing is deployed. To deploy `main` again without a new commit, run the CI
+workflow by hand from the Actions tab: the checks run again first.
+
+The job needs repo secret **`HETZNER_SSH_KEY`** — a private key whose public half
 is in the box's `deploy@` `authorized_keys`. Prefer a dedicated per-repo deploy key
-over reusing a personal key. Until the secret is set, the workflow no-ops.
+over reusing a personal key. Until the secret is set, the job does nothing.
 
 ```bash
 # Generate a dedicated deploy key, authorise it on the box, store it as the secret:
