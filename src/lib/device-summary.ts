@@ -56,7 +56,9 @@ export interface DeviceSummaryInput {
    *  at all. Distinguishes "update Sapwood" from "connect by USB to check". */
   atRestUnrecognised: boolean
   overUsb: boolean
-  /** The signer is locked over USB. VaultUnlock owns the unlock itself; this
+  /** Reached through a bridge, which passes an update on to the firmware. */
+  overBridge: boolean
+  /** The signer is locked. VaultUnlock owns the unlock itself; this
    *  changes the After-a-power-cut row's status, and holds back what a locked
    *  signer refuses. */
   locked: boolean
@@ -166,7 +168,7 @@ function firmwareAttention(input: DeviceSummaryInput): AttentionRow | null {
   if (!input.updateAvailable || !input.updateVersion) return null
   // The row still says there is one. VaultUnlock's banner is what comes first.
   if (input.locked && input.updateThroughFirmware) return null
-  return input.overUsb
+  return input.overUsb || (input.overBridge && input.updateThroughFirmware)
     ? { id: 'firmware', dot: 'attention', label: 'Update available', text: `v${input.updateVersion} is ready to install.`, actionLabel: 'Update' }
     : { id: 'firmware', dot: 'attention', label: 'Update available', text: `v${input.updateVersion} is ready. Updates need the USB cable.`, actionLabel: 'How to update' }
 }

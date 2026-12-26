@@ -262,7 +262,8 @@ describe('HttpTransport', () => {
 
       it.each<[string, () => Promise<Response>, RegExp]>([
         ['is busy', async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423), /busy with another request, so it did not get this one/],
-        ['does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer did not answer, so the change may or may not have been made/],
+        ['does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer did not answer, so the change may or may not have been made. Restart the bridge program/],
+        ['is on its way back', async () => jsonResponse({ error: 'why', reconnecting: true }, 503), /^The bridge is waiting for its signer to come back, so this change was not sent/],
         ['is cut off', async () => { throw new TypeError('Failed to fetch') }, /^The connection to the bridge was lost, so the change may or may not have been made/],
         ['is never asked', async () => jsonResponse({ error: 'daemon is locked -- unlock via Sapwood' }, 503), /could not confirm the change: daemon is locked/],
         ['does not hold the app', async () => jsonResponse({ error: 'slot not found' }, 500), /could not confirm the change: slot not found/],
@@ -365,6 +366,50 @@ describe('HttpTransport', () => {
         const silent = { kind: 'read-failed', masterSlot, message: expect.stringMatching(/^The signer has stopped answering the bridge.*Check its cable, restart the bridge program/) }
         expect(events).toEqual([silent, silent, silent])
         expect(transport.connected).toBe(true)
+      })
+
+      it.each(LISTS)('says when the bridge is waiting for its signer, and never to restart it: %s', async (_list, read, masterSlot) => {
+        const returning = { kind: 'read-failed', masterSlot, message: expect.stringMatching(/^The bridge is waiting for its signer to come back, so what is shown may be out of date/) }
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'why', reconnecting: true }, 503))
+        await read()
+        expect(events).toEqual([returning])
+
+        // One that names its signer gets it back, so the first sign of trouble says so too.
+        mockFetch.mockResolvedValueOnce(jsonResponse({ masters: [], signer: { board: 'heltec-v4', version: '0.18.0' } }))
+        await transport.fetchStatus()
+        events = []
+        for (const [status, error] of [[504, 'device did not respond'], [500, 'serial read error: the port has gone']] as const) {
+          mockFetch.mockResolvedValueOnce(jsonResponse({ error }, status))
+          await read()
+        }
+        expect(events).toEqual([returning, returning])
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'device did not respond' }, 504))
+        await expect(transport.updateSlot(0, 1, { label: 'x' })).rejects.toThrow(/Check the app list once the bridge has it back\.$/)
+
+        // The next bridge may be an older one.
+        await open()
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'device did not respond' }, 504))
+        await read()
+        expect(events).toEqual([{ kind: 'read-failed', masterSlot, message: expect.stringMatching(/restart the bridge program/) }])
+      })
+
+      it.each(LISTS)('says when the signer refuses the bridge: %s', async (_list, read, masterSlot) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: "the signer on the cable refuses this bridge's secret" }, 503))
+        await read()
+        expect(events).toEqual([{ kind: 'read-failed', masterSlot, message: expect.stringMatching(/refuses this bridge’s secret.*HEARTWOOD_BRIDGE_SECRET/) }])
+      })
+
+      it.each([
+        [{ board: 'heltec-v4', version: '0.18.0' }, { board: 'heltec-v4', version: '0.18.0' }],
+        [undefined, undefined],
+        [{ board: '', version: '0.18.0' }, undefined],
+        [{ board: 'heltec-v4' }, undefined],
+        ['heltec-v4', undefined],
+      ])('passes on which signer it has: %j', async (signer, told) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ masters: [], signer }))
+        await transport.fetchStatus()
+        expect(events).toMatchObject([{ kind: 'frame' }])
+        expect((events[0] as { signer?: unknown }).signer).toEqual(told)
       })
 
       it.each(LISTS)('says a locked bridge is locked, and not to unlock it in Sapwood: %s', async (_list, read, masterSlot) => {

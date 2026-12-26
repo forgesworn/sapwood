@@ -235,6 +235,28 @@ describe('DevicePanel: after an install over USB', () => {
   })
 })
 
+describe('DevicePanel summary: the firmware row behind a bridge', () => {
+  it('follows what the bridge says its signer runs', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': { ota: true } } }))))
+    Object.assign(device, { mode: 'http', bridgeSigner: { board: 'heltec-v4', version: '0.17.0' } })
+    try {
+      const { container } = render(DevicePanel)
+      const row = () => summaryRow(container, 'Firmware').textContent
+      const card = () => screen.queryByText('v0.18.0 is ready to install.')
+      await waitFor(() => expect(row()).toContain('Update available: v0.18.0'))
+      expect(card()).toBeTruthy()
+      ;(device as { masters: unknown[] }).masters = [{ slot: 0, label: 'master', npub: NPUB, locked: true }]
+      await waitFor(() => expect(card()).toBeNull())
+      ;(device as { masters: unknown[] }).masters = [{ slot: 0, label: 'master', npub: NPUB, locked: false }]
+      await waitFor(() => expect(card()).toBeTruthy())
+      ;(device as { bridgeSigner: unknown }).bridgeSigner = { board: 'heltec-v4', version: '0.18.0' }
+      await waitFor(() => expect(row()).toContain('Up to date (v0.18.0)'))
+    } finally {
+      ;(device as { bridgeSigner: unknown }).bridgeSigner = null
+    }
+  })
+})
+
 describe('DevicePanel summary: the diagnostics row', () => {
   const word = (container: HTMLElement) =>
     summaryRow(container, 'Diagnostics').querySelector('.section-row-state')!.textContent

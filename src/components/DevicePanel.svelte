@@ -25,7 +25,7 @@
     generateVaultKeyHex, loadVaultKey, storeVaultKey, removeVaultKey,
     normaliseVaultKeyHex, serialVaultSet, nackReason,
   } from '../lib/vault.js'
-  import { checkForUpdate, type UpdateCheck } from '../lib/update-check.js'
+  import { checkForUpdate, signerFirmware, type UpdateCheck } from '../lib/update-check.js'
   import {
     PAIRING_BACKUP_EVENT, pairingBackupStatus, type PairingBackupStatus,
   } from '../lib/pairing-backup.js'
@@ -129,12 +129,8 @@
   // Raised by a retry in the update panel, so the row is checked again with it.
   let firmwareChecks = $state(0)
   let firmwareSection = $state<HTMLElement | null>(null)
-  const runningVersion = $derived(device.mode === 'relay'
-    ? device.relayStatus?.version ?? null
-    : usbHealth?.version ?? null)
-  const firmwareBoard = $derived(device.mode === 'relay'
-    ? device.relayStatus?.board ?? null
-    : usbHealth?.board ?? null)
+  const runningVersion = $derived(signerFirmware(device, usbHealth).version)
+  const firmwareBoard = $derived(signerFirmware(device, usbHealth).board)
   $effect(() => {
     void firmwareChecks
     const running = runningVersion
@@ -647,7 +643,8 @@
     phoneCount: effectivePhoneCount,
     atRestUnrecognised,
     overUsb,
-    locked,
+    overBridge,
+    locked: isLocked(device),
     needsBackup: pairingBackup.needsBackup,
     lastExportAt: pairingBackup.lastExportAt,
     crash: !!lastReset?.crash,

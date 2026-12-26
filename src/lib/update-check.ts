@@ -3,6 +3,17 @@
 // stays the authority on how to install; this only answers whether to nudge.
 import { isUpgrade } from './version'
 import { fetchFirmwareManifest, type FirmwareManifest } from './firmware-assets'
+import type { BridgeSigner } from './http.js'
+
+/** Which board a signer says it is, and the version it says it runs, each null if
+ *  it has not said. `usb` is its last answer over the cable. */
+export function signerFirmware(
+  d: { mode: string; relayStatus: Partial<BridgeSigner> | null; bridgeSigner: BridgeSigner | null },
+  usb: Partial<BridgeSigner> | null | undefined,
+): { board: string | null; version: string | null } {
+  const said = d.mode === 'relay' ? d.relayStatus : d.mode === 'http' ? d.bridgeSigner : d.mode === 'serial' ? usb : null
+  return { board: said?.board || null, version: said?.version || null }
+}
 
 export interface UpdateCheck {
   latest: string

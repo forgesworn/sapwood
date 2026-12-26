@@ -13,6 +13,7 @@ function base(overrides: Partial<DeviceSummaryInput> = {}): DeviceSummaryInput {
     phoneCount: null,
     atRestUnrecognised: false,
     overUsb: true,
+    overBridge: false,
     locked: false,
     needsBackup: false,
     lastExportAt: Date.parse('2026-09-01T00:00:00Z'),
@@ -188,6 +189,15 @@ describe('attentionRows', () => {
       id: 'firmware', dot: 'attention', label: 'Update available',
       text: 'v0.19.0 is ready. Updates need the USB cable.', actionLabel: 'How to update',
     }])
+  })
+
+  it.each([
+    [true, 'v0.19.0 is ready to install.', 'Update'],
+    // Its firmware takes no updates, so there is nothing for the bridge to pass on.
+    [false, 'v0.19.0 is ready. Updates need the USB cable.', 'How to update'],
+  ])('offers an Update action over a bridge if the board can take one: %s', (updateThroughFirmware, text, actionLabel) => {
+    const input = base({ updateAvailable: true, updateVersion: '0.19.0', overUsb: false, overBridge: true, updateThroughFirmware })
+    expect(attentionRows(input)).toEqual([{ id: 'firmware', dot: 'attention', label: 'Update available', text, actionLabel }])
   })
 
   it('names the backup date when one is on record, over USB', () => {

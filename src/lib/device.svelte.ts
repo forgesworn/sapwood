@@ -6,7 +6,7 @@ import { awayApprovalNotApplied } from './away-approval.js'
 // Supports two transport modes: Web Serial (direct USB) and HTTP (bridge API).
 
 import { transport as serialTransport, type ReadRetryOptions, type SerialEvent } from './serial.js'
-import { httpTransport, HttpTransport, type HttpEvent } from './http.js'
+import { httpTransport, HttpTransport, type BridgeSigner, type HttpEvent } from './http.js'
 import {
   buildSetNetConfig, FrameType, buildProvisionList, type NetConfig,
   buildGetNetConfig, buildPatchNetConfig, buildSetOperator, type LocalNetConfigPatch,
@@ -305,6 +305,8 @@ export const device = $state({
    *  it can be surfaced instead of buried. Cleared once WiFi comes up. */
   wifiJoinError: null as string | null,
   bridgeInfo: null as Record<string, unknown> | null,
+  /** What the bridge says its signer is. Null if it does not. */
+  bridgeSigner: null as BridgeSigner | null,
   /** A bridge: whether this connection has read the identities yet. Until it
    *  has, none listed does not mean the signer has none. */
   identitiesRead: false,
@@ -499,6 +501,7 @@ httpTransport.on((event: HttpEvent) => {
       device.apiTokenRequired = false
       device.apiTokenRejected = false
       device.identitiesRead = false
+      device.bridgeSigner = null
       refreshMasters()
       break
     case 'disconnected':
@@ -514,11 +517,15 @@ httpTransport.on((event: HttpEvent) => {
         device.approvals = []
         device.signerActivity = []
         device.bridgeInfo = null
+        device.bridgeSigner = null
       }
       break
     case 'frame':
       handleFrame(event.frame, event.masterSlot)
-      if (event.masterSlot === undefined) device.identitiesRead = true
+      if (event.masterSlot === undefined) {
+        device.identitiesRead = true
+        device.bridgeSigner = event.signer ?? null
+      }
       bridgeRead(event.masterSlot, null)
       break
     case 'read-failed':

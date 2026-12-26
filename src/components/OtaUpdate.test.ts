@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import OtaUpdate from './OtaUpdate.svelte'
-import { device, forgetBridgeAuth, getFirmwareVersion, refreshMasters } from '../lib/device.svelte.js'
+import { device, forgetBridgeAuth, getFirmwareVersion, httpTransport, refreshMasters } from '../lib/device.svelte.js'
 import { OtaError, OtaRefused, OtaStatus, streamOta } from '../lib/ota.js'
 import { clearUsbUpdate, usbUpdate } from '../lib/usb-update.svelte.js'
 
@@ -16,9 +16,9 @@ vi.mock('../lib/device.svelte.js', async () => {
     get: (_target, key) => state.get(key),
     set(_target, key, value) { state.set(key, value); return true },
   })
-  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, awaitingButton: null, masters: [] })
+  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, bridgeSigner: null, awaitingButton: null, masters: [] })
   return {
-    device, serialTransport: {}, httpTransport: {},
+    device, serialTransport: {}, httpTransport: { otaUpload: vi.fn() },
     getFirmwareVersion: vi.fn(), disconnect: vi.fn(), refreshMasters: vi.fn(), forgetBridgeAuth: vi.fn(),
   }
 })
@@ -50,7 +50,7 @@ const lock = (locked: boolean) => Object.assign(device, { masters: [{ slot: 0, l
 const REFUSES_UPDATES = 'Your signer is locked, so it refuses updates until it is unlocked.'
 
 beforeEach(() => {
-  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, masters: [] })
+  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, bridgeSigner: null, masters: [] })
   vi.mocked(refreshMasters).mockReset()
   vi.mocked(forgetBridgeAuth).mockReset()
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(MANIFEST))))
@@ -150,12 +150,12 @@ describe('OtaUpdate over USB, on a locked signer', () => {
 })
 
 describe('OtaUpdate, when the board is not known', () => {
-  it('offers no firmware over a bridge, and says why', async () => {
+  it('offers no firmware over a bridge that does not say, and says why', async () => {
     Object.assign(device, { mode: 'http' })
     render(OtaUpdate)
     await settled()
     expect(offers()).toEqual([])
-    expect(text()).toContain('Sapwood cannot tell which board a bridge is using')
+    expect(text()).toContain('This bridge does not say which board it is using')
     expect(text()).toContain('leave it with the bridge')
     expect(text()).not.toContain('v0.18.0')
     // A file the owner picked is their own choice, and still goes through.
@@ -279,7 +279,7 @@ describe('OtaUpdate over USB, when the list of bundled firmware is not there', (
   it.each([
     ['has not answered', () => { vi.mocked(getFirmwareVersion).mockReturnValue(new Promise(() => {})) }, 'Reading which firmware your signer has'],
     ['did not name its board', () => { signer(null) }, 'Your signer did not say which board it is'],
-    ['is behind a bridge', () => { Object.assign(device, { mode: 'http' }) }, 'Sapwood cannot tell which board a bridge is using'],
+    ['is behind an older bridge', () => { Object.assign(device, { mode: 'http' }) }, 'This bridge does not say which board it is using'],
   ])('says the more useful thing about a signer that %s', async (_what, given, says) => {
     for (const read of [unreachable, () => new Promise(() => {})]) {
       document.body.replaceChildren()
@@ -509,6 +509,74 @@ describe('OtaUpdate over USB, after an install', () => {
       await settled()
       showsNone()
     })
+  })
+})
+
+describe('OtaUpdate behind a bridge that names its board', () => {
+  const SIGNATURE = 'ab'.repeat(64)
+  const names = (version: string, board = 'heltec-v4') => Object.assign(device, { mode: 'http', bridgeSigner: { board, version } })
+  const shown = async () => { render(OtaUpdate); await settled() }
+
+  beforeEach(() => {
+    vi.mocked(httpTransport.otaUpload).mockReset().mockResolvedValue(undefined)
+    const boards = { ...MANIFEST.boards, 'heltec-v4': { ...MANIFEST.boards['heltec-v4'], signature: SIGNATURE } }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(
+      url.endsWith('version.json') ? JSON.stringify({ ...MANIFEST, boards }) : new Uint8Array([1, 2, 3]))))
+  })
+
+  it.each([
+    // Nothing here reaches a cable, so there is no small print about one.
+    ['an older one the update', '0.18.0-beta.36', ['Update to v0.18.0-beta.39 →']],
+    ['a current one the same again', '0.18.0-beta.39', ['Re-install v0.18.0-beta.39']],
+    ['a newer one nothing', '0.18.0-beta.45', []],
+  ])('offers %s, once it is unlocked', async (_what, version, offer) => {
+    names(version)
+    lock(true)
+    await shown()
+    expect(offers()).toEqual([])
+    expect(text()).toContain(REFUSES_UPDATES)
+    lock(false)
+    await settled()
+    expect(offers()).toEqual(offer)
+    expect(text()).toContain(PAUSED)
+    expect(text()).not.toMatch(/does not say which board|Stop the bridge/)
+  })
+
+  it('sends the build for that board, signed, and reports only what the signer comes back with', async () => {
+    names('0.18.0-beta.36')
+    await shown()
+    await fireEvent.click(screen.getByRole('button', { name: 'Update to v0.18.0-beta.39 →' }))
+    await vi.waitFor(() => expect(text()).toContain('Waiting for your signer to come back'))
+    expect(vi.mocked(fetch).mock.lastCall![0]).toMatch(/\/v4\/app\.bin$/)
+    const [sent, signature] = vi.mocked(httpTransport.otaUpload).mock.lastCall!
+    expect([[...new Uint8Array(sent)], signature]).toEqual([[1, 2, 3], SIGNATURE])
+    expect(text()).toContain('Your signer is restarting with the new firmware.')
+    expect(text()).not.toMatch(/On your signer\s*v|up to date|does not say which board/)
+    expect(offers()).toEqual([])
+
+    // It may have gone back to the old one.
+    names('0.18.0-beta.36')
+    await settled()
+    expect(text()).toMatch(/On your signer\s*v0\.18\.0-beta\.36/)
+    expect(text()).toContain('Your signer has restarted and reports v0.18.0-beta.36.')
+    expect(offers()).toEqual(['Update to v0.18.0-beta.39 →'])
+  })
+
+  it('keeps what the bridge said when the install fails', async () => {
+    vi.mocked(httpTransport.otaUpload).mockRejectedValue(new Error('request denied'))
+    names('0.18.0-beta.36')
+    await shown()
+    await fireEvent.click(screen.getByRole('button', { name: 'Update to v0.18.0-beta.39 →' }))
+    await vi.waitFor(() => expect(text()).toContain('request denied'))
+    expect(offers()).toEqual(['Update to v0.18.0-beta.39 →'])
+  })
+
+  it('tells the owner of a board with one firmware slot to update it over the cable', async () => {
+    names('0.18.0-beta.50', 'tdisplay')
+    await shown()
+    expect(offers()).toEqual([])
+    expect(text()).toContain('This board cannot take an update through the bridge.')
+    expect(text()).toContain('Plug the board into this computer and connect over USB.')
   })
 })
 

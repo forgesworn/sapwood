@@ -17,7 +17,7 @@
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
   import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets'
-  import { bundledFirmwareVersion, firmwareBoardKey, releaseWithoutBoard, updatesThroughFirmware } from '../lib/update-check'
+  import { bundledFirmwareVersion, firmwareBoardKey, releaseWithoutBoard, signerFirmware, updatesThroughFirmware } from '../lib/update-check'
   import { usbUpdate, runUsbUpdate, usbUpdateBusy, clearUsbUpdate } from '../lib/usb-update.svelte.js'
   import ResetCallout from './ResetCallout.svelte'
 
@@ -57,6 +57,9 @@
   // Raised when an install over the cable restarts the signer, so what it said
   // before no longer counts.
   let restarts = $state(0)
+  // An install over a bridge has restarted the signer, and the bridge does not
+  // have it back yet.
+  let returning = $state(false)
 
   const canUpdate = $derived(device.connected && (device.mode === 'serial' || device.mode === 'http'))
   // A USB re-flash runs from app-level state (lib/usb-update), because it
@@ -69,11 +72,12 @@
     status === 'waiting' || status === 'uploading' || status === 'verifying' || usbUpdateBusy(),
   )
   // What the signer is running: over WiFi from get_status (firmware ≥0.13.2),
-  // over USB from the FIRMWARE_INFO frame. Older firmware → unknown. Never the
-  // version an install sent: only the signer knows what it is running.
-  const running = $derived((device.mode === 'relay' ? device.relayStatus?.version : usbInfo?.version) ?? null)
-  // Null when the signer has not said. A bridge never does.
-  const deviceBoard = $derived((device.mode === 'relay' ? device.relayStatus?.board : usbInfo?.board) || null)
+  // over USB from the FIRMWARE_INFO frame, over a bridge from its status. Older
+  // firmware, or an older bridge → unknown. Never the version an install sent:
+  // only the signer knows what it is running.
+  const running = $derived(signerFirmware(device, usbInfo).version)
+  // Null when the signer has not said, or its bridge does not pass it on.
+  const deviceBoard = $derived(signerFirmware(device, usbInfo).board)
   const boardKey = $derived(available ? firmwareBoardKey(available, deviceBoard) : null)
   const latest = $derived(available ? bundledFirmwareVersion(available, deviceBoard) : null)
   // Set while updates for this board are paused: the release that left it out.
@@ -125,6 +129,14 @@
     return () => { current = false }
   })
 
+  // The bridge turns every request away until it has the signer back, so what it
+  // says next is what the signer has restarted with.
+  $effect(() => {
+    if (!returning || (device.mode === 'http' && !running)) return
+    returning = false
+    message = device.mode === 'http' ? `Your signer has restarted and reports v${running}.` : ''
+  })
+
   /** The signer itself reports the version a USB re-flash wrote. */
   const updateConfirmed = $derived(!!usbUpdate.installedVersion && usbInfo?.version === usbUpdate.installedVersion)
 
@@ -160,6 +172,8 @@
         await httpTransport.otaUpload(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer, sigHex)
         status = 'done'
         message = 'Done. Your signer is restarting with the new firmware.'
+        returning = !!device.bridgeSigner
+        device.bridgeSigner = null
         return
       }
       await streamOta(serialTransport, data, {
@@ -289,6 +303,22 @@
   </p>
 {/snippet}
 
+{#snippet bridgeSteps()}
+  <!-- The cable update needs the button and a signed image, not the bridge's
+       pairing, so management can stay where it is. An older bridge does not reopen
+       a cable that was pulled, hence the stop and start. -->
+  <div class="card card--live usb-steps">
+    <p class="steps-head">To update a Heartwood board:</p>
+    <ol>
+      <li>Stop the bridge.</li>
+      <li>Plug the board into this computer and connect over USB.</li>
+      <li>Update it on this screen. If Sapwood offers to move USB management to this computer,
+        leave it with the bridge.</li>
+      <li>Plug the board back in and start the bridge again.</li>
+    </ol>
+  </div>
+{/snippet}
+
 {#snippet lockedNotice(what: string)}
   <p class="hint">Your signer is locked, so it refuses {what}.</p>
   <!-- Nothing tells Sapwood when a phone unlocks it. -->
@@ -337,30 +367,20 @@
     {#if missedRelease}{@render pausedNotice()}{/if}
     {#if lockedOut}{@render lockedNotice('updates until it is unlocked')}{/if}
 
-    {#if device.mode === 'http'}
-      <!-- The cable update needs the button and a signed image, not the bridge's
-           pairing, so management can stay where it is. The bridge does not reopen
-           a cable that was pulled, hence the stop and start. -->
+    {#if returning}
+      <p class="hint">Waiting for your signer to come back…</p>
+    {:else if device.mode === 'http' && !deviceBoard}
       <p class="hint">
-        Sapwood cannot tell which board a bridge is using, so it offers no firmware here.
+        This bridge does not say which board it is using, so no firmware is offered here.
       </p>
-      <div class="card card--live usb-steps">
-        <p class="steps-head">To update a Heartwood board:</p>
-        <ol>
-          <li>Stop the bridge.</li>
-          <li>Plug the board into this computer and connect over USB.</li>
-          <li>Update it on this screen. If Sapwood offers to move USB management to this computer,
-            leave it with the bridge.</li>
-          <li>Plug the board back in and start the bridge again.</li>
-        </ol>
-      </div>
+      {@render bridgeSteps()}
       <p class="hint-sm">
         A V3 or V4 that only the bridge can unlock refuses updates elsewhere. Install a firmware
         file below instead.
       </p>
-    {:else if usbInfo === undefined}
+    {:else if device.mode === 'serial' && usbInfo === undefined}
       <p class="hint">Reading which firmware your signer has…</p>
-    {:else if !usbInfo && status === 'done'}
+    {:else if device.mode === 'serial' && !usbInfo && status === 'done'}
       <p class="hint">
         Your signer has not answered since the update. Disconnect and connect again to see which
         firmware it runs.
@@ -400,11 +420,16 @@
           {busy ? 'Updating…' : `Update to v${latest} →`}
         </button>
       {/if}
-      <p class="hint-sm">
-        Board with only one firmware slot, such as an early V4? It can't install over the air.
-        <button class="btn btn-link btn-sm" disabled={busy} onclick={quickUsbUpdate}>Update over USB instead</button>
-        — Sapwood reads the board's partition table first and writes nothing to a board with two slots.
-      </p>
+      {#if device.mode === 'serial'}
+        <p class="hint-sm">
+          Board with only one firmware slot, such as an early V4? It can't install over the air.
+          <button class="btn btn-link btn-sm" disabled={busy} onclick={quickUsbUpdate}>Update over USB instead</button>
+          — Sapwood reads the board's partition table first and writes nothing to a board with two slots.
+        </p>
+      {/if}
+    {:else if latest && boardMeta && !otaCapable && usbBoard && device.mode === 'http'}
+      <p class="hint">This board cannot take an update through the bridge.</p>
+      {@render bridgeSteps()}
     {:else if latest && boardMeta && !otaCapable && usbBoard}
       <p class="hint">
         This board has no over-the-air update slot, so it updates over USB. The quick update
@@ -441,7 +466,7 @@
             {sigFile ? sigFile.name : 'Signature (.sig): newer firmware requires it'}
           </label>
           <button class="btn btn-primary" disabled={busy} onclick={updateFromFile}>
-            {busy ? 'Updating…' : 'Update over USB →'}
+            {busy ? 'Updating…' : device.mode === 'http' ? 'Update through the bridge →' : 'Update over USB →'}
           </button>
         {/if}
       {/if}
