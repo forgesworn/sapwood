@@ -101,6 +101,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   paused, which firmware is its newest and which release leaves it out. The
   installer says so on the board's card. The notice goes when a release includes
   the board again.
+- **Sapwood offers firmware only to a board it knows.** To any other it offered
+  the Heltec V4's: always over a bridge, which does not say what board it has,
+  and over USB until the signer had answered, or if it never did. A signer on
+  0.10.0 or later refuses another board's firmware, but "Update over USB instead"
+  did not check, so it could have put the wrong one on a T-Display or ESP32-C6.
+  Sapwood now says what it does not know, and how to update instead.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
