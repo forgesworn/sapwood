@@ -450,6 +450,19 @@ describe('Home: a signer over USB that is locked', () => {
     expect(screen.queryByText(/No apps connected yet/)).toBeNull()
   })
 
+  it('is not offered an app, a relay change or a phone until it has unlocked', async () => {
+    const offered = () => [
+      screen.queryByText('Connect an app') && 'app',
+      document.querySelector('.relays-line') && 'relays',
+      screen.queryByText(/Manage from your phone/) && 'phone',
+    ].filter(Boolean)
+    render(Home)
+    expect(offered()).toEqual([])
+    becomes(false)
+    await tick()
+    expect(offered()).toEqual(['app', 'relays', 'phone'])
+  })
+
   it('hides the apps that a restart has locked away', async () => {
     becomes(false)
     ;(device as { slots: unknown[] }).slots = [{ slot_index: 1, label: 'Damus' }]

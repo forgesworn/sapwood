@@ -314,6 +314,15 @@ describe('AppsPanel for a signer over USB that is locked', () => {
     expect(screen.queryByText('Damus')).toBeNull()
   })
 
+  it('is not offered a new app until it has unlocked', async () => {
+    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    render(AppsPanel)
+    expect(screen.queryByText('New connection')).toBeNull()
+    device.masters = [MASTERS[0]!]
+    await tick()
+    expect(screen.getByText('New connection')).toBeTruthy()
+  })
+
   it('is not for a bridge, whose identities can each have a lock of their own', () => {
     device.mode = 'http'
     device.masters = [{ ...MASTERS[0]!, locked: true } as never]

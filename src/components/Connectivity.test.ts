@@ -23,6 +23,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     usbNetworkSupport: 'unknown',
     usbNetworkState: null,
     relayConfiguredRelays: null,
+    masters: [],
   }
   const device = new Proxy(state, {
     get(target, property, receiver) {
@@ -710,4 +711,18 @@ describe('Connectivity relay order and the owner default', () => {
       await waitFor(() => expect(screen.getByText('Your default relays')).toBeTruthy())
     })
   })
+})
+
+it('Connectivity: a locked signer is asked to be unlocked, not updated, and its network is not guessed at', async () => {
+  Object.assign(device, {
+    mode: 'serial', usbNetworkSupport: 'unknown', usbNetworkState: null, masters: [{ slot: 0, npub: 'npub1x', locked: true }],
+  })
+  render(Connectivity)
+  expect(screen.getByText('The signer is locked. Unlock it above to see or change its network.')).toBeTruthy()
+  expect(screen.queryByText(/firmware/i)).toBeNull()
+  expect(screen.queryByRole('button', { name: /Save to device|Loading/ })).toBeNull()
+  await act(() => Object.assign(device, { masters: [{ slot: 0, npub: 'npub1x' }], usbNetworkSupport: 'supported' }))
+  expect(screen.queryByText(/The signer is locked/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Save to device' })).toBeTruthy()
+  Object.assign(device, { masters: [] })
 })

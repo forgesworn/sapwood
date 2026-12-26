@@ -16,6 +16,7 @@
   import { FrameType, buildSetPin, buildSetBridgeSecret, buildFactoryReset } from '../lib/frame.js'
   import { getFirmwareVersion, adoptUsbPairing } from '../lib/device.svelte.js'
   import { holdPrompt } from '../lib/button-prompt.js'
+  import { signerLocked } from '../lib/locked.js'
   import { storageGauge } from '../lib/storage-gauge.js'
   import { describeReset, formatUptime, formatBytes } from '../lib/reset-reason.js'
   import { npubToHex } from '../lib/known-devices.js'
@@ -46,6 +47,7 @@
   let { initialSection }: Props = $props()
 
   const overUsb = $derived(device.mode === 'serial')
+  const locked = $derived(signerLocked(device))
   const overBridge = $derived(device.mode === 'http')
 
   // The encrypted pairing backup covers every master held by the signer, not
@@ -100,7 +102,7 @@
   let usbFlip = $state<boolean | null>(null)
   $effect(() => {
     if (device.connected && device.mode === 'serial') {
-      void usbDisplayFlip().then((flip) => { usbFlip = flip })
+      if (!locked) void usbDisplayFlip().then((flip) => { usbFlip = flip })
     } else {
       usbFlip = null
     }
@@ -306,7 +308,6 @@
   const vaultDeviceKey = $derived(overUsb
     ? npubToHex(device.masters.find((m) => !m.persona)?.npub ?? '')
     : null)
-  const vaultLocked = $derived(device.masters.some((m) => m.locked === true))
   let vaultStored = $state<string | null>(null)
   $effect(() => { vaultStored = vaultDeviceKey ? loadVaultKey(vaultDeviceKey) : null })
 
@@ -498,7 +499,7 @@
   let usbMoveBusy = $state(false)
   let usbMoveStatus = $state<string | null>(null)
   $effect(() => {
-    if (modesOpen && overUsb && device.usbMove === null) void refreshUsbMoveState().catch(() => {})
+    if (modesOpen && overUsb && !locked && device.usbMove === null) void refreshUsbMoveState().catch(() => {})
   })
   /** With the setting on, every mode needs the operator key as well. */
   function moveText(mode: { id: UnlockMode; move: string }): string {
@@ -632,8 +633,6 @@
     )
   })
 
-  const locked = $derived(overUsb && device.masters.some((m) => m.locked === true))
-
   const summaryInput = $derived<DeviceSummaryInput>({
     updateCheck: updateInfo === undefined ? 'checking' : updateInfo ? 'done' : 'failed',
     updateAvailable: !!updateInfo?.upgrade,
@@ -756,6 +755,8 @@
                       {:else}
                         {#if !overUsb}
                           <p class="hint-sm" tabindex="-1">Turning encryption off needs the signer on the USB cable.</p>
+                        {:else if locked}
+                          <p class="hint-sm" tabindex="-1">The signer is locked. Unlock it above first.</p>
                         {:else}
                           <label class="hint-sm ack">
                             <input type="checkbox" bind:checked={noEncryptionAck} disabled={vaultPending} />
@@ -852,7 +853,7 @@
               <h4 class="sub-title">Vault key</h4>
               <p class="hint">Encrypts the keys stored on the signer. The key lives in this browser,
                 never on the signer, so a stolen signer yields only ciphertext.</p>
-              {#if vaultLocked}
+              {#if locked}
                 <p class="warn-text">This signer is locked. Unlock it above before changing
                   encryption.</p>
               {:else if !vaultDeviceKey}
@@ -953,7 +954,7 @@
               {/if}
               {#if vaultStatus}<p class="hint-sm status">{vaultStatus}</p>{/if}
 
-              {#if !vaultLocked}
+              {#if !locked}
                 <details class="disclosure boot-pin">
                   <summary>Boot PIN</summary>
                   <p class="warn-text">After any restart, a signer with a boot PIN stays locked until
@@ -1051,7 +1052,7 @@
       </summary>
       <Connectivity heading={false} />
       <DefaultRelays />
-      {#if overUsb}
+      {#if overUsb && !locked}
         <details class="disclosure advanced-block">
           <summary>Advanced: bridge secret</summary>
           <p class="hint">Shared secret for bridge authentication (device-decrypts mode). Needs the
@@ -1106,7 +1107,9 @@
             warnings only, so the light stays dark in normal use.</p>
         </div>
       {/if}
-      {#if screenFlip !== null}
+      {#if locked}
+        <p class="hint-sm">The signer is locked. Unlock it above to change this.</p>
+      {:else if screenFlip !== null}
         <div class="log-quiet">
           <span class="lq-label">Screen orientation</span>
           <TogglePair
@@ -1274,7 +1277,7 @@
           confirmLabel="Yes, disconnect all"
           busyLabel="Disconnecting…"
           busy={isRevokingAll()}
-          disabled={device.slots.length === 0}
+          disabled={locked || device.slots.length === 0}
           onconfirm={handleRevokeAll}
         />
       </div>

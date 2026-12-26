@@ -10,6 +10,7 @@
     whileAwaitingHold,
   } from '../lib/device.svelte.js'
   import { holdPrompt } from '../lib/button-prompt.js'
+  import { signerLocked } from '../lib/locked.js'
   import { npubToHex } from '../lib/known-devices.js'
   import { copyText } from '../lib/clipboard.js'
   import {
@@ -258,6 +259,9 @@
     </p>
   {/if}
 
+  {#if signerLocked(device)}
+    <p class="hint">The signer is locked. Unlock it above to back up or restore its app pairings.</p>
+  {:else}
   <!-- Export -->
   <div class="card sub">
     <h3 class="sub-title">Export a backup</h3>
@@ -415,6 +419,7 @@
     {#if importErr}<p class="hint-sm error-text">{importErr}</p>{/if}
     {#if importMsg}<p class="hint-sm success-text">{importMsg}</p>{/if}
   </div>
+  {/if}
 </section>
 
 <style>

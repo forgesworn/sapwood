@@ -8,6 +8,7 @@
   import {
     device, forgetSlotsUnless, mgmtCreateClient, mgmtNostrconnect, supportsPairingIdentity,
   } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import { COMMON_KINDS, kindLabel, riskColour } from '../lib/kinds.js'
   import { nameError, canCreate, type ConnectStep } from '../lib/connect-flow.js'
   import { clampLabel, labelCounter } from '../lib/slot-label.js'
@@ -49,6 +50,7 @@
   let copied = $state(false)
 
   const overUsb = $derived(device.mode === 'serial')
+  const locked = $derived(signerLocked(device))
   // Which identity the new connection is ADDRESSED to — selectable on every
   // transport, personas included (D2): a persona row shares its owner's slot
   // table, so picking one keeps the owning master as the management target
@@ -244,14 +246,16 @@
 </script>
 
 {#if !open}
-  <button class="hero" onclick={start}>
-    <span class="hero-plus">+</span>
-    <span class="hero-text">
-      <span class="hero-title">Connect an app</span>
-      <span class="hero-sub">Let a Nostr app sign with this device</span>
-    </span>
-    <span class="hero-arrow">→</span>
-  </button>
+  {#if !locked}
+    <button class="hero" onclick={start}>
+      <span class="hero-plus">+</span>
+      <span class="hero-text">
+        <span class="hero-title">Connect an app</span>
+        <span class="hero-sub">Let a Nostr app sign with this device</span>
+      </span>
+      <span class="hero-arrow">→</span>
+    </button>
+  {/if}
 {:else}
   <section class="flow" aria-label="Connect an app">
     {#if step === 'name'}

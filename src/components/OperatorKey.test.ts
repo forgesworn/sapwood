@@ -10,6 +10,7 @@ vi.mock('../lib/device.svelte.js', () => ({
     mode: 'none',
     usbNetworkSupport: 'unknown',
     usbNetworkState: null,
+    masters: [],
   },
   setOperatorOverUsb: usb.setOperator,
 }))
@@ -66,4 +67,15 @@ describe('OperatorKey', () => {
 
     expect(usb.setOperator).toHaveBeenCalledWith(current.pubHex)
   })
+})
+
+it('OperatorKey: a locked signer cannot say which operator it trusts, and is not called old', async () => {
+  const { device } = await import('../lib/device.svelte.js')
+  Object.assign(device, {
+    mode: 'serial', usbNetworkSupport: 'unknown', usbNetworkState: null, masters: [{ slot: 0, npub: 'npub1x', locked: true }],
+  })
+  render(OperatorKey)
+  expect(screen.getByText('The signer is locked. Unlock it on Home to see which operator it trusts.')).toBeTruthy()
+  expect(screen.queryByText(/firmware/i)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Set this browser as operator' })).toBeNull()
 })
