@@ -136,14 +136,16 @@ describe('OtaUpdate over USB, on a locked signer', () => {
     expect(document.querySelector('input[type=file]')).toBeTruthy()
   })
 
-  it('leaves the lock out of it behind a bridge, which unlocks the board itself', async () => {
+  it('takes no file for one behind heartwoodd either, until it is unlocked', async () => {
     Object.assign(device, { mode: 'http' })
     lock(true)
     render(OtaUpdate)
     await settled()
     await fireEvent.click(fileForm()!)
+    expect(text()).toContain('Your signer is locked, so it refuses a firmware file.')
+    lock(false)
+    await settled()
     expect(text()).toContain('Choose a firmware .bin file')
-    expect(text()).not.toContain('Your signer is locked')
   })
 })
 

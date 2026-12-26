@@ -7,7 +7,7 @@
     serialDerivePersona, serialRemovePersona, serialRenamePersona,
   } from '../lib/device.svelte.js'
   import { httpTransport } from '../lib/http.js'
-  import { signerLocked, unreadOverUsb } from '../lib/locked.js'
+  import { isLocked, unreadOverUsb } from '../lib/locked.js'
   import { identityKey } from '../lib/identity-key.js'
   import { identityName, localIdentityName, setIdentityName, IDENTITY_NAME_MAX } from '../lib/identity-names.svelte.js'
   import Provision from './Provision.svelte'
@@ -17,7 +17,7 @@
   import Nip05Card from './Nip05Card.svelte'
 
   // It lists its identities, and refuses any change to them.
-  const locked = $derived(signerLocked(device))
+  const locked = $derived(isLocked(device))
   const unread = $derived(device.mode === 'http' ? !device.identitiesRead : unreadOverUsb(device))
 
   const MODE_LABELS: Record<number, string> = {

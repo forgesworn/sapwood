@@ -8,7 +8,7 @@
   import {
     device, forgetSlotsUnless, mgmtCreateClient, mgmtNostrconnect, supportsPairingIdentity,
   } from '../lib/device.svelte.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { isLocked } from '../lib/locked.js'
   import { COMMON_KINDS, kindLabel, riskColour } from '../lib/kinds.js'
   import { nameError, canCreate, type ConnectStep } from '../lib/connect-flow.js'
   import { clampLabel, labelCounter } from '../lib/slot-label.js'
@@ -50,7 +50,7 @@
   let copied = $state(false)
 
   const overUsb = $derived(device.mode === 'serial')
-  const locked = $derived(signerLocked(device))
+  const locked = $derived(isLocked(device))
   // Which identity the new connection is ADDRESSED to — selectable on every
   // transport, personas included (D2): a persona row shares its owner's slot
   // table, so picking one keeps the owning master as the management target
