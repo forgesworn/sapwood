@@ -1,8 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
-import { device, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
+import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
@@ -62,6 +62,9 @@ vi.mock('../lib/device.svelte.js', async () => {
 
 const NPUB = nip19.npubEncode('a'.repeat(64))
 
+const summaryRow = (container: HTMLElement, title: string) =>
+  [...container.querySelectorAll('.section-row > summary')].find((s) => s.textContent?.startsWith(title))!
+
 beforeEach(() => {
   localStorage.clear()
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline in tests')))
@@ -101,10 +104,8 @@ describe('DevicePanel summary: the firmware row', () => {
   const running = (version: string, board = 'heltec-v4') => {
     ;(device as { relayStatus: unknown }).relayStatus = { version, board }
   }
-  const row = (container: HTMLElement) => [...container.querySelectorAll('.section-row > summary')]
-    .find((s) => s.textContent?.startsWith('Firmware'))!
   const state = (container: HTMLElement) => {
-    const el = row(container).querySelector('.section-row-state')!
+    const el = summaryRow(container, 'Firmware').querySelector('.section-row-state')!
     return [el.querySelector('.dot')!.className.match(/dot-(\w+)/)![1], el.textContent]
   }
   const bundle = (v4: string) => ({ ok: true, json: async () => ({ version: v4, boards: { 'heltec-v4': { version: v4 } } }) })
@@ -154,6 +155,74 @@ describe('DevicePanel summary: the firmware row', () => {
     expect(state(container)).toEqual(['unknown', 'Checking for updates (v0.18.0)'])
     answerThird(bundle('0.18.0'))
     await waitFor(() => expect(state(container)).toEqual(['ok', 'Up to date (v0.18.0)']))
+  })
+})
+
+describe('DevicePanel summary: the diagnostics row', () => {
+  const word = (container: HTMLElement) =>
+    summaryRow(container, 'Diagnostics').querySelector('.section-row-state')!.textContent
+  const show = (relayStatus: unknown, mode = 'relay') => {
+    ;(device as { mode: string }).mode = mode
+    ;(device as { relayStatus: unknown }).relayStatus = relayStatus
+    return render(DevicePanel).container
+  }
+  const nvs = (used: number) => ({ nvs: { used_entries: used, free_entries: 100 - used, total_entries: 100 } })
+  const NOT_SENT = 'The signer has not sent its restart, memory or storage readings.'
+
+  // The update panel asks the signer too, so an answer has to stand.
+  afterEach(() => { vi.mocked(getFirmwareVersion).mockReset().mockResolvedValue(null) })
+
+  it.each([
+    ['nothing', null],
+    ['only its version and board', { version: '0.18.0', board: 'heltec-v4' }],
+    ['only how long it has been up', { uptime_s: 60 }],
+    ['free memory without its largest block', { free_heap: 100_000 }],
+  ])('has no readings when the signer has sent %s', (_what, relayStatus) => {
+    const container = show(relayStatus)
+    expect(word(container)).toBe('No readings')
+    expect(container.textContent).toContain(NOT_SENT)
+  })
+
+  it('has no readings over a bridge, and says so', () => {
+    const container = show(null, 'http')
+    expect(word(container)).toBe('No readings')
+    expect(container.textContent).toContain('Sapwood gets no restart, memory or storage readings over a bridge.')
+  })
+
+  it.each([
+    ['a planned restart', { last_reset: 'software-restart' }],
+    ['memory in one piece', { free_heap: 100_000, largest_free_block: 80_000 }],
+    ['room in its storage', nvs(40)],
+  ])('is OK on %s alone', (_what, relayStatus) => {
+    const container = show(relayStatus)
+    expect(word(container)).toBe('OK')
+    expect(container.textContent).not.toContain(NOT_SENT)
+  })
+
+  it.each([
+    ['a crash', { last_reset: 'panic' }],
+    ['a restart to recover', { last_reset: 'software-restart', crashed_during: 'relay watchdog' }],
+    ['fragmented memory', { free_heap: 100_000, largest_free_block: 10_000 }],
+    ['a report trimmed for lack of memory', { truncated: true }],
+    ['storage filling up', nvs(85)],
+  ])('needs a look on %s', (_what, relayStatus) => {
+    expect(word(show(relayStatus))).toBe('Needs a look')
+  })
+
+  it('waits for the signer to answer over USB, and needs more than its version', async () => {
+    let answer!: (info: unknown) => void
+    vi.mocked(getFirmwareVersion).mockReturnValue(new Promise((resolve) => { answer = resolve as typeof answer }))
+    const container = show(null, 'serial')
+    expect(word(container)).toBe('No readings')
+    answer({ version: '0.18.0', board: 'heltec-v4', last_reset: 'power-on' })
+    await waitFor(() => expect(word(container)).toBe('OK'))
+  })
+
+  it('has no readings from older firmware that answers over USB without them', async () => {
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.13.0', board: 'heltec-v4' })
+    const container = show(null, 'serial')
+    await waitFor(() => expect(summaryRow(container, 'Firmware').textContent).toContain('v0.13.0'))
+    expect(word(container)).toBe('No readings')
   })
 })
 

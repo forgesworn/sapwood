@@ -115,6 +115,10 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 - **Firmware is "Up to date" only once that has been checked.** The Device page
   said so while it was still checking, and went on saying it when the check
   failed. It now says that it is checking, or that it could not check.
+- **Diagnostics is "OK" only when there is something to go on.** It said so
+  without a single reading, which is always the case over a bridge. It now says
+  "No readings", and "Needs a look" after the signer restarted itself to recover
+  or trimmed its report for lack of memory.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
