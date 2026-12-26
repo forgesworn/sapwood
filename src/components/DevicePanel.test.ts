@@ -284,6 +284,18 @@ describe('DevicePanel summary: the diagnostics row', () => {
   })
 })
 
+describe('DevicePanel boot PIN', () => {
+  it.each([
+    ['unlocked', false, 1],
+    ['locked, when the banner asks for the PIN and a new one is refused', true, 0],
+  ])('offers to set one on a signer that is %s', async (_how, locked, sections) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked, npub: NPUB }] })
+    const { container } = render(DevicePanel)
+    await fireEvent.click(summaryRow(container, 'After a power cut'))
+    expect(container.querySelectorAll('.boot-pin')).toHaveLength(sections)
+  })
+})
+
 describe('DevicePanel summary: locked signer with phones', () => {
   it('reports the firmware-known phone count, not the (unlisted) enumerated one', async () => {
     // Locked: UnlockPhones cannot authenticate to list phones, so its own

@@ -22,6 +22,7 @@ import {
   buildBackupImportRequest,
   buildVaultSet,
   buildVaultUnlock,
+  buildPinUnlock,
   slotListRefusal,
   buildConnSlotList,
 } from './frame.js'
@@ -377,6 +378,19 @@ describe('vault frames', () => {
   it('rejects keys that are not 32 bytes', () => {
     expect(() => buildVaultSet(new Uint8Array(31))).toThrow(/32 bytes/)
     expect(() => buildVaultUnlock(new Uint8Array(0))).toThrow(/32 bytes/)
+  })
+})
+
+describe('buildPinUnlock', () => {
+  it('carries the PIN as its digits', () => {
+    const frame = parseFrame(buildPinUnlock('04719'))
+    expect(frame.type).toBe(0x26)
+    expect([...frame.payload]).toEqual([0x30, 0x34, 0x37, 0x31, 0x39])
+  })
+
+  // Firmware before 0.18.0-beta.17 counts one of these as a wrong PIN.
+  it.each(['', '123', '123456789', '12a4', ' 1234', '1234\n', '١٢٣٤'])('refuses to build %j', (pin) => {
+    expect(() => buildPinUnlock(pin)).toThrow(/4 to 8 digits/)
   })
 })
 

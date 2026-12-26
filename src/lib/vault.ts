@@ -24,7 +24,7 @@ import { finalizeEvent } from 'nostr-tools/pure'
 import { getConversationKey, encrypt } from 'nostr-tools/nip44'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { SimplePool } from 'nostr-tools/pool'
-import { FrameType, buildProvisionList, buildVaultSet, buildVaultUnlock } from './frame.js'
+import { FrameType, buildPinUnlock, buildProvisionList, buildVaultSet, buildVaultUnlock, type Frame } from './frame.js'
 import type { SerialTransport } from './serial.js'
 
 /** Relay kind a locked signer announces on (ephemeral; relays never store it). */
@@ -222,6 +222,42 @@ export async function serialVaultUnlock(
     throw new Error('The signer needs the bridge session authenticated first. Try again.')
   }
   throw new Error(reason)
+}
+
+/**
+ * Unlock a locked signer over USB with its boot PIN. Sends it once: each PIN
+ * uses a try, and the fifth wrong one erases the signer without a reply. Needs
+ * no bridge session. Resolves once the signer is unlocked, and otherwise
+ * throws words that say whether a try was used, as far as anyone can tell.
+ */
+export async function serialPinUnlock(
+  transport: SerialTransport,
+  pin: string,
+  lockedSlots: number,
+): Promise<void> {
+  const request = buildPinUnlock(pin)
+  let resp: Frame
+  try {
+    resp = await transport.sendAndReceive(request, [FrameType.ACK, FrameType.NACK], vaultUnlockTimeoutMs(lockedSlots))
+  } catch {
+    throw new Error('The signer did not answer, so Sapwood cannot tell whether that PIN was right. Connect it again. If it comes back as a new signer, that was the fifth wrong PIN and it has been erased. If it is still locked, count that PIN as a wrong try.')
+  }
+  if (resp.type === FrameType.ACK) return
+  const reason = nackReason(resp.payload, '')
+  if (reason.startsWith('storage_full')) {
+    throw new Error("The signer's storage is full, so it could not record the try and did not check the PIN. That used no try.")
+  }
+  if (reason.startsWith('erase_failed')) {
+    throw new Error('That was the fifth wrong PIN, so the signer is erasing itself. It could not finish the first time and is trying again.')
+  }
+  // A signer that a phone has just unlocked refuses a PIN too, so ask it.
+  const sealed = await serialVaultLockedSlots(transport).catch(() => null)
+  if (sealed === 0) return
+  if (sealed === null) {
+    throw new Error('The signer gave no clear answer, so that PIN may have used a try. Read its screen before you try another.')
+  }
+  if (reason) throw new Error(`The signer refused the PIN: ${reason}.`)
+  throw new Error("That PIN is wrong. The signer's screen shows how many tries are left. At “1 left”, the next wrong PIN erases it: do not guess unless you have its recovery words.")
 }
 
 // --- WiFi-standalone (relay) paths ---

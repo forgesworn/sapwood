@@ -17,6 +17,7 @@ import {
   normaliseVaultKeyHex,
   parseVaultAnnouncement,
   removeVaultKey,
+  serialPinUnlock,
   serialVaultLockedSlots,
   serialVaultSet,
   serialVaultUnlock,
@@ -225,6 +226,89 @@ describe('serialVaultUnlock', () => {
   it('surfaces unknown NACK reasons as-is', async () => {
     const { transport } = fakeTransport(nack('busy'))
     await expect(serialVaultUnlock(transport as never, KEY)).rejects.toThrow('busy')
+  })
+})
+
+describe('serialPinUnlock', () => {
+  const list = (locked: boolean): Frame => ({
+    type: FrameType.PROVISION_LIST_RESPONSE,
+    payload: new TextEncoder().encode(JSON.stringify([{ slot: 0, label: 'a', npub: 'x', ...(locked ? { locked } : {}) }])),
+  })
+  /** Answers each request in turn; an Error stands for no answer. */
+  function script(...replies: (Frame | Error)[]) {
+    const sent: { type: number; payload: Uint8Array; timeout: number; retry: unknown }[] = []
+    return {
+      sent,
+      transport: {
+        sendAndReceive: async (bytes: Uint8Array, _types: number[], timeout: number, retry?: unknown) => {
+          sent.push({ ...parseFrame(bytes), timeout, retry })
+          const reply = replies.shift()
+          if (!reply || reply instanceof Error) throw reply ?? new Error('nothing left to answer')
+          return reply
+        },
+      } as never,
+    }
+  }
+  const pins = (sent: { type: number }[]) => sent.filter((f) => f.type === FrameType.PIN_UNLOCK).length
+
+  it('sends the PIN once, never to be sent again, and waits as long as for a vault key', async () => {
+    const { transport, sent } = script(ack())
+    await serialPinUnlock(transport, '4719', 3)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ type: FrameType.PIN_UNLOCK, timeout: vaultUnlockTimeoutMs(3), retry: undefined })
+    expect(new TextDecoder().decode(sent[0]!.payload)).toBe('4719')
+  })
+
+  it('sends nothing for a PIN the signer could not hold', async () => {
+    const { transport, sent } = script(ack())
+    await expect(serialPinUnlock(transport, '471', 1)).rejects.toThrow(/4 to 8 digits/)
+    expect(sent).toHaveLength(0)
+  })
+
+  it('says a refused PIN was wrong, and where to read the tries left', async () => {
+    const { transport, sent } = script(nack(''), list(true))
+    await expect(serialPinUnlock(transport, '4719', 1)).rejects.toThrow(/wrong.*screen/i)
+    expect(pins(sent)).toBe(1)
+  })
+
+  // A phone can unlock it while the PIN waits its turn, and an unlocked signer refuses a PIN.
+  it.each(['', 'unknown frame'])('takes a refusal (%j) from a signer that is no longer locked as unlocked', async (reason) => {
+    const { transport, sent } = script(nack(reason), list(false))
+    await expect(serialPinUnlock(transport, '4719', 1)).resolves.toBeUndefined()
+    expect(pins(sent)).toBe(1)
+  })
+
+  it.each([
+    ['does not answer', new Error('No response from the device.')],
+    ['does not say', nack('')],
+  ])('does not call the PIN wrong when the signer %s afterwards', async (_how, after) => {
+    const { transport } = script(nack(''), after)
+    const failed = serialPinUnlock(transport, '4719', 1)
+    await expect(failed).rejects.toThrow(/may have used a try/)
+    await expect(failed).rejects.not.toThrow(/wrong/i)
+  })
+
+  it('says no try was used when the signer could not count it', async () => {
+    const { transport, sent } = script(nack('storage_full: the PIN was not tried'))
+    await expect(serialPinUnlock(transport, '4719', 1)).rejects.toThrow(/storage is full.*used no try/i)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('says the signer is erasing itself when it reports trouble doing so', async () => {
+    const { transport } = script(nack('erase_failed'))
+    await expect(serialPinUnlock(transport, '4719', 1)).rejects.toThrow(/erasing itself/)
+  })
+
+  it('passes on a refusal it does not know', async () => {
+    const { transport } = script(nack('radio busy'), list(true))
+    await expect(serialPinUnlock(transport, '4719', 1)).rejects.toThrow(/radio busy/)
+  })
+
+  // The fifth wrong PIN gets no reply: the signer erases itself and restarts.
+  it.each(['Disconnected', 'No response from the device.'])('explains no answer (%s), and does not send it again', async (message) => {
+    const { transport, sent } = script(new Error(message))
+    await expect(serialPinUnlock(transport, '4719', 1)).rejects.toThrow(/did not answer.*erased.*still locked/i)
+    expect(sent).toHaveLength(1)
   })
 })
 

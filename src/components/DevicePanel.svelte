@@ -953,55 +953,57 @@
               {/if}
               {#if vaultStatus}<p class="hint-sm status">{vaultStatus}</p>{/if}
 
-              <details class="disclosure boot-pin">
-                <summary>Boot PIN</summary>
-                <p class="warn-text">After any restart, a signer with a boot PIN stays locked until
-                  someone types the PIN over the USB cable. Signing and remote management stop, and
-                  it refuses remote network changes. For a signer you leave running elsewhere, use a
-                  vault key with phone unlock instead.</p>
-                <div class="field">
-                  <label class="field-label" for="boot-pin-input">Boot PIN</label>
-                  <div class="inline-form">
-                    <div class="pw-wrap">
-                      <input
-                        id="boot-pin-input"
-                        type={showPin ? 'text' : 'password'}
-                        class="field-input"
-                        inputmode="numeric"
-                        autocomplete="off"
-                        bind:value={pinValue}
-                        oninput={() => { clearPinAck = false; clearPinConfirming = false }}
-                        placeholder="4 to 8 digits"
-                        maxlength="8"
-                        disabled={pinPending}
-                      />
-                      <PasswordReveal bind:shown={showPin} disabled={pinPending} />
+              {#if !vaultLocked}
+                <details class="disclosure boot-pin">
+                  <summary>Boot PIN</summary>
+                  <p class="warn-text">After any restart, a signer with a boot PIN stays locked until
+                    someone types the PIN over the USB cable. Signing and remote management stop, and
+                    it refuses remote network changes. For a signer you leave running elsewhere, use a
+                    vault key with phone unlock instead.</p>
+                  <div class="field">
+                    <label class="field-label" for="boot-pin-input">Boot PIN</label>
+                    <div class="inline-form">
+                      <div class="pw-wrap">
+                        <input
+                          id="boot-pin-input"
+                          type={showPin ? 'text' : 'password'}
+                          class="field-input"
+                          inputmode="numeric"
+                          autocomplete="off"
+                          bind:value={pinValue}
+                          oninput={() => { clearPinAck = false; clearPinConfirming = false }}
+                          placeholder="4 to 8 digits"
+                          maxlength="8"
+                          disabled={pinPending}
+                        />
+                        <PasswordReveal bind:shown={showPin} disabled={pinPending} />
+                      </div>
+                      <button class="btn btn-secondary" disabled={pinPending || !pinValid} onclick={handleSetPin}>
+                        {pinPending ? 'Waiting…' : 'Set PIN'}
+                      </button>
+                      <button class="btn btn-ghost btn-sm" disabled={pinPending || !!pinValue}
+                        onclick={() => { clearPinConfirming = true; clearPinAck = false }}>
+                        Clear PIN
+                      </button>
                     </div>
-                    <button class="btn btn-secondary" disabled={pinPending || !pinValid} onclick={handleSetPin}>
-                      {pinPending ? 'Waiting…' : 'Set PIN'}
-                    </button>
-                    <button class="btn btn-ghost btn-sm" disabled={pinPending || !!pinValue}
-                      onclick={() => { clearPinConfirming = true; clearPinAck = false }}>
-                      Clear PIN
-                    </button>
+                    <p class="field-hint">4 to 8 digits</p>
                   </div>
-                  <p class="field-hint">4 to 8 digits</p>
-                </div>
-                {#if clearPinConfirming}
-                  <label class="hint-sm ack">
-                    <input type="checkbox" bind:checked={clearPinAck} disabled={pinPending} />
-                    Clearing a PIN turns encryption off and stops every phone unlocking it. {NO_ENCRYPTION_RISK}
-                  </label>
-                  <div class="inline-form">
-                    <button class="btn btn-danger btn-sm" disabled={pinPending || !clearPinAck} onclick={handleSetPin}>
-                      {pinPending ? 'Waiting…' : 'Clear the PIN'}
-                    </button>
-                    <button class="btn btn-ghost btn-sm" disabled={pinPending}
-                      onclick={() => { clearPinConfirming = false; clearPinAck = false }}>Cancel</button>
-                  </div>
-                {/if}
-                {#if pinStatus}<p class="hint-sm status">{pinStatus}</p>{/if}
-              </details>
+                  {#if clearPinConfirming}
+                    <label class="hint-sm ack">
+                      <input type="checkbox" bind:checked={clearPinAck} disabled={pinPending} />
+                      Clearing a PIN turns encryption off and stops every phone unlocking it. {NO_ENCRYPTION_RISK}
+                    </label>
+                    <div class="inline-form">
+                      <button class="btn btn-danger btn-sm" disabled={pinPending || !clearPinAck} onclick={handleSetPin}>
+                        {pinPending ? 'Waiting…' : 'Clear the PIN'}
+                      </button>
+                      <button class="btn btn-ghost btn-sm" disabled={pinPending}
+                        onclick={() => { clearPinConfirming = false; clearPinAck = false }}>Cancel</button>
+                    </div>
+                  {/if}
+                  {#if pinStatus}<p class="hint-sm status">{pinStatus}</p>{/if}
+                </details>
+              {/if}
             {/if}
           </div>
         </div>
