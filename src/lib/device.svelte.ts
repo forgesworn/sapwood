@@ -1546,6 +1546,19 @@ async function walkRelayClients(
   }, limit)
 }
 
+/** One identity's whole app list. A board that advertises paging is walked page
+ *  by page, and nothing is returned unless every page arrived; any other board
+ *  gets the request it always did. */
+async function listRelayClients(
+  transport: RelayTransport, target: string | undefined, stillCurrent: () => boolean,
+): Promise<Array<Record<string, unknown>>> {
+  if (relaySupportsPagedList()) {
+    return await walkRelayClients(transport, target, stillCurrent) as Array<Record<string, unknown>>
+  }
+  const res = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, target).catch(failRelayList)
+  return (res.clients as Array<Record<string, unknown>>) ?? []
+}
+
 function relayLimitForWalk(): number | undefined {
   return device.relayStatus?.max_client_slots
 }
@@ -1559,6 +1572,14 @@ function resetRelayRefreshGuard(): void {
 
 function invalidateRelayAuthorityReads(): void {
   relayAuthorityEpoch += 1
+}
+
+/** Read everything again after a change. A refresh already under way may have
+ *  read the apps before it was made, so drop that one. */
+async function relayRefreshAfterChange(): Promise<void> {
+  invalidateRelayAuthorityReads()
+  relayRefreshing = false
+  await relayRefresh()
 }
 
 function relayRefreshIsCurrent(
@@ -1650,20 +1671,11 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
         }
       }
     } catch { /* older firmware — keep the status-derived single master */ }
-    // A board that advertises paging is walked page by page, and nothing is
-    // kept unless every page arrived; any other board gets the request it
-    // always did.
-    let clients: Array<Record<string, unknown>>
     listed = device.selectedSlot
-    if (relaySupportsPagedList()) {
-      clients = await walkRelayClients(
-        current, relayMgmtTarget(),
-        () => relayRefreshIsCurrent(current, generation, authorityEpoch),
-      ) as Array<Record<string, unknown>>
-    } else {
-      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget()).catch(failRelayList)
-      clients = (res.clients as Array<Record<string, unknown>>) ?? []
-    }
+    const clients = await listRelayClients(
+      current, relayMgmtTarget(),
+      () => relayRefreshIsCurrent(current, generation, authorityEpoch),
+    )
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
     // Another identity was chosen meanwhile: this list is not its list.
     if (device.selectedSlot !== listed) return
@@ -2036,10 +2048,10 @@ export async function relayCreateClient(
       }
       catch { /* do not expose the credential when cleanup cannot be confirmed */ }
     }
-    await relayRefresh()
+    await relayRefreshAfterChange()
     throw new Error('The signer did not confirm the exact app policy and slot credential, so the connection was not exposed.')
   }
-  await relayRefresh()
+  await relayRefreshAfterChange()
   notePairingBackupStale()
   const uri = String(res.bunker_uri ?? '')
   return {
@@ -2071,7 +2083,7 @@ async function rethrowAfterManagementConflict(error: unknown): Promise<never> {
     // An index-sensitive action must not be offered against the stale slot list:
     // another manager may have revoked and reused that numeric slot. Refresh
     // before returning control to the UI; the operation itself is never retried.
-    await relayRefresh()
+    await relayRefreshAfterChange()
   }
   throw error
 }
@@ -2088,7 +2100,7 @@ export async function relayApproveSigning(slotIndex: number, expectedFingerprint
   } catch (error) {
     return rethrowAfterManagementConflict(error)
   }
-  await relayRefresh()
+  await relayRefreshAfterChange()
   notePairingBackupStale()
 }
 
@@ -2184,7 +2196,7 @@ export async function relayRevokeClient(
     }
     saved = false
   }
-  await relayRefresh()
+  await relayRefreshAfterChange()
   notePairingBackupStale()
   return saved
 }
@@ -2226,7 +2238,7 @@ export async function relayUpdateClient(
     }
     saved = false
   }
-  await relayRefresh()
+  await relayRefreshAfterChange()
   notePairingBackupStale()
   return saved
 }
@@ -2239,7 +2251,7 @@ export async function relayUpdateClient(
 export async function relaySetLogQuiet(quiet: boolean): Promise<void> {
   if (!relayTransport) throw new Error('not connected over relay')
   await relayTransport.request('set_log_level', { quiet }, MGMT_WRITE_TIMEOUT_MS)
-  await relayRefresh()
+  await relayRefreshAfterChange()
 }
 
 // --- Screen orientation ---
@@ -2267,7 +2279,7 @@ export async function setDisplayFlip(flip: boolean): Promise<boolean> {
   if (device.mode === 'relay') {
     if (!relayTransport) throw new Error('not connected over relay')
     await relayTransport.request('set_display_flip', { flip }, MGMT_WRITE_TIMEOUT_MS)
-    await relayRefresh()
+    await relayRefreshAfterChange()
     return flip
   }
   if (device.mode !== 'serial') throw new Error('Connect to the signer first.')
@@ -4840,10 +4852,10 @@ export async function mgmtNostrconnect(params: {
       }
       catch { /* fail closed in the UI even if cleanup cannot be confirmed */ }
     }
-    await relayRefresh()
+    await relayRefreshAfterChange()
     throw new Error('The signer did not confirm the app’s exact requested permissions and slot credential, so pairing was revoked.')
   }
-  await relayRefresh()
+  await relayRefreshAfterChange()
   notePairingBackupStale()
   return {
     slot_index: slotIndex,
@@ -4897,7 +4909,7 @@ async function reissueClientUri(slotIndex: number, expectedFingerprint?: string)
     if (Number(res.slot_index) !== slotIndex
       || typeof res.secret_fingerprint !== 'string'
       || res.secret_fingerprint.toLowerCase() !== fingerprint) {
-      await relayRefresh()
+      await relayRefreshAfterChange()
       throw new Error('The signer did not reissue the expected app credential; the link was not shown.')
     }
     const uri = String(res.bunker_uri ?? '')
@@ -4992,8 +5004,16 @@ export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate,
  * WiFi, so the read-back is what tells the owner the truth.
  */
 export async function mgmtSetAwayApproval(slotIndex: number, on: boolean, expectedFingerprint?: string): Promise<void> {
+  // Slots are numbered per identity, and the owner may choose another meanwhile.
+  const generation = device.connectionGeneration
+  const master = device.selectedSlot
+  const transport = relayTransport
+  const target = relayMgmtTarget()
   await mgmtUpdateClient(slotIndex, { escalate: on }, expectedFingerprint)
-  const slots = device.mode === 'serial' ? await serialFetchSlots(device.selectedSlot) : device.slots
+  assertSameConnection(generation)
+  const slots = device.mode === 'serial' ? await serialFetchSlots(master)
+    : device.selectedSlot === master || !transport ? device.slots
+    : await listRelayClients(transport, target, () => device.connectionGeneration === generation)
   const slot = slots.find((s) => s.slot_index === slotIndex)
   if (!slot || Boolean(slot.escalate) !== on) throw new Error(awayApprovalNotApplied(on, device.mode))
 }
@@ -5047,7 +5067,7 @@ export async function mgmtWithdrawConsent(snapshot: ConnectSlot, client?: string
   }
   if (!contextCurrent()) throw new Error('Withdrawal sent; connection changed before verification. Refresh the signer.')
   if (mode === 'serial') await serialFetchSlots(master)
-  else await relayRefresh()
+  else await relayRefreshAfterChange()
   if (!contextCurrent()) throw new Error('Withdrawal sent; reconnect to check the signer')
   notePairingBackupStale()
 }
