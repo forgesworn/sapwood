@@ -89,6 +89,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   meant to try WiFi next. It now does, and says why. If Sapwood knows several WiFi
   signers it cannot tell which one is on the cable, so the button offers the last
   one you used.
+- **App details no longer disappear between phone and desktop widths.** On an
+  upright tablet, a phone held sideways or in a narrow window, the buttons on
+  Home's app cards left no room for the app's name and details, and could cover
+  them. They now sit below, as on an upright phone. The Apps page does the same
+  in a narrow window, and "Set up a new device" no longer runs off the edge of
+  the connect screen.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
