@@ -5,18 +5,17 @@ Sapwood is served two ways. Both build the same static SPA:
 | Target | URL | How |
 |--------|-----|-----|
 | GitHub Pages | `forgesworn.github.io/sapwood/` | `.github/workflows/deploy.yml` |
-| Hetzner "routing" box | `sapwood.forgesworn.dev` | `.github/workflows/deploy-hetzner.yml` + this dir |
+| Hetzner box | `sapwood.forgesworn.dev` | `.github/workflows/deploy-hetzner.yml` + this dir |
 
 The custom domain is canonical. HTTPS is **required** — the flasher uses Web Serial,
 which only works in a secure context. Caddy issues the cert automatically.
 
 ## Box
 
-Shared multi-tenant host `stall` (`62.238.98.53`, Debian 12) — also runs
-Phoenixd (Lightning) and trotters routing. **Every change here is additive: never
-touch another tenant's dir, unit, or Caddy vhost.** Caddy is systemd and imports
-`/etc/caddy/conf.d/*.Caddyfile`. Access: `ssh stall` (the local SSH config pins
-the host, deploy user, and identity).
+Shared multi-tenant host `stall` (`62.238.98.53`, Debian 12). **Every change here
+is additive: never touch another tenant's dir, unit, or Caddy vhost.** Caddy is
+systemd and imports `/etc/caddy/conf.d/*.Caddyfile`. Access: `ssh stall` (the
+local SSH config pins the host, deploy user, and identity).
 
 ## One-time setup (by hand)
 

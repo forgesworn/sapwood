@@ -64,6 +64,6 @@ describe('nip05Identifier', () => {
   })
 
   it('collapses the root name to just the domain', () => {
-    expect(nip05Identifier('_', 'trotters.cc')).toBe('trotters.cc')
+    expect(nip05Identifier('_', 'example.test')).toBe('example.test')
   })
 })
