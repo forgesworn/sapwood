@@ -29,7 +29,7 @@ UI copy says "apps" and "identities"; code and the wire protocol keep the frame/
 | `npm run check:cli` | Type-check the CLI (tsc) |
 | `npm run sync:firmware` | Sync bundled firmware assets |
 
-CI (`.github/workflows/ci.yml`) also runs an identity guard (no commit or tracked content may name the banned check-in identity) and an `npm audit` gate on production dependencies.
+CI (`.github/workflows/ci.yml`) also runs an identity guard (no tracked file, author or committer may carry the word in the `IDENTITY_GUARD_WORD` secret) and an `npm audit` gate on production dependencies.
 
 ## Architecture
 
@@ -166,7 +166,7 @@ BLE connectivity planned for portable mode (child key only, short range). Additi
 
 - Do not change the frame wire format unilaterally; it must be mirrored in `heartwood-common/src/frame.rs` and verified with tests on both sides.
 - `POLICY_LIST_REQUEST`/`POLICY_LIST_RESPONSE`/`POLICY_REVOKE`/`POLICY_UPDATE` (0x27-0x2A) are declared but unimplemented in firmware; use the `CONNSLOT_*` frames for app permissions instead.
-- The check-in identity is enforced by `.githooks/pre-commit` and a server-side CI gate (`identity-guard` in `.github/workflows/ci.yml`); commits must not be authored or committed under the banned identity, and tracked content must not name it.
+- CI's `identity-guard` job fails if a tracked file, or who authored or committed a commit, carries the word in the `IDENTITY_GUARD_WORD` repository secret. Its log says where, not what. Never write that word in a file, commit, issue or pull request. The hooks in `.githooks` only hand over to the developer's own global hooks.
 - USB management is tied to one browser or bridge: the bridge secret in `localStorage` (`heartwood.bridgeSecret`). A different browser gets `SESSION_ACK 0x01`, and `replaceUsbPairing` (UI: `UsbHandover.svelte`) moves management with `SET_BRIDGE_SECRET`, which the firmware accepts after a button hold and refuses while locked or while a bridge is authenticated. The operator key only covers WiFi management. Writing a bridge secret from this browser must also store it here (`adoptUsbPairing`), or the browser locks itself out. An owner can require the operator key for the move (Device › After a power cut, firmware with `usb_move_v1`); `replaceUsbPairing` then signs `USB_MOVE` with the stored operator matching the signer's.
 - A static host answering an unknown bridge path with the SPA's own `index.html` (HTML 200) must not be mistaken for a real bridge reply; `src/lib/bridge-probe.ts` guards this.
 - Any USB frame that raises a card on the signer must run inside `whileAwaitingHold(holdPrompt(card), …)` (`src/lib/device.svelte.ts`, wording in `src/lib/button-prompt.ts`), so the owner is told to hold the button. Cards stay up 30 to 45 s and need a 2-second hold; a short press refuses. `CONNSLOT_UPDATE` raises one, so creating an app over USB does too. Keep the request timeout longer than the card.
