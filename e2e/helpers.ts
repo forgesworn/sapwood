@@ -2,10 +2,11 @@ import type { Page } from '@playwright/test'
 
 /**
  * Make Web Serial appear present and inject a fake flash backend, so the whole
- * flasher flow runs in a real browser with no hardware. Call before page.goto.
+ * flasher flow runs in a real browser with no hardware. `chip` is the one on
+ * the port, as esptool-js names it. Call before page.goto.
  */
-export async function installFakeFlasher(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+export async function installFakeFlasher(page: Page, chip = 'ESP32-S3'): Promise<void> {
+  await page.addInitScript((chip) => {
     Object.defineProperty(navigator, 'serial', { value: {}, configurable: true })
     ;(window as unknown as { __sapwoodFlashBackend: unknown }).__sapwoodFlashBackend = {
       hasWebSerial: () => true,
@@ -21,7 +22,7 @@ export async function installFakeFlasher(page: Page): Promise<void> {
         return res.json()
       },
       openSession: async () => ({
-        detectChip: async () => 'ESP32-S3 (fake)',
+        detectChip: async () => ({ name: chip, description: `${chip} (fake)` }),
         eraseFlash: async () => {},
         writeFlash: async (
           regions: unknown[],
@@ -56,7 +57,7 @@ export async function installFakeFlasher(page: Page): Promise<void> {
         close: async () => {},
       }),
     }
-  })
+  }, chip)
 }
 
 /**

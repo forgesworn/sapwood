@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
 import Flasher from './Flasher.svelte'
-import { flashDevice } from './lib/flasher.js'
+import { flashDevice, BOARDS, WrongChipError } from './lib/flasher.js'
 
 // Mock only the flash itself; keep BOARDS real so the board step renders.
 vi.mock('./lib/flasher.js', async (importOriginal) => {
@@ -73,6 +73,29 @@ describe('Flasher — happy path', () => {
     expect(cfg.password).toBe('hunter2hunter2')
     expect(cfg.op_mgmt).toMatch(/^[0-9a-f]{64}$/)
     expect(handlers?.writeConfig).toBe(true)
+  })
+
+  it.each<[string, () => Error, string, boolean]>([
+    ['the wrong chip', () => new WrongChipError('ESP32-C6', BOARDS[0]), 'That port has an ESP32-C6 chip', false],
+    ['a port that will not open', () => new Error('Failed to open serial port.'), 'Failed to open serial port.', true],
+  ])('says what stopped it, with cable advice only where that can help: %s', async (_what, error, says, cableAdvice) => {
+    mockFlash.mockRejectedValueOnce(error())
+    const { container } = render(Flasher)
+    await fireEvent.click(screen.getByText('Start'))
+    await fireEvent.click(screen.getByText('Heltec WiFi LoRa 32 V4'))
+    await fireEvent.click(screen.getByText('Next'))
+    await fireEvent.input(container.querySelectorAll('input')[0], { target: { value: 'home-wifi' } })
+    await fireEvent.click(screen.getByText('Next'))
+    await fireEvent.click(screen.getByText('Flash'))
+    expect(await screen.findByText('Something went wrong')).toBeTruthy()
+    expect(container.textContent).toContain(says)
+    expect(!!screen.queryByText(/the cable carries data/)).toBe(cableAdvice)
+
+    // The way back to the board choice.
+    await fireEvent.click(screen.getByText('Try again'))
+    await fireEvent.click(screen.getByText('Back'))
+    await fireEvent.click(screen.getByText('Back'))
+    expect(screen.getByText('Which device do you have?')).toBeTruthy()
   })
 
   it('reveals and re-hides the wifi password via the eye toggle', async () => {
