@@ -125,11 +125,15 @@ import {
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, removeIdentity,
+  sendVaultKeyOverRelay, cancelVaultReconnect,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
 import { RelayTransport } from './relay-transport.js'
-import { VaultAnnouncementWatcher } from './vault.js'
+import { storeVaultKey, VaultAnnouncementWatcher } from './vault.js'
+import { SimplePool } from 'nostr-tools/pool'
+import { decrypt, getConversationKey } from 'nostr-tools/nip44'
+import { hexToBytes } from '@noble/hashes/utils.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { usbMoveDigest, usbMoveSettingDigest } from './usb-move.js'
 import { joinedSsid } from './joined-network.js'
@@ -4100,6 +4104,37 @@ describe('one connection at a time', () => {
     } finally {
       vi.useRealTimers()
       for (const spy of [watch, stop, dial]) spy.mockRestore()
+    }
+  })
+})
+
+describe('unlocking a signer over WiFi', () => {
+  it('answers as the operator that the signer trusts, not as the browser\'s main one', async () => {
+    const { pubHex } = freshMaster()
+    const [vaultKey, unlockSk] = ['c'.repeat(64), '5'.repeat(64)] as const
+    const trusted = importOperator('3'.repeat(64))
+    const main = importOperator('4'.repeat(64))
+    expect(getOrCreateOperator().pubHex).toBe(main.pubHex)
+    storeVaultKey(pubHex, vaultKey)
+
+    // Locked, it answers no key at all. It asks its operator on the relays instead.
+    const dial = vi.spyOn(RelayTransport.prototype, 'connect').mockRejectedValue(new Error('timed out'))
+    const listen = vi.spyOn(SimplePool.prototype, 'subscribe').mockReturnValue({ close() {} })
+    const publish = vi.spyOn(SimplePool.prototype, 'publish').mockReturnValue([Promise.resolve('ok')])
+    try {
+      await expect(connectRelay(pubHex, ['wss://r.example'])).rejects.toThrow('timed out')
+      listen.mock.calls[0]![2].onevent!({
+        id: '', sig: '', kind: 24135, created_at: 1, pubkey: pubHexFromSecret(unlockSk)!,
+        content: '{"status":"locked"}', tags: [['p', trusted.pubHex]],
+      })
+      await sendVaultKeyOverRelay()
+      const [, sent] = publish.mock.calls[0]!
+      expect(sent.pubkey).toBe(trusted.pubHex)
+      expect(decrypt(sent.content, getConversationKey(hexToBytes(unlockSk), trusted.pubHex))).toBe(vaultKey)
+    } finally {
+      cancelVaultReconnect()
+      await disconnect()
+      for (const spy of [dial, listen, publish]) spy.mockRestore()
     }
   })
 })

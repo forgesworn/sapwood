@@ -5,6 +5,7 @@ import { nip19 } from 'nostr-tools'
 import Home from './Home.svelte'
 import { device, connectRelay, getFirmwareVersion, reconnectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
 import { rememberDevice, setDeviceLabel } from '../lib/known-devices.js'
+import { importOperatorMnemonic, peekOperatorPubHex } from '../lib/op-mgmt.js'
 import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
 import { copyText } from '../lib/clipboard.js'
 
@@ -276,6 +277,42 @@ describe('Home', () => {
     expect(vi.mocked(mgmtRevokeClient)).not.toHaveBeenCalled()
     await fireEvent.click(screen.getByText('Yes, disconnect'))
     expect(vi.mocked(mgmtRevokeClient)).toHaveBeenCalledWith(2, FINGERPRINT)
+  })
+
+  describe('with two operator keys in this browser', () => {
+    const WORDS = ['abandon '.repeat(11) + 'about', 'legal winner thank year wave sausage worth useful legal winner thank yellow']
+    const signer = device as unknown as Record<string, unknown>
+    const shown = () => [...document.querySelectorAll('.backup-words li')].map((li) => li.lastChild?.textContent).join(' ')
+    let trusted = ''
+    beforeEach(() => {
+      trusted = importOperatorMnemonic(WORDS[0]!).pubHex
+      importOperatorMnemonic(WORDS[1]!) // the main one
+    })
+    afterEach(() => { Object.assign(signer, { mode: 'relay', operatorPub: '', relayStatus: null, usbNetworkSupport: 'unknown', usbNetworkState: null }) })
+
+    it.each([
+      ['WiFi', () => ({ mode: 'relay', relayStatus: {}, operatorPub: trusted })],
+      ['USB', () => ({ mode: 'serial', usbNetworkSupport: 'supported', usbNetworkState: { configured: true, op_mgmt: trusted } })],
+    ])('shows the words of the one that a signer on %s trusts', async (_, connection) => {
+      Object.assign(signer, connection())
+      render(Home)
+      await fireEvent.click(screen.getByText('Show my recovery phrase'))
+      expect(shown()).toBe(WORDS[0]!.trim())
+      await fireEvent.click(screen.getByText("I've written it down"))
+      expect(screen.queryByText('Back up your operator key')).toBeNull()
+
+      // The other one is still to be written down, for a signer that trusts it.
+      Object.assign(signer, { mode: 'relay', relayStatus: {}, operatorPub: peekOperatorPubHex() })
+      await tick()
+      await fireEvent.click(screen.getByText('Show my recovery phrase'))
+      expect(shown()).toBe(WORDS[1])
+    })
+
+    it('asks for no backup of a key that this signer does not trust', () => {
+      Object.assign(signer, { mode: 'serial', usbNetworkSupport: 'supported', usbNetworkState: { configured: true, op_mgmt: 'f'.repeat(64) } })
+      render(Home)
+      expect(screen.queryByText('Back up your operator key')).toBeNull()
+    })
   })
 
   it('nudges an operator-key backup until confirmed, then stays quiet', async () => {

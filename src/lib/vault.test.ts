@@ -324,12 +324,13 @@ describe('vault announcements (kind 24135)', () => {
   })
 
   it('watcher routes valid announcements and ignores the rest', () => {
-    const seen: string[] = []
-    const events: { pubkey: string; content: string }[] = []
+    const seen: string[][] = []
+    const [operator, another] = [OPERATOR_SK, '2'.repeat(64)].map((sk) => getPublicKey(hexToBytes(sk))) as [string, string]
+    const events: { pubkey: string; content: string; tags: string[][] }[] = []
     const pool = {
-      subscribe: (_relays: string[], filter: Record<string, unknown>, params: { onevent: (ev: { pubkey: string; content: string }) => void }) => {
+      subscribe: (_relays: string[], filter: Record<string, unknown>, params: { onevent: (ev: (typeof events)[number]) => void }) => {
         expect(filter.kinds).toEqual([VAULT_ANNOUNCE_KIND])
-        expect(filter['#p']).toEqual([getPublicKey(hexToBytes(OPERATOR_SK))])
+        expect(filter['#p']).toEqual([operator, another])
         for (const ev of events) params.onevent(ev)
         return { close: () => {} }
       },
@@ -338,17 +339,20 @@ describe('vault announcements (kind 24135)', () => {
     }
     const watcher = new VaultAnnouncementWatcher(
       ['wss://relay.example'],
-      getPublicKey(hexToBytes(OPERATOR_SK)),
-      (pub) => seen.push(pub),
+      [operator, another],
+      (...announced) => seen.push(announced),
       pool,
     )
+    const tags = [['p', another]]
     events.push(
-      { pubkey: 'junk', content: '{"status":"locked"}' },
-      { pubkey: UNLOCK_PUB, content: '{"status":"locked"}' },
-      { pubkey: UNLOCK_PUB, content: '{"status":"other"}' },
+      { pubkey: 'junk', content: '{"status":"locked"}', tags },
+      { pubkey: UNLOCK_PUB, content: '{"status":"locked"}', tags },
+      { pubkey: UNLOCK_PUB, content: '{"status":"other"}', tags },
+      { pubkey: UNLOCK_PUB, content: '{"status":"locked"}', tags: [['p', DEVICE]] },
     )
     watcher.start()
-    expect(seen).toEqual([UNLOCK_PUB])
+    // The signer heeds only the operator it asked, so which one matters.
+    expect(seen).toEqual([[UNLOCK_PUB, another]])
     watcher.close()
   })
 })

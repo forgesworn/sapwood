@@ -351,7 +351,7 @@ export const device = $state({
    *  `unlockPub` is the announcement's one-time author pubkey — the NIP-44
    *  delivery target. Re-announced roughly every 60s while locked, so
    *  `lastSeen` going stale means the signer unlocked (or went quiet). */
-  vaultUnlockRequest: null as { unlockPub: string; lastSeen: number } | null,
+  vaultUnlockRequest: null as { unlockPub: string; operatorPub: string; lastSeen: number } | null,
   /** Relay: the signer we tried to reach and could not, because it is locked.
    *  A locked signer never completes the management handshake, so `mode`
    *  stays 'none' and nothing else remembers who we were dialling; the unlock
@@ -1275,8 +1275,8 @@ function stopVaultWatcher(): void {
 function startVaultWatcher(relays: string[], operatorPubHex: string | string[]): void {
   stopVaultWatcher()
   try {
-    vaultWatcher = new VaultAnnouncementWatcher(relays, operatorPubHex, (unlockPub) => {
-      device.vaultUnlockRequest = { unlockPub, lastSeen: Date.now() }
+    vaultWatcher = new VaultAnnouncementWatcher(relays, operatorPubHex, (unlockPub, operatorPub) => {
+      device.vaultUnlockRequest = { unlockPub, operatorPub, lastSeen: Date.now() }
     })
     vaultWatcher.start()
   } catch { /* watching is best-effort; management still works without it */ }
@@ -1284,7 +1284,7 @@ function startVaultWatcher(relays: string[], operatorPubHex: string | string[]):
 
 /**
  * Deliver the vault key to a locked WiFi signer that is asking for it (kind
- * 24136), NIP-44-encrypted from the session operator key to the announced
+ * 24136), NIP-44-encrypted from the operator key it asked to the announced
  * one-time unlock pubkey. Never automatic — the caller is a manual tap. Uses
  * the stored key for this device unless one is pasted in. Clears the pending
  * request and kicks a status refresh so the UI recovers as soon as the signer
@@ -1300,8 +1300,7 @@ export async function sendVaultKeyOverRelay(keyHex?: string): Promise<void> {
   if (!key) {
     throw new Error('This browser does not hold the vault key for this signer. Paste your escrowed copy.')
   }
-  const operator = getOperatorCandidates().find((o) => o.pubHex === device.operatorPub)
-    ?? getOperatorCandidates()[0]
+  const operator = findStoredOperatorByPubHex(request.operatorPub)
   if (!operator) throw new Error('No operator key is available in this browser.')
   const relays = device.mode === 'relay' ? device.relays : (target?.relays ?? [])
   if (vaultWatcher) {

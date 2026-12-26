@@ -67,6 +67,42 @@ describe('OperatorKey', () => {
 
     expect(usb.setOperator).toHaveBeenCalledWith(current.pubHex)
   })
+
+  it('shows the key that the signer trusts, and sets the main one only on request', async () => {
+    const { device } = await import('../lib/device.svelte.js')
+    const trusted = importOperatorMnemonic(generateOperatorMnemonic())
+    const main = importOperatorMnemonic(generateOperatorMnemonic())
+    Object.assign(device, {
+      mode: 'serial', usbNetworkSupport: 'supported', usbNetworkState: { configured: true, op_mgmt: trusted.pubHex },
+    })
+    usb.setOperator.mockResolvedValue({})
+
+    render(OperatorKey)
+    expect(screen.getByText('This browser has the matching operator key.')).toBeTruthy()
+    expect(screen.queryByText(/does not match/)).toBeNull()
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Reveal' })[0]!)
+    expect(screen.getByText(trusted.mnemonic!)).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Set the main key here' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, show device confirmation' }))
+    expect(usb.setOperator).toHaveBeenCalledWith(main.pubHex)
+  })
+
+  it('shows a key just made, while the signer still trusts the old one', async () => {
+    const { device } = await import('../lib/device.svelte.js')
+    const old = importOperatorMnemonic(generateOperatorMnemonic())
+    Object.assign(device, {
+      mode: 'serial', usbNetworkSupport: 'supported', usbNetworkState: { configured: true, op_mgmt: old.pubHex },
+    })
+    render(OperatorKey)
+    expect(screen.queryByRole('button', { name: 'Set the main key here' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, make one' }))
+    expect(peekOperatorPubHex()).not.toBe(old.pubHex)
+    expect(screen.getByText(peekOperatorPubHex()!)).toBeTruthy()
+    expect(screen.getByText('This browser has the matching operator key.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Set the main key here' })).toBeTruthy()
+  })
 })
 
 it('OperatorKey: a locked signer cannot say which operator it trusts, and is not called old', async () => {
