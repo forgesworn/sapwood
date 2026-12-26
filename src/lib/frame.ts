@@ -282,6 +282,22 @@ export function buildSetPin(pin: string): Uint8Array {
   return buildFrame(FrameType.SET_PIN, encoder.encode(pin))
 }
 
+/** Whether `pin` is one a signer can hold: 4 to 8 ASCII digits. */
+export function isBootPin(pin: string): boolean {
+  return /^[0-9]{4,8}$/.test(pin)
+}
+
+/**
+ * Build a PIN_UNLOCK frame (0x26). Payload: the boot PIN. Needs no bridge
+ * session. ACK unlocks. A NACK with no reason is a wrong PIN, and the fifth
+ * erases the signer without a reply, so one entry must send one frame.
+ * Anything SET_PIN would refuse is refused here: older firmware counts it too.
+ */
+export function buildPinUnlock(pin: string): Uint8Array {
+  if (!isBootPin(pin)) throw new RangeError('The PIN must be 4 to 8 digits.')
+  return buildFrame(FrameType.PIN_UNLOCK, new TextEncoder().encode(pin))
+}
+
 /**
  * Build a VAULT_SET frame (0x62). Payload: the 32-byte vault key to encrypt the
  * master seeds at rest, or an empty payload to return to plaintext storage.

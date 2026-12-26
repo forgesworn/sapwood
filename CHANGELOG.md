@@ -19,6 +19,13 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 - Clear messages for a backup too large to send in one go, and for a refused
   slot list request.
 
+- **Unlock with the boot PIN.** Sapwood could set a boot PIN but had nowhere to
+  type it, and asked for a vault key instead. Over USB, the locked banner on Home
+  and the Device page now asks for whichever the signer says it needs, and offers
+  both when the signer cannot say (firmware before 0.18.0-beta.36). Five wrong
+  PINs erase the signer, so the banner says so, each PIN is sent once, and none
+  is sent to a signer that has not just confirmed it is locked. The box that sets
+  a PIN is hidden while the signer is locked: it would be refused.
 - **Phones that can unlock.** Device > After a power cut lists the phones
   (running Cambium 0.5.0 or later) that may unlock the signer after a restart,
   adds one, and revokes one. Adding scans the code Cambium shows (or takes it

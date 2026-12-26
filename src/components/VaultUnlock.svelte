@@ -1,23 +1,25 @@
 <script lang="ts">
-  // Locked-signer banner — encrypted-at-rest ("vault key") unlock.
+  // Locked-signer banner: encrypted-at-rest unlock, by vault key or boot PIN.
   //
   // USB: a PROVISION_LIST row with locked:true means the signer booted into
   //   "Locked — Await unlock" and refuses everything until VAULT_UNLOCK lands
-  //   over an authenticated bridge session.
+  //   over an authenticated bridge session, or PIN_UNLOCK with no session.
   // WiFi: a locked signer can't answer management at all; it announces on
   //   kind 24135 (one-time unlock keypair, p-tagged to the operator) and we
   //   answer with a kind-24136 NIP-44 delivery. Delivery is manual-tap only,
   //   never automatic: an announcement proves someone powered the device on,
   //   not that the owner did.
   import {
-    device, serialTransport, ensureBridgeAuth, forgetBridgeAuth, refreshMasters,
+    device, serialTransport, ensureBridgeAuth, forgetBridgeAuth, getFirmwareVersion, refreshMasters,
     sendVaultKeyOverRelay, vaultRelayDevicePub,
   } from '../lib/device.svelte.js'
+  import { isBootPin } from '../lib/frame.js'
   import { npubToHex } from '../lib/known-devices.js'
   import {
     loadVaultKey, storeVaultKey, normaliseVaultKeyHex, serialVaultUnlock, serialVaultLockedSlots,
     vaultUnlockTimeoutMs,
   } from '../lib/vault.js'
+  import { noteUnlock, unlocking, unlockWithPin } from '../lib/unlock.svelte.js'
   import PasswordReveal from './PasswordReveal.svelte'
 
   // Announcements re-publish about every 60s while locked; older than this
@@ -59,8 +61,8 @@
 
   let pasteValue = $state('')
   let pasteShow = $state(false)
-  let busy = $state(false)
-  let status = $state<string | null>(null)
+  const busy = $derived(unlocking.busy)
+  const status = $derived(unlocking.generation === device.connectionGeneration ? unlocking.status : null)
   let sent = $state(false)
   // A new session (the post-unlock reconnect landing, or the operator dialling
   // afresh) retires the "sent" note: the signer is answering again.
@@ -83,6 +85,42 @@
     }
   })
 
+  // What it is locked with, asked each time it locks. A guessed PIN counts
+  // towards the wipe on a signer with a vault key too, so the PIN is offered
+  // only when the signer says it has one, or when it cannot say and the owner
+  // does. No field shows before the answer: none changes under someone typing.
+  let lockedWith = $state<'asking' | 'pin' | 'vault' | 'unknown'>('asking')
+  let choosePin = $state(false)
+  $effect(() => {
+    void device.connectionGeneration
+    if (!usbLocked) return
+    let current = true
+    lockedWith = 'asking'
+    choosePin = false
+    void getFirmwareVersion().then((info) => {
+      const said = info?.at_rest
+      if (current) lockedWith = said === 'pin' || said === 'vault' ? said : 'unknown'
+    })
+    return () => { current = false }
+  })
+
+  let pinValue = $state('')
+  let pinShow = $state(false)
+  $effect(() => {
+    if (usbLocked) return
+    // It unlocked, or it went: neither the PIN nor the note is for the next one.
+    pinValue = ''
+    noteUnlock(null)
+  })
+
+  function submitPin(event: SubmitEvent) {
+    event.preventDefault()
+    if (busy || !isBootPin(pinValue)) return
+    const pin = pinValue
+    pinValue = '' // the next try has to be typed
+    void unlockWithPin(pin)
+  }
+
   function pastedKey(): string | null {
     return normaliseVaultKeyHex(pasteValue)
   }
@@ -96,15 +134,15 @@
    * first attempt is the only one.
    */
   async function unlockUsb(keyHex: string, remember: boolean) {
-    if (!deviceKey) { status = 'The signer did not name an identity to unlock.'; return }
-    busy = true
-    status = null
+    if (!deviceKey) { noteUnlock('The signer did not name an identity to unlock.'); return }
+    unlocking.busy = true
+    noteUnlock(null)
     try {
       await ensureBridgeAuth()
       let lockedSlots: number | null = null
       try { lockedSlots = await serialVaultLockedSlots(serialTransport) } catch { /* unlock blind */ }
       if (lockedSlots === 0) {
-        status = 'The signer is already unlocked.'
+        noteUnlock('The signer is already unlocked.')
         try { await refreshMasters() } catch { /* the list reply will update the banner */ }
         return
       }
@@ -124,19 +162,19 @@
         storedKey = keyHex
       }
       pasteValue = ''
-      status = 'Unlocked. The signer is resuming normally.'
+      noteUnlock('Unlocked. The signer is resuming normally.')
       try { await refreshMasters() } catch { /* the signer may reboot to resume */ }
     } catch (e) {
-      status = e instanceof Error ? e.message : 'Unlock failed.'
+      noteUnlock(e instanceof Error ? e.message : 'Unlock failed.')
     } finally {
-      busy = false
+      unlocking.busy = false
     }
   }
 
   /** Unlock over WiFi: kind-24136 delivery to the announced one-time pubkey. */
   async function unlockRelay(keyHex: string | undefined, remember: boolean) {
-    busy = true
-    status = null
+    unlocking.busy = true
+    noteUnlock(null)
     device.awaitingButton = 'Sending the vault key: the signer unseals each identity with a slow key derivation on purpose, about 25 seconds each, then rejoins its relays.'
     try {
       await sendVaultKeyOverRelay(keyHex)
@@ -148,10 +186,10 @@
       sent = true
       sentGeneration = device.connectionGeneration
     } catch (e) {
-      status = e instanceof Error ? e.message : 'Could not deliver the vault key.'
+      noteUnlock(e instanceof Error ? e.message : 'Could not deliver the vault key.')
     } finally {
       device.awaitingButton = null
-      busy = false
+      unlocking.busy = false
     }
   }
 </script>
@@ -163,7 +201,44 @@
       Its keys are encrypted at rest, so it signs nothing until it is unlocked.
       It shows <strong>“Locked: Await unlock”</strong>.
     </p>
-    {#if storedKey}
+    {#if lockedWith === 'asking'}
+      <p class="hint-sm vault-sub">Asking the signer how to unlock it…</p>
+    {:else if lockedWith === 'pin' || choosePin}
+      <form class="pin-form" onsubmit={submitPin}>
+        <label class="field-label" for="unlock-pin">Boot PIN</label>
+        <div class="vault-actions">
+          <div class="pw-wrap">
+            <input
+              id="unlock-pin"
+              class="field-input vault-key-input"
+              class:masked={!pinShow}
+              bind:value={pinValue}
+              inputmode="numeric"
+              placeholder="4 to 8 digits"
+              maxlength="8"
+              spellcheck="false"
+              autocomplete="off"
+              aria-describedby="unlock-pin-warning"
+              disabled={busy}
+            />
+            <PasswordReveal bind:shown={pinShow} disabled={busy} />
+          </div>
+          <button class="btn btn-warn" type="submit" disabled={busy || !isBootPin(pinValue)}>
+            {busy ? 'Unlocking…' : 'Unlock'}
+          </button>
+        </div>
+      </form>
+      <p class="warn-text" id="unlock-pin-warning">
+        Five wrong PINs erase the signer and every key on it. Restarting it does not reset the count.
+        {#if lockedWith !== 'pin'}
+          If you never set a PIN, do not guess: a signer with a vault key counts it as wrong.
+        {/if}
+      </p>
+      {#if lockedWith !== 'pin'}
+        <button class="btn btn-link btn-sm" disabled={busy}
+          onclick={() => { choosePin = false; pinValue = '' }}>Use a vault key instead</button>
+      {/if}
+    {:else if storedKey}
       <div class="vault-actions">
         <button class="btn btn-warn" disabled={busy} onclick={() => unlockUsb(storedKey!, false)}>
           {busy ? 'Unlocking…' : 'Unlock'}
@@ -193,6 +268,9 @@
         </button>
       </div>
     {/if}
+    {#if lockedWith === 'unknown' && !choosePin}
+      <button class="btn btn-link btn-sm" disabled={busy} onclick={() => (choosePin = true)}>It has a boot PIN</button>
+    {/if}
     {#if status}<p class="hint-sm vault-status">{status}</p>{/if}
   </section>
 {:else if relayAsking}
@@ -201,6 +279,10 @@
     <p class="hint no-gap">
       Your signer is locked and asking for its vault key. Unlock it only if you know it just
       restarted.
+    </p>
+    <p class="hint-sm vault-sub">
+      A boot PIN goes over the cable only: connect the signer to a computer by USB, open Sapwood
+      there and type it.
     </p>
     {#if storedKey}
       <div class="vault-actions">
@@ -263,8 +345,12 @@
   .vault-banner { padding: 1.2rem 1.4rem; }
   .vault-title { font-size: 1.05rem; font-weight: 700; color: var(--amber); margin: 0 0 0.5rem; }
   .vault-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.8rem; }
-  .vault-key-input { font-size: 0.85rem; padding: 0.45rem 0.7rem; flex: 1; min-width: 16rem; }
-  .vault-actions .pw-wrap { min-width: 16rem; }
+  .vault-key-input { font-size: 0.85rem; padding: 0.45rem 0.7rem; flex: 1; min-width: min(16rem, 100%); }
+  .vault-actions .pw-wrap { min-width: min(16rem, 100%); }
   .vault-sub { margin: 0.5rem 0 0; }
-  .vault-status { margin: 0.6rem 0 0; color: var(--text-dim); }
+  .pin-form { margin-top: 0.8rem; }
+  .pin-form .vault-actions { margin-top: 0.4rem; }
+  .pin-form .pw-wrap { flex: 0 1 10rem; min-width: 0; }
+  .pin-form .field-input { min-width: 0; }
+  .vault-status { margin: 0.6rem 0 0; color: var(--text); }
 </style>
