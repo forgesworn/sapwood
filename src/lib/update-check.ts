@@ -13,12 +13,11 @@ export interface UpdateCheck {
   releaseWithoutBoard: string | null
 }
 
+/** The board's entry in the bundle. Null for a signer that did not name its
+ *  board: another board's firmware could stop it starting, so never guess one. */
 export function firmwareBoardKey(manifest: FirmwareManifest, reportedBoard: string | null): string | null {
   const board = reportedBoard === 'esp32c6' ? 'c6' : reportedBoard
-  const boards = Object.entries(manifest.boards ?? {})
-  if (board) return boards.some(([key]) => key === board) ? board : null
-  // Older firmware does not report a board. Preserve its OTA-first fallback.
-  return (boards.find(([, asset]) => asset.ota !== false) ?? boards[0])?.[0] ?? null
+  return Object.keys(manifest.boards ?? {}).find((key) => key === board) ?? null
 }
 
 export function bundledFirmwareVersion(manifest: FirmwareManifest, board: string | null): string | null {
@@ -31,11 +30,9 @@ export function bundledFirmwareVersion(manifest: FirmwareManifest, board: string
 /**
  * The bundle's release, when it has no build for this board. A release can leave
  * a board out, and the sync script then keeps the last build that board got.
- * Null for a signer that did not name its board: `firmwareBoardKey` falls back
- * to another board there, which says nothing about this one.
  */
 export function releaseWithoutBoard(manifest: FirmwareManifest, board: string | null): string | null {
-  if (!board || !manifest.version) return null
+  if (!manifest.version) return null
   return isUpgrade(bundledFirmwareVersion(manifest, board), manifest.version) ? manifest.version : null
 }
 

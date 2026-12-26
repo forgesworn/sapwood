@@ -39,12 +39,15 @@
   // Set when an over-the-air update fails to prepare a slot. On a board with a
   // single firmware slot (an early V4 on the legacy table) OTA can never install:
   // ESP-IDF proposes the running slot and the device refuses. The USB app-only
-  // update is its in-place route, and flashAppOnly checks the partition table
-  // before writing, so offering it here is safe on any board.
+  // update is its in-place route. flashAppOnly checks the partition table before
+  // writing, but not that the image is for this board: only offer it to a signer
+  // that named its board.
   let suggestUsb = $state(false)
 
   let available = $state<FirmwareManifest | null>(null)
-  let usbInfo = $state<{ version: string; board: string } | null>(null)
+  // What the signer on the cable says it is. Undefined until it has answered,
+  // null if it never did.
+  let usbInfo = $state<{ version: string; board: string } | null | undefined>()
   // Set optimistically after a successful OTA: the device rebooted into the
   // version we just sent, before any transport re-reads it.
   let optimisticVersion = $state<string | null>(null)
@@ -66,9 +69,8 @@
   const running = $derived(optimisticVersion
     ?? (device.mode === 'relay' ? device.relayStatus?.version ?? null : usbInfo?.version ?? null)
     ?? usbUpdate.installedVersion)
-  const deviceBoard = $derived(device.mode === 'relay'
-    ? device.relayStatus?.board ?? null
-    : usbInfo?.board ?? null)
+  // Null when the signer has not said. A bridge never does.
+  const deviceBoard = $derived((device.mode === 'relay' ? device.relayStatus?.board : usbInfo?.board) || null)
   const boardKey = $derived(available ? firmwareBoardKey(available, deviceBoard) : null)
   const latest = $derived(available ? bundledFirmwareVersion(available, deviceBoard) : null)
   // Set while updates for this board are paused: the release that left it out.
@@ -94,12 +96,14 @@
 
   // What the connected device is running over USB (older firmware → null).
   // Re-read on every reconnect so a post-update replug turns the optimistic
-  // "should now be vX" into the device's own confirmed report.
+  // "should now be vX" into the device's own confirmed report. An answer belongs
+  // to the connection that gave it: the next one may be another board.
   $effect(() => {
+    usbInfo = undefined
     if (!device.connected || device.mode !== 'serial') return
-    void getFirmwareVersion().then((info) => {
-      usbInfo = info ? { version: info.version, board: info.board } : usbInfo
-    })
+    let current = true
+    void getFirmwareVersion().then((info) => { if (current) usbInfo = info })
+    return () => { current = false }
   })
 
   /** The device itself reports the version we just installed. */
@@ -285,13 +289,43 @@
       </ol>
     </div>
   {:else}
-    <table class="kv-table fw-status"><tbody>
-      <tr><td class="label">On your signer</td><td>{running ? `v${running}` : 'unknown'}</td></tr>
-      <tr><td class="label">Bundled with this app</td><td>{latest ? `v${latest}` : '—'}</td></tr>
-    </tbody></table>
+    {#if running || latest}
+      <table class="kv-table fw-status"><tbody>
+        <tr><td class="label">On your signer</td><td>{running ? `v${running}` : 'unknown'}</td></tr>
+        <tr><td class="label">Bundled with this app</td><td>{latest ? `v${latest}` : '—'}</td></tr>
+      </tbody></table>
+    {/if}
     {#if missedRelease}{@render pausedNotice()}{/if}
 
-    {#if upToDate}
+    {#if device.mode === 'http'}
+      <!-- The cable update needs the button and a signed image, not the bridge's
+           pairing, so management can stay where it is. The bridge does not reopen
+           a cable that was pulled, hence the stop and start. -->
+      <p class="hint">
+        Sapwood cannot tell which board a bridge is using, so it offers no firmware here.
+      </p>
+      <div class="card card--live usb-steps">
+        <p class="steps-head">To update a Heartwood board:</p>
+        <ol>
+          <li>Stop the bridge.</li>
+          <li>Plug the board into this computer and connect over USB.</li>
+          <li>Update it on this screen. If Sapwood offers to move USB management to this computer,
+            leave it with the bridge.</li>
+          <li>Plug the board back in and start the bridge again.</li>
+        </ol>
+      </div>
+      <p class="hint-sm">
+        A V3 or V4 that only the bridge can unlock refuses updates elsewhere. Install a firmware
+        file below instead.
+      </p>
+    {:else if usbInfo === undefined}
+      <p class="hint">Reading which firmware your signer has…</p>
+    {:else if !deviceBoard}
+      <p class="hint">
+        Your signer did not say which board it is, so no firmware is offered here. Disconnect and
+        connect again, or choose your board in the <a href="#/flash">Flasher</a>.
+      </p>
+    {:else if upToDate}
       {#if runningAhead}
         <p class="success-text fw-ok">
           Your signer is ahead of the firmware bundled here (v{running} against v{latest}).
@@ -399,12 +433,14 @@
 
 <style>
   .ota { color: var(--text); }
+  .ota a { color: var(--green); }
 
   .usb-steps { font-size: 0.88rem; }
   .steps-head { margin: 0 0 0.5rem; color: var(--text); font-weight: 600; }
   .usb-steps ol { margin: 0; padding-left: 1.3rem; }
   .usb-steps li { margin: 0.2rem 0; }
   .usb-steps strong { color: var(--green); }
+  .usb-steps + p { margin-top: 0.8rem; }
 
   .fw-status { margin-bottom: 1rem; }
   .fw-ok { margin: 0 0 0.8rem; }

@@ -48,7 +48,15 @@ describe('checkForUpdate', () => {
       .toMatchObject({ latest: '0.18.0-beta.41', upgrade: true })
     expect(await checkForUpdate('0.18.0-beta.39', 'heltec-v3')).toBeNull()
     expect(firmwareBoardKey(manifest, 'heltec-v3')).toBeNull()
-    expect(firmwareBoardKey(manifest, null)).toBe('heltec-v4')
+  })
+
+  it('does not guess a board the signer did not name', async () => {
+    const manifest = { version: '0.18.0-beta.41', boards: { 'heltec-v4': { version: '0.18.0-beta.39', ota: true } } }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(manifest))))
+    for (const board of [null, '']) {
+      expect(firmwareBoardKey(manifest, board)).toBeNull()
+      expect(await checkForUpdate('0.18.0-beta.36', board)).toBeNull()
+    }
   })
 
   it('supports manifests that specify a single version for every board', async () => {
@@ -85,8 +93,6 @@ describe('releaseWithoutBoard', () => {
   })
 
   it('says nothing when the signer did not name its board', () => {
-    // The manifest lookup falls back to the V4 here, whichever board it is.
-    expect(firmwareBoardKey(manifest, null)).toBe('heltec-v4')
     expect(releaseWithoutBoard(manifest, null)).toBeNull()
   })
 
