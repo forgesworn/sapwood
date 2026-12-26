@@ -1,6 +1,6 @@
 <script lang="ts">
-  // An existing app's pairing link, shown again on request: as a plain QR and
-  // link, or with the steps for reconnecting a reinstalled app.
+  // An existing app's pairing link, shown again on request, with the steps for
+  // reconnecting one that was reinstalled or moved.
   import { onMount } from 'svelte'
   import PairingQr from './PairingQr.svelte'
   import PairingIdentity from './PairingIdentity.svelte'
@@ -39,8 +39,8 @@
   }
 </script>
 
-<section class="reconnect" aria-label={`${instructions ? 'Reconnect' : 'Pairing code for'} ${slot.label || 'app'}`}>
-  <h4>{instructions ? 'Reconnect' : 'Pairing code for'} {slot.label || 'app'}</h4>
+<section class="reconnect" aria-label={`${instructions ? 'Reconnect' : 'Pairing link for'} ${slot.label || 'app'}`}>
+  <h4>{instructions ? 'Reconnect' : 'Pairing link for'} {slot.label || 'app'}</h4>
   {#if instructions}
   <p>After reinstalling an app or moving to another device, its connection key can change.
     Heartwood may still show the old device as automatic while refusing the new one.</p>
@@ -58,7 +58,7 @@
       {#snippet children(link)}
         {#if !instructions}<p>Scan this in the app, or copy the link. Showing it again does not change the pairing.</p>{/if}
         <PairingQr uri={link} />
-        {#if !instructions}<div class="uri-box"><code>{link}</code></div>{/if}
+        <div class="uri-box"><code>{link}</code></div>
         <button class="btn btn-secondary btn-sm" onclick={() => copy(link)}>{copied === link ? 'Pairing link copied' : 'Copy pairing link'}</button>
         <p class="hint">Keep this link private: it contains the connection's pairing secret.</p>
       {/snippet}
@@ -66,15 +66,19 @@
   {:else if !error}
     <p role="status">Getting the existing pairing link…</p>
   {/if}
-  <button class="btn btn-secondary btn-sm" onclick={onclose}>{instructions ? 'Close reconnect instructions' : 'Close'}</button>
+  <button class="btn btn-secondary btn-sm" onclick={onclose}>Close</button>
 </section>
 
 <style>
-  .reconnect { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
-  h4 { margin: 0 0 0.75rem; }
+  .reconnect {
+    margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border);
+    font-size: 0.85rem; color: var(--text-dim);
+  }
+  h4 { margin: 0 0 0.75rem; font-size: 0.95rem; color: #fff; }
+  strong { color: var(--text); }
   p, li { line-height: 1.55; }
   ol { padding-left: 2rem; }
   li + li { margin-top: 0.5rem; }
   .uri-box { margin-bottom: 0.75rem; }
-  .hint { font-size: 0.85rem; }
+  .hint { margin: 0.6rem 0 1rem; font-size: 0.78rem; }
 </style>

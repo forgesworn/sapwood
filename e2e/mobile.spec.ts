@@ -58,10 +58,11 @@ test('no horizontal overflow on the connected Home; app actions stay inside thei
   // The action row wraps rather than poking out of the card's left edge.
   const card = page.locator('.app-card').first()
   const cardBox = (await card.boundingBox())!
-  const copy = card.getByRole('button', { name: 'Copy link' })
-  const copyBox = (await copy.boundingBox())!
-  expect(copyBox.x).toBeGreaterThanOrEqual(cardBox.x)
-  expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
+  for (const button of await card.locator('.app-actions button').all()) {
+    const box = (await button.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x)
+    expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
+  }
 
   // The disconnect question is a full sentence; it must wrap, not overflow.
   await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
@@ -76,7 +77,7 @@ test('no horizontal overflow on the connected Home; app actions stay inside thei
   await expect(recovery).toContainText('hold its button to approve the new device')
   expect(await overflow(page)).toBeLessThanOrEqual(1)
   await recovery.screenshot({ path: testInfo.outputPath('reconnect-mobile.png') })
-  await recovery.getByRole('button', { name: 'Close reconnect instructions' }).click()
+  await recovery.getByRole('button', { name: 'Close' }).click()
   await expect(recovery).toHaveCount(0)
 })
 

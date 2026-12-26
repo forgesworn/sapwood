@@ -112,24 +112,62 @@ describe('Home', () => {
 
     render(Home)
 
-    expect(screen.getByText('NO SIGNING')).toBeTruthy()
-    expect(screen.getByText(/exact policy that does not include signing/)).toBeTruthy()
+    expect(screen.getByText('no signing')).toBeTruthy()
+    expect(screen.getByText(/exact policy does not include signing/)).toBeTruthy()
     expect(screen.queryByText('Allow signing')).toBeNull()
     expect(vi.mocked(mgmtApproveSigning)).not.toHaveBeenCalled()
   })
 
-  it('lets a connected app copy its reusable link from the friendly app row', async () => {
-    ;(device as { slots: unknown[] }).slots = [
-      { slot_index: 4, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT },
-    ]
+  it('says once, not on every app, that a permission is no proof of a connection', () => {
+    const app = { current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_kinds: [], auto_approve: true }
+    const waiting = { ...app, slot_index: 3, label: 'Coracle', current_pubkey: null, signing_approved: false }
+    ;(device as { slots: unknown[] }).slots = [{ ...app, slot_index: 1, label: 'Primal' }, { ...app, slot_index: 2, label: 'Damus' }, waiting]
+    const view = render(Home)
+    expect(screen.getAllByText(/do not show whether an app is connected now/)).toHaveLength(1)
+    view.unmount()
+    ;(device as { slots: unknown[] }).slots = [waiting] // which is plainly not connected
     render(Home)
-    const card = screen.getByText('Primal').closest('.app-card') as HTMLElement
-    await fireEvent.click(within(card).getByText('Copy link'))
-    expect(vi.mocked(mgmtClientUri)).toHaveBeenCalledWith(4, FINGERPRINT)
-    expect(vi.mocked(copyText)).toHaveBeenCalledWith('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
+    expect(screen.queryByText(/do not show whether an app is connected now/)).toBeNull()
   })
 
-  it('copies nothing, and reports nothing, when the identity is switched before the link arrives', async () => {
+  it.each<[string, object, string, RegExp | null, RegExp | null]>([
+    ['an app still to connect', { current_pubkey: null, signing_approved: false }, 'waiting', /Waiting for the app to connect/, /Waiting for the app to connect/],
+    ['an app that may not sign yet', { signing_approved: false }, 'paired', /asks for its button when the app tries/, /asks for its button when the app tries/],
+    ['an app that asks', { auto_approve: false }, 'asks each time', /read messages until set to automatic/, /read messages until set to automatic/],
+    // Its permissions, below, say that. Over a bridge there are none.
+    ['an automatic app', {}, 'automatic', null, /without asking/],
+  ])('says what %s may do, over the cable and over a bridge', (_, more, badge, inline, bridge) => {
+    ;(device as { slots: unknown[] }).slots = [
+      { slot_index: 1, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, ...more },
+    ]
+    for (const [mode, line] of [['serial', inline], ['http', bridge]] as const) {
+      ;(device as { mode: string }).mode = mode
+      const { container, unmount } = render(Home)
+      expect(container.querySelector('.app-badge')?.textContent).toBe(badge)
+      const lines = [...container.querySelectorAll('.app-state')].map((el) => el.textContent ?? '')
+      expect(lines).toHaveLength(line ? 1 : 0)
+      if (line) expect(lines[0]).toMatch(line)
+      unmount()
+    }
+  })
+
+  it('does not talk of disconnecting while it allows signing', async () => {
+    ;(device as { slots: unknown[] }).slots = [
+      { slot_index: 1, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: false, allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT },
+    ]
+    let done!: () => void
+    vi.mocked(mgmtApproveSigning).mockImplementationOnce(() => new Promise((resolve) => { done = () => resolve(undefined as never) }))
+    const { container } = render(Home)
+    const card = within(container.querySelector<HTMLElement>('.app-card')!)
+    await fireEvent.click(card.getByText('Allow signing'))
+    expect(card.getByText('Allowing…')).toBeTruthy()
+    expect(card.queryByText(/Disconnect this app|Disconnecting/)).toBeNull()
+    expect((card.getByText('Disconnect') as HTMLButtonElement).disabled).toBe(true)
+    done()
+    await waitFor(() => expect(card.getByText('Allow signing')).toBeTruthy())
+  })
+
+  it('shows nothing, and reports nothing, when the identity is switched before the link arrives', async () => {
     const d = device as { slots: unknown[]; selectedSlot?: number; error: string | null }
     const slot = { slot_index: 4, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT }
     for (const settle of ['resolve', 'reject'] as const) {
@@ -140,10 +178,12 @@ describe('Home', () => {
         finish = () => (settle === 'resolve' ? resolve('bunker://abc?relay=wss%3A%2F%2Fr&secret=old') : reject(new Error('discarded')))
       }))
       const view = render(Home)
-      await fireEvent.click(screen.getByText('Copy link'))
+      await fireEvent.click(screen.getByText('Reconnect app'))
       d.selectedSlot = 1
       finish()
       await new Promise((done) => setTimeout(done))
+      expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+      expect(screen.queryByText(/^bunker:/)).toBeNull()
       expect(copyText).not.toHaveBeenCalled()
       expect(d.error).toBeFalsy()
       view.unmount()
@@ -158,39 +198,40 @@ describe('Home', () => {
     }]
     render(Home)
     const card = screen.getByText('Cambium').closest('.app-card') as HTMLElement
-    expect(within(card).getByText(/Saved permissions/)).toBeTruthy()
     expect(mgmtClientUri).not.toHaveBeenCalled()
     await fireEvent.click(within(card).getByText('Reconnect app'))
     const recovery = screen.getByRole('region', { name: 'Reconnect Cambium' })
     expect(within(recovery).getByText(/hold its button to approve the new device/)).toBeTruthy()
     await waitFor(() => expect(within(recovery).getByRole('img', { name: 'Pairing QR code' })).toBeTruthy())
+    // To select by hand where a page may not write to the clipboard.
+    expect(within(recovery).getByText('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')).toBeTruthy()
     await fireEvent.click(within(recovery).getByText('Copy pairing link'))
     expect(mgmtClientUri).toHaveBeenCalledWith(4, FINGERPRINT)
     expect(copyText).toHaveBeenCalledWith('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
     expect(mgmtUpdateClient).not.toHaveBeenCalled()
     expect(mgmtApproveSigning).not.toHaveBeenCalled()
     expect(mgmtRevokeClient).not.toHaveBeenCalled()
-    await fireEvent.click(within(recovery).getByText('Close reconnect instructions'))
+    await fireEvent.click(within(recovery).getByText('Close'))
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
   })
 
-  it('shows the pairing QR and link of an existing app again, and hides them', async () => {
+  it('shows an app still to connect its link again, without the steps for one that has, and hides it', async () => {
     ;(device as { slots: unknown[] }).slots = [{
-      slot_index: 4, label: 'Cambium', current_pubkey: 'c'.repeat(64), signing_approved: true,
+      slot_index: 4, label: 'Cambium', current_pubkey: null, signing_approved: true,
       allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT,
     }]
     render(Home)
-    await fireEvent.click(screen.getByText('Show QR'))
-    const panel = screen.getByRole('region', { name: 'Pairing code for Cambium' })
+    await fireEvent.click(screen.getByText('Show link'))
+    const panel = screen.getByRole('region', { name: 'Pairing link for Cambium' })
     await waitFor(() => expect(within(panel).getByRole('img', { name: 'Pairing QR code' }).querySelector('svg')).toBeTruthy())
     expect(within(panel).getByText('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')).toBeTruthy()
     expect(within(panel).queryByText(/hold its button/)).toBeNull()
     expect(mgmtClientUri).toHaveBeenCalledWith(4, FINGERPRINT)
-    await fireEvent.click(screen.getByText('Hide QR'))
+    await fireEvent.click(screen.getByText('Hide link'))
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
   })
 
-  it('shows an app its persona, and asks for it rather than copying a link that may be wrong', async () => {
+  it('shows an app its persona, and asks for it rather than showing a link that may be wrong', async () => {
     const PERSONA = 'b'.repeat(64)
     ;(device as { masters: unknown[] }).masters = [
       { slot: 0, label: 'master', mode: -1, modeLabel: 'WIFI', npub: NPUB },
@@ -208,8 +249,7 @@ describe('Home', () => {
     const card = screen.getByText('Unknown').closest('.app-card') as HTMLElement
     expect(within(card).getByText(/^Uses master, unless it was paired with a persona/)).toBeTruthy()
 
-    await fireEvent.click(within(card).getByText('Copy link'))
-    expect(copyText).not.toHaveBeenCalled()
+    await fireEvent.click(within(card).getByText('Show link'))
     const pick = await within(card).findByLabelText('This link connects as')
     expect((pick as HTMLSelectElement).value).toBe('')
     expect(within(card).queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
@@ -243,7 +283,7 @@ describe('Home', () => {
     vi.mocked(mgmtClientUri).mockImplementationOnce(() => new Promise(done => { resolve = done }))
     render(Home)
     await fireEvent.click(screen.getByText('Reconnect app'))
-    await fireEvent.click(screen.getByText('Close reconnect instructions'))
+    await fireEvent.click(screen.getByText('Close'))
     resolve('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')
     await Promise.resolve()
     expect(screen.queryByRole('region', { name: 'Reconnect Cambium' })).toBeNull()
@@ -331,7 +371,6 @@ describe('Home', () => {
   it.each([
     ['Disconnect', 'Yes, disconnect', mgmtRevokeClient],
     ['Ask each time', null, mgmtUpdateClient],
-    ['Copy link', null, mgmtClientUri],
   ])('a retry of "%s" clears the error before it', async (label, confirm, change) => {
     ;(device as { mode: string }).mode = 'relay'
     ;(device as { slots: unknown[] }).slots = [
