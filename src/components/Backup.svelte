@@ -13,6 +13,7 @@
   import { signerLocked } from '../lib/locked.js'
   import { npubToHex } from '../lib/known-devices.js'
   import { copyText } from '../lib/clipboard.js'
+  import { downloadText } from '../lib/download.js'
   import {
     exportBackup, importBackup, matchBackup, encryptBackup, decryptBackup, parseBackupEnvelope,
     inventoryReportFor, msatToSats, PersonaRestoreError,
@@ -40,15 +41,6 @@
     needsBackup: false, lastExportAt: null, lastMutationAt: null, lastExportSlotCount: null,
   })
   $effect(() => { backupStatus = pairingBackupStatus(backupScope) })
-
-  function triggerDownload(name: string, text: string) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = name
-    anchor.click()
-    URL.revokeObjectURL(url)
-  }
 
   // --- Export ---
   let exportPass = $state('')
@@ -84,7 +76,7 @@
       const personas = payload.masters.reduce((total, m) => total + (m.personas?.length ?? 0), 0)
       const personaLists = payload.masters.some((m) => m.personas !== undefined)
       const registryUnreadable = payload.persona_registry_unreadable ?? 0
-      triggerDownload(`heartwood-backup-${payload.device_id.slice(0, 8) || 'signer'}.json`, JSON.stringify(envelope, null, 2))
+      downloadText(`heartwood-backup-${payload.device_id.slice(0, 8) || 'signer'}.json`, JSON.stringify(envelope, null, 2))
       // A browser download is only marked after the encrypted envelope has
       // been built. The signer export itself was button-confirmed above.
       markPairingBackupExported(backupScope, slots)

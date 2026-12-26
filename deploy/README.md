@@ -7,7 +7,9 @@ Sapwood is served two ways. Both build the same static SPA:
 | GitHub Pages | `forgesworn.github.io/sapwood/` | `deploy-pages` in `.github/workflows/ci.yml` |
 | Hetzner box | `sapwood.forgesworn.dev` | `deploy-hetzner` in `.github/workflows/ci.yml` + this dir |
 
-The custom domain is canonical. HTTPS is **required** — the flasher uses Web Serial,
+The custom domain is canonical, and the Pages copy is being retired: it asks people to
+take what their browser has saved there to the custom domain. Do not redirect it while
+that matters, because a redirect would leave their keys out of reach. HTTPS is **required** — the flasher uses Web Serial,
 which only works in a secure context. Caddy issues the cert automatically.
 
 ## Box

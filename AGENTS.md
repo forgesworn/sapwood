@@ -1,6 +1,6 @@
 # Sapwood
 
-Web management UI for the Heartwood ESP32 signing device. Connects directly to the device via the Web Serial API (Chrome/Edge) for local USB management, or remotely over authenticated Nostr relays once the device is online in WiFi-standalone mode. Hosted as a static SPA on GitHub Pages or Hetzner; no server component needed. The same functionality is also available as a cross-platform CLI (`cli/`, built to `dist-cli/sapwood.mjs`).
+Web management UI for the Heartwood ESP32 signing device. Connects directly to the device via the Web Serial API (Chrome/Edge) for local USB management, or remotely over authenticated Nostr relays once the device is online in WiFi-standalone mode. Hosted as a static SPA at `sapwood.forgesworn.dev`; no server component needed. The same functionality is also available as a cross-platform CLI (`cli/`, built to `dist-cli/sapwood.mjs`).
 
 ## What it does
 
@@ -33,10 +33,12 @@ CI (`.github/workflows/ci.yml`) also runs an identity guard (no tracked file, au
 
 A push to `main` goes live from the same workflow. Both deploys are jobs in it that wait for every check, publish the build the browser tests used, and skip a commit `main` has already moved past. Do not add a workflow that deploys on its own.
 
+The copy on GitHub Pages (`forgesworn.github.io/sapwood`) is being retired. Browsers keep storage per address, so there `OldAddress.svelte` offers what is saved as an encrypted file, and `#/move` (`src/Move.svelte`) adds it at the new address. `src/lib/move.ts` names every `localStorage` key Sapwood uses: until the old copy goes, a new key belongs in that list too.
+
 ## Architecture
 
 ```
-GitHub Pages / Hetzner (static files)
+sapwood.forgesworn.dev (static files)
         |
    Browser (Sapwood SPA)
         |
@@ -102,7 +104,7 @@ A client that sends `params[0]` as a JSON **object** and asks for `sign_event_co
 ```
 src/lib/       -- frame protocol, transports (serial, relay, bridge), device state, provisioning,
                   backup/restore, OTA, flashing, recovery, kinds, operator key (each with its .test.ts)
-src/           -- App.svelte, Root.svelte, Flasher.svelte, components/, app.css
+src/           -- App.svelte, Root.svelte, Flasher.svelte, Move.svelte, components/, app.css
 cli/           -- cross-platform CLI: args, commands, transport, main
 scripts/       -- build-cli.mjs, sync-firmware.mjs, capture-guide-assets.mjs
 docs/          -- backup-and-restore.md, key-backup.md, brand-identity.md, kithmoot-permissions.md

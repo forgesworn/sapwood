@@ -7,6 +7,10 @@ describe('parseRoute', () => {
     expect(parseRoute('#flash')).toBe('flash')
     expect(parseRoute('#/Flash')).toBe('flash')
   })
+  it('routes the move hash to the card for keys from the old address', () => {
+    expect(parseRoute('#/move')).toBe('move')
+    expect(parseRoute('#/moved')).toBe('admin')
+  })
   it('routes everything else to admin', () => {
     expect(parseRoute('')).toBe('admin')
     expect(parseRoute('#/')).toBe('admin')
