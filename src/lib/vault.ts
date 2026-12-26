@@ -57,9 +57,16 @@ export function generateVaultKeyHex(): string {
 
 function loadStore(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(LS_VAULT_KEYS)
-    if (!raw) return {}
-    const parsed: unknown = JSON.parse(raw)
+    return parseVaultKeys(localStorage.getItem(LS_VAULT_KEYS))
+  } catch {
+    return {}
+  }
+}
+
+/** The usable vault keys in a stored record, this browser's or another's. */
+export function parseVaultKeys(raw: string | null): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? 'null')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     // Fail closed per entry: a corrupt value can never read back as a key.
     const out: Record<string, string> = {}

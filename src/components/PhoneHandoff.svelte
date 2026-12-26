@@ -9,6 +9,7 @@
   import { onDestroy } from 'svelte'
   import { device } from '../lib/device.svelte.js'
   import { signerLocked } from '../lib/locked.js'
+  import { linkAddress } from '../lib/address.js'
   import { findStoredOperatorByPubHex, type Operator } from '../lib/op-mgmt.js'
   import { buildHandoffLink, buildProtectedHandoffLink, encryptOperator } from '../lib/import-link.svelte.js'
   import { nip19 } from 'nostr-tools'
@@ -163,7 +164,7 @@
       const eop = encryptOperator(authority.operator.skHex, buildPin)
       linkAuthorityKey = authority.key
       link = buildProtectedHandoffLink(
-        location.origin,
+        linkAddress(),
         eop,
         authority.devicePubHex,
         authority.exactRelays,
@@ -181,7 +182,7 @@
       || authority.key !== revealAuthorityKey) return
     linkAuthorityKey = authority.key
     link = buildHandoffLink(
-      location.origin,
+      linkAddress(),
       authority.operator.skHex,
       authority.devicePubHex,
       authority.exactRelays,

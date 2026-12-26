@@ -174,6 +174,10 @@ export interface BackupEnvelope {
   ciphertext: string
 }
 
+/** Marks a file of a browser's own keys and settings (move.ts), in the same
+ *  envelope as a signer's backup. */
+export const BROWSER_FILE = 'sapwood-browser'
+
 /** heartwoodd's parameters: 64 MiB, 3 passes, 1 lane. */
 export const DEFAULT_KDF_PARAMS: KdfParams = { m_cost: 65_536, t_cost: 3, p_cost: 1 }
 
@@ -308,6 +312,9 @@ export function parseBackupPayload(bytes: Uint8Array): BackupPayload {
     throw new BackupError('The backup data is missing expected fields.')
   }
   const p = parsed as Record<string, unknown>
+  if (p.kind === BROWSER_FILE) {
+    throw new BackupError('That file holds a browser\u2019s keys and settings, not a signer\u2019s backup. Open it at https://sapwood.forgesworn.dev/#/move.')
+  }
   if (
     typeof p.created_at !== 'number'
     || typeof p.device_id !== 'string'
@@ -968,6 +975,11 @@ export function encryptBackup(
   passphrase: string,
   params: KdfParams = DEFAULT_KDF_PARAMS,
 ): BackupEnvelope {
+  return sealJson(payload, passphrase, params)
+}
+
+/** The envelope of {@link encryptBackup}, around any JSON. */
+export function sealJson(value: unknown, passphrase: string, params: KdfParams = DEFAULT_KDF_PARAMS): BackupEnvelope {
   if (!passphrase) throw new BackupError('A passphrase is required to encrypt the backup.')
   const salt = randomBytes(24)
   const nonce = randomBytes(24)
@@ -977,7 +989,7 @@ export function encryptBackup(
     p: params.p_cost,
     dkLen: 32,
   })
-  const plaintext = encoder.encode(JSON.stringify(payload))
+  const plaintext = encoder.encode(JSON.stringify(value))
   const ciphertext = xchacha20poly1305(key, nonce).encrypt(plaintext)
   return {
     version: 1,
@@ -1020,6 +1032,11 @@ export function parseBackupEnvelope(text: string): BackupEnvelope {
  * passphrase or a tampered file fails the Poly1305 tag and throws.
  */
 export function decryptBackup(envelope: BackupEnvelope, passphrase: string): BackupPayload {
+  return parseBackupPayload(openSealed(envelope, passphrase))
+}
+
+/** The JSON bytes in an envelope, whatever they hold. */
+export function openSealed(envelope: BackupEnvelope, passphrase: string): Uint8Array {
   const salt = fromBase64(envelope.salt)
   const nonce = fromBase64(envelope.nonce)
   const ciphertext = fromBase64(envelope.ciphertext)
@@ -1029,11 +1046,9 @@ export function decryptBackup(envelope: BackupEnvelope, passphrase: string): Bac
     p: envelope.kdf_params.p_cost,
     dkLen: 32,
   })
-  let plaintext: Uint8Array
   try {
-    plaintext = xchacha20poly1305(key, nonce).decrypt(ciphertext)
+    return xchacha20poly1305(key, nonce).decrypt(ciphertext)
   } catch {
     throw new BackupError('Wrong passphrase, or the backup file is corrupt.')
   }
-  return parseBackupPayload(plaintext)
 }

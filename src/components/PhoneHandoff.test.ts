@@ -90,10 +90,16 @@ beforeEach(() => {
   ;(device as { masters: Array<{ npub: string }> }).masters = [{ npub: DEVICE_HEX }]
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  history.replaceState(null, '', '/')
+})
 
 describe('PhoneHandoff authority selection', () => {
   it('uses the exact authenticated legacy candidate for plain and protected links', async () => {
+    // The link opens this same copy of Sapwood, wherever on the site it is.
+    history.replaceState(null, '', '/sapwood/')
+    const address = `${location.origin}/sapwood`
     localStorage.setItem(LS_MNEMONIC, generateOperatorMnemonic())
     localStorage.setItem(LS_SK, LEGACY_SK)
     const [primary, legacy] = getOperatorCandidates()
@@ -107,7 +113,7 @@ describe('PhoneHandoff authority selection', () => {
     await fireEvent.click(screen.getByRole('button', { name: /show the plain link/ }))
 
     expect(handoff.buildHandoffLink).toHaveBeenCalledWith(
-      expect.any(String),
+      address,
       LEGACY_SK,
       DEVICE_HEX,
       ['wss://relay.example'],
@@ -131,7 +137,7 @@ describe('PhoneHandoff authority selection', () => {
       'correct horse battery staple',
     ))
     expect(handoff.buildProtectedHandoffLink).toHaveBeenCalledWith(
-      expect.any(String),
+      address,
       'ncryptsec1test',
       DEVICE_HEX,
       ['wss://relay.example'],

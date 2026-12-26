@@ -42,6 +42,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   off a taken board.
 - A switch for the signer's own unlock message to Sapwood, the one stable tag
   a locked signer posts; phones do not need it.
+- **One address.** The copy at `forgesworn.github.io/sapwood` is being retired, and a
+  browser keeps its keys separately for each address. That copy now says what the
+  browser has saved there and puts it in a file encrypted with a passphrase, which
+  `sapwood.forgesworn.dev/#/move` adds to what is there. Nothing at the new address is
+  replaced unless the owner says a signer has refused it, and nothing leaves the old
+  address without a file that holds all of it. New devices are set up at the new one.
 
 ### Fixed
 
@@ -204,6 +210,8 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   unlocked before Sapwood gave up). The reconnect now silences the watcher for
   the unseal budget, stops each failed probe from re-arming it, and treats an
   announcement as a real "still locked" signal only past that budget.
+- **Phone links from a copy that is not at the top of its site.** They left out the
+  path, so a QR code made at `forgesworn.github.io/sapwood` opened nothing.
 
 ## 0.15.0 — 2026-08-14
 

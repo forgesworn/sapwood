@@ -38,9 +38,16 @@ export interface PendingNetworkHandoff {
 
 function load(): KnownDevice[] {
   try {
-    const raw = localStorage.getItem(LS_KEY)
-    if (!raw) return []
-    const arr = JSON.parse(raw) as KnownDevice[]
+    return parseKnownDevices(localStorage.getItem(LS_KEY))
+  } catch {
+    return []
+  }
+}
+
+/** The signers in a stored list, this browser's or another's. */
+export function parseKnownDevices(raw: string | null): KnownDevice[] {
+  try {
+    const arr = JSON.parse(raw ?? '[]') as KnownDevice[]
     return Array.isArray(arr) ? arr.filter((d) => /^[0-9a-f]{64}$/i.test(d.pubHex)) : []
   } catch {
     return []
@@ -207,6 +214,20 @@ export function setDeviceLabel(pubHex: string, label: string): void {
     devices.push({ pubHex: key, relays: [], label: clean, lastSeen: new Date().toISOString() })
   }
   save(devices)
+}
+
+/** Add another browser's list. A signer in both keeps the name it has here, unless
+ *  nobody chose that one, and is looked for on the relays of both. */
+export function addKnownDevices(added: KnownDevice[]): void {
+  const devices = load()
+  for (const theirs of added) {
+    const ours = devices.find((d) => d.pubHex.toLowerCase() === theirs.pubHex.toLowerCase())
+    if (!ours) { devices.push(theirs); continue }
+    ours.relays = mergeRelays(ours.relays, theirs.relays)
+    if (ours.label === npubShort(ours.pubHex)) ours.label = theirs.label
+    if (theirs.lastSeen > ours.lastSeen) ours.lastSeen = theirs.lastSeen
+  }
+  if (devices.length) save(devices)
 }
 
 /** Insert or update a device, keyed by pubHex. Relays/label are merged, not lost. */

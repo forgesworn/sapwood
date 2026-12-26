@@ -67,7 +67,7 @@ function originOf(address: string): string | null {
  *  connected. Re-key it to the saved bridge address's exact origin, then drop
  *  the legacy key. If the address can't be parsed the token is dropped and the
  *  operator is simply re-prompted. */
-function migrateLegacyToken(): void {
+export function migrateLegacyToken(): void {
   let legacy: string | null = null
   try {
     legacy = localStorage.getItem(LEGACY_TOKEN_STORAGE_KEY)

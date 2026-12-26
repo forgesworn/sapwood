@@ -76,6 +76,10 @@ interface OperatorKeyring {
   credentials: Record<string, StoredOperatorCredential>
 }
 
+/** Where the records are read from: this browser, unless said otherwise. */
+type Read = (key: string) => string | null
+const thisBrowser: Read = (key) => localStorage.getItem(key)
+
 function emptyKeyring(): OperatorKeyring {
   return { version: 1, currentPubHex: null, credentials: Object.create(null) }
 }
@@ -105,11 +109,11 @@ function validMnemonicOperator(value: unknown): Operator | null {
 
 /** Parse only self-consistent credentials. The map key, secret and optional
  * mnemonic must all derive the same public key; corrupt entries fail closed. */
-function readPersistedKeyring(): OperatorKeyring {
+function readPersistedKeyring(read: Read): OperatorKeyring {
   const keyring = emptyKeyring()
   let parsed: unknown
   try {
-    const stored = localStorage.getItem(LS_KEYRING)
+    const stored = read(LS_KEYRING)
     if (!stored) return keyring
     parsed = JSON.parse(stored)
   } catch {
@@ -147,11 +151,11 @@ function readPersistedKeyring(): OperatorKeyring {
 
 /** Read the two pre-keyring singleton slots. Phrase remains first to preserve
  * their historical primary-key precedence when both exist. */
-function readLegacyOperators(): Operator[] {
+function readLegacyOperators(read: Read): Operator[] {
   const operators: Operator[] = []
-  const phrase = validMnemonicOperator(localStorage.getItem(LS_MNEMONIC))
+  const phrase = validMnemonicOperator(read(LS_MNEMONIC))
   if (phrase) operators.push(phrase)
-  const raw = validRawOperator(localStorage.getItem(LS_SK))
+  const raw = validRawOperator(read(LS_SK))
   if (raw && !operators.some((operator) => operator.pubHex === raw.pubHex)) operators.push(raw)
   return operators
 }
@@ -159,9 +163,9 @@ function readLegacyOperators(): Operator[] {
 /** Merge legacy singleton records on every read. This keeps direct old-format
  * imports usable even before startup migration runs and makes migration safe to
  * retry. A phrase enriches, rather than downgrades, a raw record for the same key. */
-function loadKeyring(): OperatorKeyring {
-  const keyring = readPersistedKeyring()
-  const legacy = readLegacyOperators()
+function loadKeyring(read: Read = thisBrowser): OperatorKeyring {
+  const keyring = readPersistedKeyring(read)
+  const legacy = readLegacyOperators(read)
   for (const operator of legacy) {
     const existing = keyring.credentials[operator.pubHex]
     if (!existing || (!existing.mnemonic && operator.mnemonic)) {
@@ -262,6 +266,32 @@ export function migrateOperatorStorage(): void {
 
 function storedOperators(): Operator[] {
   return operatorsFromKeyring(loadKeyring())
+}
+
+/** The operator keys in another browser's records, its current one first. */
+export function operatorsIn(read: Read): Operator[] {
+  return operatorsFromKeyring(loadKeyring(read))
+}
+
+/**
+ * Add another browser's keys, its current one first. None that is here is lost.
+ * This browser's current key stays current unless `takeOver`: the current key is
+ * the one that new signers are given, and every key is tried on a known one.
+ */
+export function addOperators(added: Operator[], takeOver: boolean): void {
+  const keyring = loadKeyring()
+  for (const { pubHex, skHex, mnemonic } of added) {
+    const known = keyring.credentials[pubHex]
+    if (!known || (!known.mnemonic && mnemonic)) {
+      keyring.credentials[pubHex] = { skHex, ...(mnemonic ? { mnemonic } : {}) }
+    }
+  }
+  const first = added[0]?.pubHex
+  if (first && (takeOver || !keyring.currentPubHex)) keyring.currentPubHex = first
+  const current = keyring.currentPubHex
+  if (!current) return
+  persistKeyring(keyring)
+  mirrorCurrentOperator(operatorFromCredential(current, keyring.credentials[current]!))
 }
 
 /**
