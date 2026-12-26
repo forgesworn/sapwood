@@ -16,6 +16,7 @@ import {
   buildDeriveIdentity, buildProvisionRemove, slotListRefusal,
   buildUsbMoveChallenge, buildUsbMove, buildUsbMoveSetting, parseUsbMoveChallenge, type UsbMoveChallenge,
   type Frame,
+  type FrameTypeValue,
 } from './frame.js'
 import { usbMoveDigest, usbMoveSettingDigest, signWithOperator, OPERATOR_REQUIRED_REASON } from './usb-move.js'
 import type { ConnectSlot, ExactClientPolicy, MasterInfo } from './types.js'
@@ -31,6 +32,7 @@ import {
   type DerivedPersona,
 } from './nip46-usb.js'
 import { dedupeIdentities } from './identity-key.js'
+import { signerLocked } from './locked.js'
 import { bunkerUriWithEndpoint } from './bunker.js'
 import { dedupeBy } from './dedupe.js'
 import { loadAvatarRungs, placeholderAvatar, buildSetIdentityMeta, type Avatar } from './avatar.js'
@@ -59,10 +61,11 @@ import { nip19 } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
 import { kindLabel } from './kinds.js'
 import {
-  DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, parseMaxClientSlots, relayListRefusal, relayPage,
+  DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, LIST_TOO_LARGE, parseMaxClientSlots, relayListRefusal, relayPage,
   slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
 import { assertLabelFits, clampLabel } from './slot-label.js'
+import { updatesPaused } from './update-check.js'
 import { identityName } from './identity-names.svelte.js'
 import { SlotCreateError } from './slot-create-error.js'
 import { plainReason, storageOutcome } from './storage-outcomes.js'
@@ -519,11 +522,17 @@ function handleFrame(frame: { type: number; payload: Uint8Array }, masterSlot?: 
   switch (frame.type) {
     case FrameType.PROVISION_LIST_RESPONSE:
       try {
-        const isLocked = () => device.masters.some((m) => m.locked === true)
-        const wasLocked = isLocked()
+        const wasLocked = signerLocked(device)
         device.masters = dedupeIdentities(JSON.parse(decoder.decode(frame.payload)) as MasterInfo[])
-        // It has unlocked, or restarted and locked. Either ends the USB session.
-        if (isLocked() !== wasLocked) forgetBridgeAuth()
+        if (signerLocked(device) !== wasLocked) {
+          // It has unlocked, or restarted and locked. Either ends the USB session.
+          forgetBridgeAuth()
+          if (wasLocked) {
+            // Both were refused while it was locked, so they are still unread.
+            device.usbMove = null
+            void refreshUsbNetworkState()
+          }
+        }
         // A selection carried over from another signer must not silently target
         // a different identity's slot table here.
         if (!device.masters.some((m) => m.slot === device.selectedSlot)) {
@@ -858,6 +867,7 @@ export async function syncIdentityMeta(): Promise<IdentityCardSync | null> {
           throw new StaleUsbSession()
         }
       }
+      if (!lastReason && await isLockedNow()) throw new IdentityCardSkipped('The signer is locked. Unlock it to send the card.')
       // Beta.40 and later say `storage_full:` when the pairings need the room.
       if (isStorageFull(lastReason)) throw new IdentityCardRefused(PICTURE_STORAGE_FULL)
       const pct = nvsPercentFull(info)
@@ -865,7 +875,7 @@ export async function syncIdentityMeta(): Promise<IdentityCardSync | null> {
         `The signer has no room for the picture${pct === null ? '' : ` (its storage is ${pct}% full)`}. Signing is not affected; the signer's card shows an initial instead.`,
       )
     } catch (e) {
-      if (e instanceof IdentityCardRefused) throw e
+      if (e instanceof IdentityCardRefused || e instanceof IdentityCardSkipped) throw e
       if (e instanceof StaleUsbSession) { attempt--; continue }
       lastErr = e // dead window or lost frame — wait out the blackout and retry
       await new Promise((r) => setTimeout(r, 2_000))
@@ -900,6 +910,7 @@ function resetIdMetaSync() {
  */
 async function autoSyncIdentityMeta() {
   if (device.mode !== 'serial' && device.mode !== 'relay') return
+  if (signerLocked(device)) return // The list it sends once unlocked comes back here.
   const npub = device.masters[0]?.npub
   if (!npub || idMetaSynced.has(npub)) return
   if ((idMetaAttempts.get(npub) ?? 0) >= ID_META_MAX_ATTEMPTS) return
@@ -1482,6 +1493,13 @@ export function clientSlotLimit(): number | null {
   return device.maxClientSlots
 }
 
+/** Rethrow a failed `list_clients` in the owner's words, where there are any. */
+async function failRelayList(error: unknown): Promise<never> {
+  const message = error instanceof Error ? error.message : String(error)
+  const words = relayListRefusal(message, LIST_TOO_LARGE.test(message) && await updatesPaused(device.relayStatus?.board))
+  throw words === message ? error : new Error(words)
+}
+
 /** Walk a paged relay `list_clients` and return every entry or throw. `stillCurrent`
  *  is checked after each page, so a walk that outlives its connection stops. */
 async function walkRelayClients(
@@ -1491,13 +1509,7 @@ async function walkRelayClients(
 ): Promise<unknown[]> {
   const limit = relayLimitForWalk()
   return walkSlotPages(async (from) => {
-    let raw: unknown
-    try {
-      raw = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, target)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      throw new Error(relayListRefusal(message))
-    }
+    const raw = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, target).catch(failRelayList)
     if (!stillCurrent()) throw new SlotPageError('The connection changed while the app list was being read.')
     return relayPage(raw)
   }, limit)
@@ -1618,7 +1630,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
         () => relayRefreshIsCurrent(current, generation, authorityEpoch),
       ) as Array<Record<string, unknown>>
     } else {
-      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget())
+      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget()).catch(failRelayList)
       clients = (res.clients as Array<Record<string, unknown>>) ?? []
     }
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
@@ -3469,8 +3481,9 @@ function usbNetworkReadAllowed(mutationToken?: symbol): boolean {
     : usbAuthorityMutationToken === mutationToken
 }
 
-/** Read this exact signer's redacted USB state. NACK proves old firmware; a
- * timeout remains unknown because the board may merely be rebooting. */
+/** Read this exact signer's redacted USB state. A NACK proves old firmware,
+ * unless the signer is locked; a timeout remains unknown because the board may
+ * merely be rebooting. */
 async function readUsbNetworkState(
   { mutationToken, publishAuthority = true }: UsbNetworkReadOptions = {},
 ): Promise<UsbNetworkState | null> {
@@ -3487,7 +3500,9 @@ async function readUsbNetworkState(
     if (generation !== device.connectionGeneration || device.mode !== 'serial'
       || !usbNetworkReadAllowed(mutationToken)) return null
     if (resp.type === FrameType.NACK) {
-      device.usbNetworkSupport = 'unsupported'
+      const locked = await isLockedNow()
+      if (generation !== device.connectionGeneration || device.mode !== 'serial') return null
+      device.usbNetworkSupport = locked ? 'unknown' : 'unsupported'
       device.usbNetworkState = null
       return null
     }
@@ -3583,6 +3598,9 @@ export async function patchNetworkOverUsb(patch: LocalNetConfigPatch): Promise<U
     }
     const state = await readUsbStateAfterReboot(generation, mutationToken)
     if (!state?.configured || state.revision <= current.revision) {
+      if (acknowledged && signerLocked(device)) {
+        throw new Error('The signer acknowledged the network change, then restarted locked. Unlock it to see its network.')
+      }
       throw new Error(acknowledged
         ? 'The signer acknowledged the network change but did not confirm it after reboot.'
         : 'The network change outcome is unknown. Reconnect by USB and read the signer state; it was not retried.')
@@ -3640,6 +3658,9 @@ export async function setOperatorOverUsb(operatorPubHex: string): Promise<UsbNet
     }
     const state = await readUsbStateAfterReboot(generation, mutationToken)
     if (!state?.configured || state.op_mgmt !== operator || state.revision <= current.revision) {
+      if (acknowledged && signerLocked(device)) {
+        throw new Error('The signer acknowledged the operator change, then restarted locked. Unlock it to see its operator.')
+      }
       throw new Error(acknowledged
         ? 'The signer acknowledged the operator change but did not confirm it after reboot.'
         : 'The operator-change outcome is unknown. Reconnect by USB and read the signer state; it was not retried.')
@@ -3751,6 +3772,12 @@ async function probeSerial() {
   }
 }
 
+/** A locked signer refuses with no reason, and so does older firmware. Asking
+ *  for its identities tells them apart, and tells the screens that it is locked. */
+async function isLockedNow(): Promise<boolean> {
+  return !!await serialVaultLockedSlots(serialTransport).catch(() => null)
+}
+
 export async function refreshMasters() {
   if (!device.connected) return
   const generation = device.connectionGeneration
@@ -3794,13 +3821,13 @@ export async function refreshSlots(slot?: number) {
       if (device.connectionGeneration === generation && device.mode === 'serial') {
         if (device.selectedSlot === s) device.slots = entries as ConnectSlot[]
         // Only an unlocked signer answers this, so a phone, say, has unlocked it.
-        if (device.masters.some((m) => m.locked === true)) void refreshMasters()
+        if (signerLocked(device)) void refreshMasters()
       }
     } catch (e) {
       if (device.connectionGeneration !== generation) return
       // A locked signer refuses this way. It has no fault to report, and asking
       // for its identities is what tells the screen that it is locked.
-      if (e instanceof UnexplainedRefusal && await serialVaultLockedSlots(serialTransport).catch(() => null)) return
+      if (e instanceof UnexplainedRefusal && await isLockedNow()) return
       if (device.connectionGeneration !== generation) return
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
     }
@@ -3942,7 +3969,7 @@ const IMMEDIATE_REFUSAL_MS = 3_000
  */
 export async function replaceUsbPairing(): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Connect the signer by USB cable first.')
-  if (device.masters.some(m => m.locked)) throw new Error(USB_HANDOVER_LOCKED)
+  if (signerLocked(device)) throw new Error(USB_HANDOVER_LOCKED)
   const secret = bridgeSecret()
   // An owner who requires the operator key for this has said so on the
   // signer; ask first rather than spend a refused button card.
@@ -4288,6 +4315,21 @@ function assertSameConnection(generation: number): void {
   }
 }
 
+/** Send a change to an app, or a request for its link, and return the answer.
+ *  Throws if the signer turns out to have restarted and locked. */
+async function sendSlotChange(
+  generation: number, frame: Uint8Array, expected: FrameTypeValue, timeoutMs = SERIAL_RTT_MS,
+): Promise<Frame> {
+  const resp = await serialTransport.sendAndReceive(frame, [expected, FrameType.NACK], timeoutMs)
+  assertSameConnection(generation)
+  if (resp.type === FrameType.NACK && !resp.payload.length) {
+    const locked = await isLockedNow()
+    assertSameConnection(generation)
+    if (locked) throw new Error('The signer is locked. Unlock it, then try again.')
+  }
+  return resp
+}
+
 /** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
 export async function serialCreateClient(
   label: string,
@@ -4296,8 +4338,7 @@ export async function serialCreateClient(
   const generation = device.connectionGeneration
   await ensureBridgeAuth()
   assertSameConnection(generation)
-  const resp = await serialTransport.sendAndReceive(buildConnSlotCreate(ms, label), [FrameType.CONNSLOT_CREATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
-  assertSameConnection(generation)
+  const resp = await sendSlotChange(generation, buildConnSlotCreate(ms, label), FrameType.CONNSLOT_CREATE_RESP)
   if (resp.type !== FrameType.CONNSLOT_CREATE_RESP) throw new SlotCreateError(new TextDecoder().decode(resp.payload).trim())
   const info = JSON.parse(new TextDecoder().decode(resp.payload)) as { slot_index: number; secret: string }
   const bunker_uri = await serialGetUri(info.slot_index, ms).catch(() => '')
@@ -4323,8 +4364,7 @@ export async function serialRevokeClient(
   const generation = device.connectionGeneration
   await ensureBridgeAuth()
   assertSameConnection(generation)
-  const resp = await serialTransport.sendAndReceive(buildConnSlotRevoke(master, slotIndex), [FrameType.CONNSLOT_REVOKE_RESP, FrameType.NACK], SERIAL_RTT_MS)
-  assertSameConnection(generation)
+  const resp = await sendSlotChange(generation, buildConnSlotRevoke(master, slotIndex), FrameType.CONNSLOT_REVOKE_RESP)
   const reply = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.CONNSLOT_REVOKE_RESP
   if (!saved && !noteUnsaved(reply, app.npub, `${app.label} is disconnected`, app)) throw disconnectRefused(reply)
@@ -4420,8 +4460,7 @@ export async function serialUpdateClient(slotIndex: number, changes: ClientUpdat
   await ensureBridgeAuth()
   assertSameConnection(generation)
   const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
-    serialTransport.sendAndReceive(buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], HOLD_TIMEOUT_MS))
-  assertSameConnection(generation)
+    sendSlotChange(generation, buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), FrameType.CONNSLOT_UPDATE_RESP, HOLD_TIMEOUT_MS))
   const npub = identityNpub(master)
   const reply = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.CONNSLOT_UPDATE_RESP
@@ -4438,8 +4477,7 @@ export async function serialGetUri(slotIndex: number, master = device.selectedSl
   const generation = device.connectionGeneration
   await ensureBridgeAuth()
   assertSameConnection(generation)
-  const resp = await serialTransport.sendAndReceive(buildConnSlotUri(master, slotIndex, lastRelays()), [FrameType.CONNSLOT_URI_RESP, FrameType.NACK], SERIAL_RTT_MS)
-  assertSameConnection(generation)
+  const resp = await sendSlotChange(generation, buildConnSlotUri(master, slotIndex, lastRelays()), FrameType.CONNSLOT_URI_RESP)
   if (resp.type !== FrameType.CONNSLOT_URI_RESP) throw new Error('URI fetch failed')
   return new TextDecoder().decode(resp.payload)
 }
@@ -5191,18 +5229,13 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
         if ((await relayCapabilities()).includes(LIST_CLIENTS_PAGED_CAPABILITY)) {
           assertContext()
           const clients = await walkSlotPages(async (from) => {
-            let page: unknown
-            try {
-              page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target)
-            } catch (error) {
-              throw new Error(relayListRefusal(error instanceof Error ? error.message : String(error)))
-            }
+            const page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
             assertContext()
             return relayPage(page)
           }, relayLimitForWalk())
           return parseSlotList(clients, 'relay')
         }
-        const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target)
+        const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
         assertContext()
         if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
           throw new Error('Malformed list_clients response')

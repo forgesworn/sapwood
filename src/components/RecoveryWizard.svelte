@@ -19,6 +19,7 @@
   } from '../lib/recovery.js'
   import { parseRelays, relayError } from '../lib/wizard.js'
   import { identityName } from '../lib/identity-names.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
 
   type Stage = 'intro' | 'natural-person' | 'fetch' | 'roster' | 'enrolling' | 'report'
 
@@ -121,7 +122,9 @@
       family identity and checks each one against the pubkey the roster expects. Keys never leave
       the signer.
     </p>
-    {#if guardian}
+    {#if signerLocked(device)}
+      <p class="hint-sm">The signer is locked. Unlock it on Home first.</p>
+    {:else if guardian}
       <p class="hint-sm">
         Recovering against <strong>{identityName(guardian) || guardian.npub.slice(0, 16) + '…'}</strong>
         (slot {guardian.slot}). This must be the identity provisioned from the guardian's recovery

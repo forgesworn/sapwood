@@ -64,3 +64,9 @@ export async function checkForUpdate(running: string | null, board: string | nul
     return null
   }
 }
+
+/** Whether the newest release leaves this board out, for a message that would
+ *  otherwise tell its owner to update. */
+export async function updatesPaused(board: string | null | undefined): Promise<boolean> {
+  return !!(await checkForUpdate(null, board ?? null))?.releaseWithoutBoard
+}

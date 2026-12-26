@@ -14,6 +14,7 @@
     sendVaultKeyOverRelay, vaultRelayDevicePub,
   } from '../lib/device.svelte.js'
   import { isBootPin } from '../lib/frame.js'
+  import { signerLocked } from '../lib/locked.js'
   import { npubToHex } from '../lib/known-devices.js'
   import {
     loadVaultKey, storeVaultKey, normaliseVaultKeyHex, serialVaultUnlock, serialVaultLockedSlots,
@@ -32,7 +33,7 @@
     return () => clearInterval(tick)
   })
 
-  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  const usbLocked = $derived(signerLocked(device))
   // Over WiFi the signer may be one we are connected to (it rebooted under us)
   // or one we dialled and could not reach because it was already locked — a
   // locked signer never completes the handshake, so `mode` never becomes

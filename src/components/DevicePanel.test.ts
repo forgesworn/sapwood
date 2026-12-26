@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
-import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
+import { tick } from 'svelte'
+import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip, usbDisplayFlip } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
@@ -193,6 +194,21 @@ describe('DevicePanel: an update for a signer over USB', () => {
   })
 })
 
+describe('DevicePanel: a backup without personas', () => {
+  it.each([
+    ['heltec-v4', 'Personas are saved only by newer signer firmware, and updates for this board are paused.'],
+    ['tdisplay', 'Personas are saved only by newer signer firmware.'],
+  ])('says what a %s can do about it', async (board, words) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked: false, npub: NPUB }] })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      version: '0.18.0-beta.53', boards: { 'heltec-v4': { version: '0.18.0-beta.39' }, tdisplay: { version: '0.18.0-beta.53' } },
+    }))))
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.18.0-beta.39', board })
+    const { container } = render(DevicePanel)
+    await waitFor(() => expect(container.querySelector('.backup-restore')?.textContent?.replace(/\s+/g, ' ')).toContain(`${words} The file lists`))
+  })
+})
+
 describe('DevicePanel: after an install over USB', () => {
   it('has the firmware row and the readings follow the restarted signer', async () => {
     ;(device as { mode: string }).mode = 'serial'
@@ -306,6 +322,29 @@ describe('DevicePanel boot PIN', () => {
     const { container } = render(DevicePanel)
     await fireEvent.click(summaryRow(container, 'After a power cut'))
     expect(container.querySelectorAll('.boot-pin')).toHaveLength(sections)
+  })
+})
+
+describe('DevicePanel over USB: a signer that is locked', () => {
+  it('offers no backup, screen or network change, and does not disconnect every app, until it has unlocked', async () => {
+    const becomes = (locked: boolean) => Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked, npub: NPUB }] })
+    Object.assign(device, { slots: [{ slot_index: 1, label: 'Damus' }] })
+    vi.mocked(usbDisplayFlip).mockClear().mockResolvedValue(false)
+    becomes(true)
+    render(DevicePanel)
+    const all = () => screen.getByRole('button', { name: 'Disconnect all 1', hidden: true }) as HTMLButtonElement
+    const locked = () => (document.body.textContent?.match(/The signer is locked\. Unlock it above/g) ?? []).length
+    await tick()
+    expect(usbDisplayFlip).not.toHaveBeenCalled()
+    expect(all().disabled).toBe(true)
+    expect(locked()).toBe(3)
+
+    becomes(false)
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Screen orientation', hidden: true })).toBeTruthy())
+    expect(usbDisplayFlip).toHaveBeenCalledTimes(1)
+    expect(all().disabled).toBe(false)
+    expect(locked()).toBe(0)
+    Object.assign(device, { slots: [] })
   })
 })
 

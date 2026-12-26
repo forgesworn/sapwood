@@ -12,6 +12,7 @@
     device, serialTransport, httpTransport, getFirmwareVersion, refreshMasters, forgetBridgeAuth, disconnect,
     type FirmwareInfo,
   } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import { streamOta, OtaError, OtaRefused, OtaStatus } from '../lib/ota.js'
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
@@ -136,7 +137,7 @@
   const usbBoard = $derived(BOARDS.find((board) => board.id === boardKey))
   // A locked signer refuses every image sent to its firmware. Re-flashing goes
   // round the firmware, so `quickUsbUpdate` works all the same.
-  const locked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  const locked = $derived(signerLocked(device))
   const lockedOut = $derived(locked && !!appUrl)
 
   async function runUpdate(data: Uint8Array, signature?: Uint8Array) {
@@ -489,6 +490,7 @@
 <style>
   .ota { color: var(--text); }
   .ota a { color: var(--green); }
+  .ota .btn { white-space: normal; }
 
   .usb-steps { font-size: 0.88rem; }
   .steps-head { margin: 0 0 0.5rem; color: var(--text); font-weight: 600; }

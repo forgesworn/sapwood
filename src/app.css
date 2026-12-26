@@ -89,7 +89,7 @@ body {
 .btn-warn:hover:not(:disabled) { background: #3a2410; }
 
 .btn-sm { font-size: 0.8rem; font-weight: 600; padding: 0.35rem 0.85rem; border-radius: 4px; }
-.btn-block { display: block; width: 100%; }
+.btn-block { display: block; width: 100%; white-space: normal; overflow-wrap: break-word; }
 
 /* A borderless inline text action (e.g. Cancel, Dismiss, rename links). */
 .btn-link {

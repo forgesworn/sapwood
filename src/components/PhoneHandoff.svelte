@@ -8,6 +8,7 @@
   import { qrSvg } from '../lib/qr.js'
   import { onDestroy } from 'svelte'
   import { device } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import { findStoredOperatorByPubHex, type Operator } from '../lib/op-mgmt.js'
   import { buildHandoffLink, buildProtectedHandoffLink, encryptOperator } from '../lib/import-link.svelte.js'
   import { nip19 } from 'nostr-tools'
@@ -97,7 +98,7 @@
   // guesses from the browser's primary key or a global relay cache.
   const handoffOperator = $derived<Operator | null>(provenOperator())
   const visible = $derived(
-    !!hex && (device.mode === 'serial' || device.mode === 'relay'),
+    !!hex && (device.mode === 'serial' || device.mode === 'relay') && !signerLocked(device),
   )
   const ready = $derived(visible && relays.length > 0 && handoffOperator !== null)
   const authorityKey = $derived(

@@ -10,6 +10,7 @@
     mgmtRevokeClient, mgmtApproveSigning, mgmtUpdateClient, mgmtCanApproveSigning,
     mgmtClientUri, getFirmwareVersion,
   } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import { appIdentity, describeAppIdentity, linkIdentity } from '../lib/app-identity.js'
   import { copyText } from '../lib/clipboard.js'
   import {
@@ -82,7 +83,7 @@
 
   // A signer on the cable that is waiting to be unlocked, by VaultUnlock's
   // banner or a phone. It signs nothing and refuses most requests until then.
-  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  const usbLocked = $derived(signerLocked(device))
 
   // Keep the connected-apps list fresh (relay/http also poll in device state).
   // A locked signer refuses it, and is asked as soon as it has unlocked.
@@ -212,7 +213,7 @@
     pairingBackup.lastExportAt ? `Last backup: ${pairingBackupRelativeTime(pairingBackup.lastExportAt)}` : 'Last backup: never',
   )
   const showPairingBackupNudge = $derived(
-    hasIdentity && pairingBackup.needsBackup && !pairingBackupSnoozed,
+    hasIdentity && !usbLocked && pairingBackup.needsBackup && !pairingBackupSnoozed,
   )
 
   // --- Firmware nudge ---
@@ -563,7 +564,7 @@
 
   <!-- The one thing most people come here to do -->
   <ConnectApp ondone={() => refreshSlots()} onrelays={canManageInline ? openRelays : undefined} />
-  {#if canManageInline}
+  {#if canManageInline && !usbLocked}
     <p class="relays-line">Apps reach your signer through its relays.
       <button class="btn-link" onclick={openRelays}>Manage relays</button></p>
   {/if}

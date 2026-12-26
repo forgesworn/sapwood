@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import { nip19 } from 'nostr-tools'
 import ConnectApp from './ConnectApp.svelte'
 import {
@@ -7,9 +8,9 @@ import {
 } from '../lib/device.svelte.js'
 
 // Mock the transport layer; the flow logic (connect-flow + client-presets) is real.
-vi.mock('../lib/device.svelte.js', () => ({
+vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: { mode: 'relay', connected: true, error: null, relays: ['wss://relay.trotters.cc'], masters: [], selectedSlot: 0 },
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ mode: 'relay', connected: true, error: null, relays: ['wss://relay.trotters.cc'], masters: [], selectedSlot: 0 }),
   mgmtCreateClient: vi.fn(),
   mgmtNostrconnect: vi.fn(),
   supportsPairingIdentity: vi.fn(() => false),
@@ -247,5 +248,34 @@ describe('ConnectApp approval signpost', () => {
   it('does not ask for a hold over WiFi, where none is needed', async () => {
     await toPermissions()
     expect(screen.queryByText(/hold its button/)).toBeNull()
+  })
+})
+
+describe('ConnectApp: a signer over USB that is locked', () => {
+  const becomes = (locked: boolean) => Object.assign(device, { mode: 'serial', masters: [{ slot: 0, npub: 'npub1x', locked }] })
+  afterEach(() => { device.masters = [] })
+
+  it('is not offered an app until it has unlocked', async () => {
+    becomes(true)
+    render(ConnectApp)
+    expect(screen.queryByText('Connect an app')).toBeNull()
+    becomes(false)
+    await tick()
+    expect(screen.getByText('Connect an app')).toBeTruthy()
+  })
+
+  it('keeps the link it made just before a restart, which is shown only once', async () => {
+    becomes(false)
+    const { container } = render(ConnectApp)
+    await fireEvent.click(screen.getByText('Connect an app'))
+    await fireEvent.input(container.querySelector('input')!, { target: { value: 'Damus' } })
+    await fireEvent.click(screen.getByText('Continue'))
+    await fireEvent.click(screen.getByText('Create connection'))
+    await screen.findByText('Connection ready')
+    becomes(true)
+    await tick()
+    expect(screen.getByText(RESULT.bunker_uri)).toBeTruthy()
+    await fireEvent.click(screen.getByText('Done'))
+    expect(screen.queryByText('Connect an app')).toBeNull()
   })
 })
