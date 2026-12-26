@@ -10,3 +10,14 @@ import type { MasterInfo } from './types.js'
 export function signerLocked(d: { mode: string; masters: readonly MasterInfo[] }): boolean {
   return d.mode === 'serial' && d.masters.some((m) => m.locked === true)
 }
+
+/**
+ * Whether the signer on the cable has yet to say which identities it holds: it
+ * has just been connected or has restarted, or it does not answer. None on
+ * screen does not mean that it has none.
+ */
+export function unreadOverUsb(d: {
+  mode: string; masters: readonly MasterInfo[]; usbProbing: boolean; usbSilent: boolean
+}): boolean {
+  return d.mode === 'serial' && !d.masters.length && (d.usbProbing || d.usbSilent)
+}

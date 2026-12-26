@@ -7,7 +7,7 @@
     serialDerivePersona, serialRemovePersona, serialRenamePersona,
   } from '../lib/device.svelte.js'
   import { httpTransport } from '../lib/http.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { signerLocked, unreadOverUsb } from '../lib/locked.js'
   import { identityKey } from '../lib/identity-key.js'
   import { identityName, localIdentityName, setIdentityName, IDENTITY_NAME_MAX } from '../lib/identity-names.svelte.js'
   import Provision from './Provision.svelte'
@@ -18,6 +18,7 @@
 
   // It lists its identities, and refuses any change to them.
   const locked = $derived(signerLocked(device))
+  const unread = $derived(device.mode === 'http' ? !device.identitiesRead : unreadOverUsb(device))
 
   const MODE_LABELS: Record<number, string> = {
     0: 'BUNKER',
@@ -215,8 +216,8 @@
           </ul>
         </details>
       </div>
-    {:else if device.mode === 'http' && !device.identitiesRead}
-      <p class="empty">{device.statusError
+    {:else if unread}
+      <p class="empty">{device.statusError || device.usbSilent
         ? 'The identities on this signer could not be read.'
         : 'Reading this signer’s identities…'}</p>
     {:else if device.masters.length === 0}
