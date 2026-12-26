@@ -6,7 +6,7 @@ import {
   patchNetworkOverUsb,
 } from '../lib/device.svelte.js'
 import { getOrCreateOperator } from '../lib/op-mgmt.js'
-import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
+import { DEFAULT_SIGNER_RELAYS, SUGGESTED_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
 
 vi.mock('../lib/device.svelte.js', async () => {
   const { createSubscriber } = await import('svelte/reactivity')
@@ -333,6 +333,30 @@ describe('Connectivity USB network changes', () => {
     render(Connectivity)
     await waitFor(() => expect((screen.getByLabelText('WiFi SSID') as HTMLInputElement).value).toBe('Device WiFi'))
     expect(screen.queryByText(/Currently on/)).toBeNull()
+  })
+
+  // Svelte 5.58.1 and later throw here (sveltejs/svelte#19371) and lose the
+  // updates that were waiting. Svelte is pinned until this passes on a newer one.
+  it('shows no WiFi form while the radio is off, and one that works when WiFi is chosen', async () => {
+    ;(device as { mode: string }).mode = 'serial'
+    ;(device as { usbNetworkSupport: string }).usbNetworkSupport = 'supported'
+    ;(device as { usbNetworkState: object | null }).usbNetworkState = {
+      ...USB_STATE, mode: 'usb', ssid: '', relays: [], password_set: false,
+    }
+    render(Connectivity)
+    expect((screen.getByLabelText('Mode') as HTMLSelectElement).value).toBe('usb')
+    expect(screen.queryByLabelText('WiFi SSID')).toBeNull()
+
+    await fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'wifi' } })
+    expect(screen.getByLabelText('WiFi SSID')).toBeTruthy()
+    const offered = () => screen.queryAllByRole('button', { name: /^\+ / }).map((b) => b.textContent)
+    const all = SUGGESTED_SIGNER_RELAYS.map((relay) => `+ ${relay.replace('wss://', '')}`)
+    expect(offered()).toEqual(all)
+
+    await fireEvent.click(screen.getByRole('button', { name: all[0] }))
+    expect(screen.getByLabelText('WiFi SSID')).toBeTruthy()
+    expect(screen.getByText(SUGGESTED_SIGNER_RELAYS[0]!)).toBeTruthy()
+    expect(offered()).toEqual(all.slice(1))
   })
 
   it('refuses the unsafe whole-config editor on old firmware', () => {
