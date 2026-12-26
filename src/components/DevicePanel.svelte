@@ -667,8 +667,13 @@
     device.mode === 'relay' ? 'WiFi' : device.mode === 'serial' ? 'USB cable' : device.mode === 'http' ? 'Bridge' : '',
   )
   const displayStateWord = $derived(screenFlip === null ? '' : screenFlip ? 'Flipped' : 'Upright')
+  // "OK" takes a reading that could have been bad. A bridge passes none on, older
+  // firmware has none, and an operator of one identity is not sent any.
+  const hasReadings = $derived(!!lastReset || !!storage
+    || (typeof freeHeap === 'number' && typeof largestBlock === 'number'))
   const diagnosticsStateWord = $derived(
-    lastReset?.crash || fragmented || (storage && storage.state !== 'ok') ? 'Needs a look' : 'OK',
+    lastReset?.crash || recoveryReason || fragmented || trimmed || (storage && storage.state !== 'ok') ? 'Needs a look'
+      : hasReadings ? 'OK' : 'No readings',
   )
   const bridgeStateWord = $derived(typeof device.bridgeInfo?.mode === 'string' ? device.bridgeInfo.mode : '')
 </script>
@@ -1115,7 +1120,11 @@
         <h3 class="section-row-title">Diagnostics</h3>
         <span class="section-row-state">{diagnosticsStateWord}</span>
       </summary>
-      <p class="hint">Live numbers from the signer.</p>
+      <p class="hint">
+        {hasReadings ? 'Live numbers from the signer.'
+          : overBridge ? 'Sapwood gets no restart, memory or storage readings over a bridge.'
+            : 'The signer has not sent its restart, memory or storage readings.'}
+      </p>
       <table class="kv-table"><tbody>
         <tr><td class="label">Connected over</td><td>{modeLabel()}</td></tr>
         <tr><td class="label">Address</td><td class="mono">{device.portInfo || '--'}</td></tr>
