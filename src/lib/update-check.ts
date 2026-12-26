@@ -11,6 +11,8 @@ export interface UpdateCheck {
   upgrade: boolean
   /** The bundle's release, when it has no build for this board. */
   releaseWithoutBoard: string | null
+  /** See `updatesThroughFirmware`. */
+  throughFirmware: boolean
 }
 
 /** The board's entry in the bundle. Null for a signer that did not name its
@@ -36,6 +38,16 @@ export function releaseWithoutBoard(manifest: FirmwareManifest, board: string | 
   return isUpgrade(bundledFirmwareVersion(manifest, board), manifest.version) ? manifest.version : null
 }
 
+/**
+ * Whether this board installs an update through the firmware it is running,
+ * which refuses one while the signer is locked. The bundle marks the others
+ * `ota: false`: they have one firmware slot, and are rewritten from outside it.
+ */
+export function updatesThroughFirmware(manifest: FirmwareManifest, board: string | null): boolean {
+  const key = firmwareBoardKey(manifest, board)
+  return !!key && manifest.boards?.[key]?.ota !== false
+}
+
 export async function checkForUpdate(running: string | null, board: string | null = null): Promise<UpdateCheck | null> {
   try {
     const manifest = await fetchFirmwareManifest()
@@ -46,6 +58,7 @@ export async function checkForUpdate(running: string | null, board: string | nul
       running,
       upgrade: !!running && isUpgrade(running, latest),
       releaseWithoutBoard: releaseWithoutBoard(manifest, board),
+      throughFirmware: updatesThroughFirmware(manifest, board),
     }
   } catch {
     return null

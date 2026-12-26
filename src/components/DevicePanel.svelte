@@ -637,6 +637,7 @@
   const summaryInput = $derived<DeviceSummaryInput>({
     updateCheck: updateInfo === undefined ? 'checking' : updateInfo ? 'done' : 'failed',
     updateAvailable: !!updateInfo?.upgrade,
+    updateThroughFirmware: !!updateInfo?.throughFirmware,
     updateVersion: updateInfo?.latest ?? null,
     updatesPaused: !!updateInfo?.releaseWithoutBoard,
     runningVersion,

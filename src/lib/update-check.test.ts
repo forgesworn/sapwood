@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { checkForUpdate, firmwareBoardKey, releaseWithoutBoard } from './update-check'
+import { checkForUpdate, firmwareBoardKey, releaseWithoutBoard, updatesThroughFirmware } from './update-check'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -13,6 +13,7 @@ describe('checkForUpdate', () => {
       running: '0.14.0',
       upgrade: true,
       releaseWithoutBoard: null,
+      throughFirmware: false,
     })
     expect(await checkForUpdate('0.15.0')).toMatchObject({ upgrade: false })
     // A signer ahead of the bundle must not be offered a downgrade.
@@ -66,6 +67,18 @@ describe('checkForUpdate', () => {
     }))))
     expect(await checkForUpdate('0.18.0-beta.35', 'tdisplay'))
       .toMatchObject({ latest: '0.18.0-beta.36', upgrade: true })
+  })
+})
+
+describe('updatesThroughFirmware', () => {
+  const manifest = { version: '0.18.0', boards: { 'heltec-v4': { ota: true }, 'heltec-v3': {}, tdisplay: { ota: false }, c6: { ota: false } } }
+
+  it.each([
+    ['heltec-v4', true], ['heltec-v3', true], ['tdisplay', false], ['esp32c6', false], ['something-else', false], [null, false],
+  ])('%s: %s', async (board, through) => {
+    expect(updatesThroughFirmware(manifest, board)).toBe(through)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(manifest))))
+    expect((await checkForUpdate('0.17.0', board))?.throughFirmware ?? false).toBe(through)
   })
 })
 

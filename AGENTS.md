@@ -72,7 +72,7 @@ TypeScript port of `heartwood-common/src/frame.rs` in `src/lib/frame.ts`. Frame 
 | SESSION_AUTH | 0x21 | host -> device | 32-byte bridge secret; reply SESSION_ACK 0x22 (0x00 ok / 0x01 wrong / 0x02 none set) |
 | CONNSLOT_LIST | 0x42 | host -> device | master_slot (1), or master_slot + from (2) for one page when the board's `max_client_slots` is above 16; secrets redacted, no session needed. A page answers `{clients, next}`, older firmware a bare array |
 | CONNSLOT_REVOKE | 0x46 | host -> device | master_slot (1) + slot_index (1); needs SESSION_AUTH first. A `storage_*` NACK means the app is off but a restart may bring it back (`src/lib/storage-outcomes.ts`); an empty slot answers `not found` in the success frame |
-| OTA_BEGIN | 0x30 | host -> device | size_u32_be + sha256 (requires button) |
+| OTA_BEGIN | 0x30 | host -> device | size_u32_be + sha256 (requires button; a locked or empty signer NACKs it) |
 | OTA_CHUNK | 0x31 | host -> device | offset_u32_be + data |
 | OTA_FINISH | 0x32 | host -> device | (empty) |
 | OTA_STATUS | 0x33 | device -> host | status_byte |

@@ -126,6 +126,13 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   an install over USB it claimed the version bundled for the board, even for your
   own file, and could call that confirmed from a reading taken before the install.
   Sapwood now asks the signer again once it has restarted.
+- **A locked signer is not offered an update it would refuse.** A V3 or V4 locked
+  with a PIN or a vault key takes no firmware over USB. Sapwood offered it all the
+  same, told you to hold the button for a minute, then closed the connection. It
+  now says the signer is locked, and offers the update once it is unlocked. It
+  also notices when an update leaves the signer locked again. Boards with one
+  firmware slot still update while locked. `sapwood firmware update` reports the
+  refusal at once.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

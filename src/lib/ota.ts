@@ -58,6 +58,19 @@ export class OtaError extends Error {
   }
 }
 
+/**
+ * The device would not start: it answered OTA_BEGIN with a NACK, not a status,
+ * and never asked for its button. A locked device does that without a reason;
+ * one with no identity yet says so.
+ */
+export class OtaRefused extends OtaError {
+  constructor(reason: string) {
+    super(reason
+      ? `The device refused the update: ${reason}.`
+      : 'The device refused the update without asking for its button, as a locked signer does. Unlock it, then try again.')
+  }
+}
+
 function be32(n: number): Uint8Array {
   return new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff])
 }
@@ -127,11 +140,15 @@ export async function streamOta(
     if (sig) p.set(sig, 36)
     return p
   }
-  const begin = (sig?: Uint8Array) => transport.sendAndReceive(
-    buildFrame(FrameType.OTA_BEGIN, beginPayload(sig)),
-    [FrameType.OTA_STATUS],
-    60_000,
-  )
+  const begin = async (sig?: Uint8Array) => {
+    const resp = await transport.sendAndReceive(
+      buildFrame(FrameType.OTA_BEGIN, beginPayload(sig)),
+      [FrameType.OTA_STATUS, FrameType.NACK],
+      60_000,
+    )
+    if (resp.type === FrameType.NACK) throw new OtaRefused(new TextDecoder().decode(resp.payload).trim())
+    return resp
+  }
   let beginResp: Awaited<ReturnType<typeof begin>>
   if (!signature) {
     beginResp = await begin()

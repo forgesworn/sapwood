@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { streamOta, OtaStatus, OtaError, OTA_CHUNK_SIZE, type OtaTransport } from './ota.js'
+import { streamOta, OtaStatus, OtaError, OtaRefused, OTA_CHUNK_SIZE, type OtaTransport } from './ota.js'
 import { FrameType } from './frame.js'
 
 // A scripted transport: returns the given OTA_STATUS byte per call, in order,
@@ -164,6 +164,29 @@ describe('streamOta', () => {
     expect(frameType(calls[1]!)).toBe(FrameType.OTA_BEGIN)
     expect(payloadOf(calls[1]!).length).toBe(36)
     expect(frameType(calls.at(-1)!)).toBe(FrameType.OTA_FINISH)
+  })
+
+  // A locked signer, or one with no identity yet, answers BEGIN with a NACK and
+  // never asks for its button. Only the empty one gives a reason.
+  it.each([
+    ['locked', '', /refused the update without asking for its button, as a locked signer does\. Unlock it, then try again\./],
+    ['empty', 'no identity: provision first', /refused the update: no identity: provision first\./],
+  ])('gives up at once on the refusal of a signer that is %s', async (_how, reason, message) => {
+    for (const signature of [undefined, new Uint8Array(64)]) {
+      const asked: number[][] = []
+      const transport: OtaTransport = {
+        async sendAndReceive(_frame, expectedTypes) {
+          asked.push(expectedTypes)
+          return { type: FrameType.NACK, payload: new TextEncoder().encode(reason) }
+        },
+      }
+      const failed = await streamOta(transport, bytes(4096), {}, signature).catch((e: unknown) => e)
+      expect(failed).toBeInstanceOf(OtaRefused)
+      expect(failed).toBeInstanceOf(OtaError)
+      expect((failed as Error).message).toMatch(message)
+      // One BEGIN, and it was listening for the refusal.
+      expect(asked).toEqual([[FrameType.OTA_STATUS, FrameType.NACK]])
+    }
   })
 
   it('does not fall back to unsigned on a disconnect', async () => {

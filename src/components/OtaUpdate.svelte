@@ -8,12 +8,15 @@
   // heartwood-esp32 release and pulled in with `npm run sync:firmware`), so we can
   // show "running vX → update to vY" and update in one click — no .bin hunting.
   import { onMount } from 'svelte'
-  import { device, serialTransport, httpTransport, getFirmwareVersion, disconnect, type FirmwareInfo } from '../lib/device.svelte.js'
-  import { streamOta, OtaError, OtaStatus } from '../lib/ota.js'
+  import {
+    device, serialTransport, httpTransport, getFirmwareVersion, refreshMasters, forgetBridgeAuth, disconnect,
+    type FirmwareInfo,
+  } from '../lib/device.svelte.js'
+  import { streamOta, OtaError, OtaRefused, OtaStatus } from '../lib/ota.js'
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
   import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets'
-  import { bundledFirmwareVersion, firmwareBoardKey, releaseWithoutBoard } from '../lib/update-check'
+  import { bundledFirmwareVersion, firmwareBoardKey, releaseWithoutBoard, updatesThroughFirmware } from '../lib/update-check'
   import { usbUpdate, runUsbUpdate, usbUpdateBusy, clearUsbUpdate } from '../lib/usb-update.svelte.js'
   import ResetCallout from './ResetCallout.svelte'
 
@@ -115,6 +118,8 @@
       if (!restarted) return
       onreading?.(info)
       if (status === 'done') message = info ? `Your signer has restarted and reports v${info.version}.` : ''
+      // A PIN or a vault key locks it again at every restart.
+      if (info) void refreshMasters()
     })()
     return () => { current = false }
   })
@@ -126,9 +131,13 @@
   // Factory-only boards carry ota:false (no OTA slot — they update by re-flashing);
   // an omitted ota is treated as capable (legacy manifest).
   const boardMeta = $derived(boardKey ? (available?.boards?.[boardKey] ?? null) : null)
-  const otaCapable = $derived(!!boardMeta && boardMeta.ota !== false)
+  const otaCapable = $derived(!!available && updatesThroughFirmware(available, deviceBoard))
   const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `${FIRMWARE_ASSETS}/${BOARD_DIR[boardKey]}/app.bin` : null)
   const usbBoard = $derived(BOARDS.find((board) => board.id === boardKey))
+  // A locked signer refuses every image sent to its firmware. Re-flashing goes
+  // round the firmware, so `quickUsbUpdate` works all the same.
+  const locked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  const lockedOut = $derived(locked && !!appUrl)
 
   async function runUpdate(data: Uint8Array, signature?: Uint8Array) {
     clearUsbUpdate()
@@ -168,8 +177,15 @@
       }, signature)
       status = 'done'
       message = 'Done. Your signer is restarting with the new firmware.'
+      forgetBridgeAuth()
       restarts++
     } catch (e) {
+      // Offered because it was not locked when Sapwood last asked. It locks
+      // itself by restarting, which ends the USB session too.
+      if (e instanceof OtaRefused) {
+        forgetBridgeAuth()
+        void refreshMasters()
+      }
       status = 'error'
       message = e instanceof Error ? e.message : 'The update could not be completed.'
       suggestUsb =
@@ -272,6 +288,12 @@
   </p>
 {/snippet}
 
+{#snippet lockedNotice(what: string)}
+  <p class="hint">Your signer is locked, so it refuses {what}.</p>
+  <!-- Nothing tells Sapwood when a phone unlocks it. -->
+  <button class="btn btn-secondary btn-sm check-again" onclick={() => refreshMasters()}>Check again</button>
+{/snippet}
+
 <section class="ota" aria-label="Update firmware">
   {#if heading}<h2 class="section-title">Update firmware</h2>{/if}
 
@@ -312,6 +334,7 @@
       </tbody></table>
     {/if}
     {#if missedRelease}{@render pausedNotice()}{/if}
+    {#if lockedOut}{@render lockedNotice('updates until it is unlocked')}{/if}
 
     {#if device.mode === 'http'}
       <!-- The cable update needs the button and a signed image, not the bridge's
@@ -362,18 +385,20 @@
         </p>
       {:else}
         {#if !missedRelease}<p class="success-text fw-ok">Your signer is up to date.</p>{/if}
-        {#if appUrl}
+        {#if appUrl && !locked}
           <button class="btn btn-secondary" disabled={busy} onclick={updateToLatest}>Re-install v{latest}</button>
         {/if}
       {/if}
     {:else if latest && appUrl}
-      <p class="hint">
-        A newer firmware is bundled here. Your signer will ask you to approve it with its button,
-        check it, and restart, rolling back on its own if anything is wrong.
-      </p>
-      <button class="btn btn-primary" disabled={busy} onclick={updateToLatest}>
-        {busy ? 'Updating…' : `Update to v${latest} →`}
-      </button>
+      {#if !locked}
+        <p class="hint">
+          A newer firmware is bundled here. Your signer will ask you to approve it with its button,
+          check it, and restart, rolling back on its own if anything is wrong.
+        </p>
+        <button class="btn btn-primary" disabled={busy} onclick={updateToLatest}>
+          {busy ? 'Updating…' : `Update to v${latest} →`}
+        </button>
+      {/if}
       <p class="hint-sm">
         Board with only one firmware slot, such as an early V4? It can't install over the air.
         <button class="btn btn-link btn-sm" disabled={busy} onclick={quickUsbUpdate}>Update over USB instead</button>
@@ -398,22 +423,26 @@
       <p class="hint">No bundled firmware was found. Use your own <code>.bin</code> below.</p>
     {/if}
 
-    <button class="advanced-toggle" onclick={() => (showAdvanced = !showAdvanced)}>
-      {showAdvanced ? '▾' : '▸'} Advanced: install a firmware file
-    </button>
-    {#if showAdvanced}
-      <label class="file-picker" class:has-file={!!file}>
-        <input type="file" accept=".bin" onchange={handleFileSelect} disabled={busy} />
-        {file ? `${file.name} · ${formatSize(file.size)}` : 'Choose a firmware .bin file'}
-      </label>
-      {#if file}
-        <label class="file-picker" class:has-file={!!sigFile}>
-          <input type="file" accept=".sig" onchange={handleSigFileSelect} disabled={busy} />
-          {sigFile ? sigFile.name : 'Signature (.sig): newer firmware requires it'}
+    {#if !lockedOut}
+      <button class="advanced-toggle" onclick={() => (showAdvanced = !showAdvanced)}>
+        {showAdvanced ? '▾' : '▸'} Advanced: install a firmware file
+      </button>
+      {#if showAdvanced && locked}
+        {@render lockedNotice('a firmware file')}
+      {:else if showAdvanced}
+        <label class="file-picker" class:has-file={!!file}>
+          <input type="file" accept=".bin" onchange={handleFileSelect} disabled={busy} />
+          {file ? `${file.name} · ${formatSize(file.size)}` : 'Choose a firmware .bin file'}
         </label>
-        <button class="btn btn-primary" disabled={busy} onclick={updateFromFile}>
-          {busy ? 'Updating…' : 'Update over USB →'}
-        </button>
+        {#if file}
+          <label class="file-picker" class:has-file={!!sigFile}>
+            <input type="file" accept=".sig" onchange={handleSigFileSelect} disabled={busy} />
+            {sigFile ? sigFile.name : 'Signature (.sig): newer firmware requires it'}
+          </label>
+          <button class="btn btn-primary" disabled={busy} onclick={updateFromFile}>
+            {busy ? 'Updating…' : 'Update over USB →'}
+          </button>
+        {/if}
       {/if}
     {/if}
 
@@ -470,6 +499,7 @@
 
   .fw-status { margin-bottom: 1rem; }
   .fw-ok { margin: 0 0 0.8rem; }
+  .check-again { margin-bottom: 0.8rem; }
 
   .advanced-toggle {
     display: block; margin: 1rem 0 0.6rem; padding: 0; background: none; border: none;

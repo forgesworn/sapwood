@@ -5,6 +5,7 @@ function base(overrides: Partial<DeviceSummaryInput> = {}): DeviceSummaryInput {
   return {
     updateCheck: 'done',
     updateAvailable: false,
+    updateThroughFirmware: false,
     updateVersion: null,
     updatesPaused: false,
     runningVersion: '0.18.0',
@@ -162,6 +163,18 @@ describe('attentionRows', () => {
 
   it('does not flag a locked signer as "not encrypted"', () => {
     expect(attentionRows(base({ locked: true, unlockMode: null }))).toEqual([])
+  })
+
+  // A locked signer refuses an update sent to its firmware. A board rewritten
+  // from outside its firmware takes one, locked or not.
+  it.each([
+    [true, true, []],
+    [true, false, ['firmware']],
+    [false, true, ['firmware']],
+  ])('offers an update a signer would refuse to nobody (locked %s, through its firmware %s)', (locked, updateThroughFirmware, cards) => {
+    const input = base({ locked, updateThroughFirmware, updateAvailable: true, updateVersion: '0.19.0' })
+    expect(attentionRows(input).map((r) => r.id)).toEqual(cards)
+    expect(deviceSummaryRows(input).find((r) => r.id === 'firmware')?.text).toBe('Update available: v0.19.0')
   })
 
   it('offers an Update action over USB, and How to update over WiFi', () => {
