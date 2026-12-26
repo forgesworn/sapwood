@@ -176,6 +176,32 @@ describe('DevicePanel: trying the list of bundled firmware again', () => {
   })
 })
 
+describe('DevicePanel: after an install over USB', () => {
+  it('has the firmware row and the readings follow the restarted signer', async () => {
+    ;(device as { mode: string }).mode = 'serial'
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url.endsWith('version.json')
+      ? JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': { ota: true } } }) : new Uint8Array(8))))
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.17.0', board: 'heltec-v4', last_reset: 'power-on', uptime_s: 90 })
+    // The signer takes every update frame: ready, chunk received, verified.
+    vi.mocked(serialTransport.sendAndReceive).mockImplementation(async (frame) =>
+      ({ type: FrameType.OTA_STATUS, payload: Uint8Array.of(frame[2] - FrameType.OTA_BEGIN) }))
+    const { container } = render(DevicePanel)
+    const row = (title: string) => summaryRow(container, title).textContent
+    const update = await screen.findByRole('button', { name: 'Update to v0.18.0 →' })
+    await waitFor(() => expect(row('Firmware')).toContain('Update available: v0.18.0'))
+    expect(row('Diagnostics')).toContain('OK')
+
+    let answer!: (info: Awaited<ReturnType<typeof getFirmwareVersion>>) => void
+    vi.mocked(getFirmwareVersion).mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+    await fireEvent.click(update)
+    await waitFor(() => expect(row('Firmware')).toContain('Version unknown'))
+    expect(row('Diagnostics')).toContain('No readings')
+    answer({ version: '0.18.0', board: 'heltec-v4', last_reset: 'panic', uptime_s: 3 })
+    await waitFor(() => expect(row('Firmware')).toContain('Up to date (v0.18.0)'))
+    expect(row('Diagnostics')).toContain('Needs a look')
+  })
+})
+
 describe('DevicePanel summary: the diagnostics row', () => {
   const word = (container: HTMLElement) =>
     summaryRow(container, 'Diagnostics').querySelector('.section-row-state')!.textContent

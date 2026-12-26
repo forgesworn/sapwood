@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import OtaUpdate from './OtaUpdate.svelte'
 import { device, getFirmwareVersion } from '../lib/device.svelte.js'
-import { usbUpdate } from '../lib/usb-update.svelte.js'
+import { OtaError, OtaStatus, streamOta } from '../lib/ota.js'
+import { clearUsbUpdate, usbUpdate } from '../lib/usb-update.svelte.js'
+
+vi.mock('../lib/ota.js', async (real) => ({ ...(await real<typeof import('../lib/ota.js')>()), streamOta: vi.fn() }))
 
 // Reactive, as in DevicePanel.test.ts, so a test can change the connection.
 vi.mock('../lib/device.svelte.js', async () => {
@@ -11,7 +14,7 @@ vi.mock('../lib/device.svelte.js', async () => {
   const subscribe = createSubscriber((update) => { notify = update; return () => { notify = () => {} } })
   const device = new Proxy({ connected: true, mode: 'serial', relayStatus: null, awaitingButton: null } as Record<string, unknown>, {
     get(target, key) { subscribe(); return Reflect.get(target, key) },
-    set(target, key, value) { const ok = Reflect.set(target, key, value); notify(); return ok },
+    set(target, key, value) { const changed = Reflect.get(target, key) !== value; const ok = Reflect.set(target, key, value); if (changed) notify(); return ok },
   })
   return { device, serialTransport: {}, httpTransport: {}, getFirmwareVersion: vi.fn(), disconnect: vi.fn() }
 })
@@ -230,6 +233,177 @@ describe('OtaUpdate over USB, when the list of bundled firmware is not there', (
     await settled()
     expect(text()).toContain('No bundled firmware was found. Use your own .bin below.')
     expect(retry()).toBeNull()
+  })
+})
+
+describe('OtaUpdate over USB, after an install', () => {
+  type Info = Awaited<ReturnType<typeof getFirmwareVersion>>
+  const RESTARTING = 'Your signer is restarting with the new firmware.'
+  // Each question the panel asks the signer, held until the test answers it.
+  let asked: Array<(info: Info) => void> = []
+  const answer = async (version: string | null, board = 'heltec-v4') => {
+    await vi.waitFor(() => expect(asked).not.toHaveLength(0))
+    asked.shift()!(version ? { version, board } as Info : null)
+    await settled()
+  }
+  const shows = (version: string) => expect(text()).toMatch(new RegExp(`On your signer\\s*v${version} ?Bundled`))
+  const showsNone = () => expect(text()).not.toMatch(/On your signer\s*v|up to date|Confirmed|reports/)
+
+  const bundled = () => fireEvent.click(screen.getByRole('button', { name: /^(Update to|Re-install) v0\.18\.0-beta\.39/ }))
+  const ownFile = async () => {
+    await fireEvent.click(screen.getByRole('button', { name: /install a firmware file/ }))
+    const files = [new File([new Uint8Array(8)], 'own-build.bin')]
+    await fireEvent.change(document.querySelector('input[type=file]')!, { target: { files } })
+    await fireEvent.click(await screen.findByRole('button', { name: /^Update over USB →/ }))
+  }
+
+  beforeEach(() => {
+    asked = []
+    vi.mocked(getFirmwareVersion).mockReset().mockImplementation(() => new Promise((resolve) => { asked.push(resolve) }))
+    vi.mocked(streamOta).mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url.endsWith('version.json') ? JSON.stringify(MANIFEST) : new Uint8Array(8))))
+  })
+  afterEach(() => { clearUsbUpdate() })
+
+  it.each([
+    ['their own file, over the bundled version', '0.18.0-beta.39', ownFile],
+    ['their own file, over an older version', '0.18.0-beta.36', ownFile],
+    ['the bundled version again', '0.18.0-beta.39', bundled],
+    ['the bundled version, over an older one', '0.18.0-beta.36', bundled],
+  ])('claims no version after %s until the signer reports one', async (_what, before, install) => {
+    const onreading = vi.fn()
+    render(OtaUpdate, { props: { onreading } })
+    await answer(before)
+    shows(before)
+    await install()
+    await vi.waitFor(() => expect(text()).toContain(RESTARTING))
+    await settled()
+    showsNone()
+    expect(text()).toContain('Reading which firmware your signer has')
+    expect(onreading.mock.calls).toEqual([[null]])
+
+    await answer('0.18.0-beta.40')
+    shows('0.18.0-beta.40')
+    expect(text()).toContain('Your signer has restarted and reports v0.18.0-beta.40.')
+    expect(text()).not.toContain(RESTARTING)
+    expect(onreading.mock.calls).toEqual([[null], [{ version: '0.18.0-beta.40', board: 'heltec-v4' }]])
+  })
+
+  it('shows the old version, and offers the update again, when the signer went back to it', async () => {
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await answer('0.18.0-beta.36')
+    shows('0.18.0-beta.36')
+    expect(text()).toContain('Your signer has restarted and reports v0.18.0-beta.36.')
+    expect(offers()).toContain('Update to v0.18.0-beta.39 →')
+  })
+
+  it('gives a signer that is slow to start a few chances to answer', async () => {
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await answer(null)
+    await answer(null)
+    showsNone()
+    expect(text()).toContain(RESTARTING)
+    await answer('0.18.0-beta.39')
+    shows('0.18.0-beta.39')
+  })
+
+  it('says so when the signer never answers, and does not send its owner to the Flasher', async () => {
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await bundled()
+    for (let i = 0; i < 3; i++) await answer(null)
+    expect(asked).toHaveLength(0)
+    showsNone()
+    expect(text()).toContain('Your signer has not answered since the update. Disconnect and connect again to see which firmware it runs.')
+    expect(text()).not.toContain(RESTARTING)
+    expect(screen.queryByRole('link', { name: 'Flasher' })).toBeNull()
+  })
+
+  it('keeps what the signer said when the install fails', async () => {
+    const onreading = vi.fn()
+    vi.mocked(streamOta).mockRejectedValue(new OtaError('It refused.', OtaStatus.ERR_SIG))
+    render(OtaUpdate, { props: { onreading } })
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await vi.waitFor(() => expect(text()).toContain('It refused.'))
+    await settled()
+    shows('0.18.0-beta.36')
+    expect(offers()).toContain('Update to v0.18.0-beta.39 →')
+    expect(asked).toHaveLength(0)
+    expect(onreading).not.toHaveBeenCalled()
+  })
+
+  it.each(['0.18.0-beta.40', null])('takes nothing from the old connection once the cable has gone (%s)', async (late) => {
+    const onreading = vi.fn()
+    render(OtaUpdate, { props: { onreading } })
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    Object.assign(device, { mode: 'http' })
+    await settled()
+    await answer(late)
+    expect(text()).not.toContain('v0.18.0')
+    expect(asked).toHaveLength(0)
+    expect(onreading.mock.calls).toEqual([[null]])
+  })
+
+  it('leaves the message alone once another file is chosen', async () => {
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await ownFile()
+    await vi.waitFor(() => expect(text()).toContain(RESTARTING))
+    await fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File([new Uint8Array(8)], 'next.bin')] } })
+    await answer('0.18.0-beta.40')
+    shows('0.18.0-beta.40')
+    expect(text()).not.toMatch(/restarted|restarting/)
+  })
+
+  describe('that rewrote the board over USB', () => {
+    beforeEach(() => {
+      Object.assign(usbUpdate, { status: 'done', message: 'Firmware v0.18.0-beta.52 is written.', installedVersion: '0.18.0-beta.52' })
+    })
+
+    it('claims no version until the signer reports one, and drops the lot when dismissed', async () => {
+      render(OtaUpdate)
+      await settled()
+      showsNone()
+      await answer('0.18.0-beta.52', 'tdisplay')
+      shows('0.18.0-beta.52')
+      expect(text()).toContain('Confirmed: the signer itself reports v0.18.0-beta.52.')
+      await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      expect(text()).not.toMatch(/Confirmed|is written/)
+      shows('0.18.0-beta.52')
+    })
+
+    it('claims no version for a signer that never answers', async () => {
+      render(OtaUpdate)
+      await answer(null)
+      expect(asked).toHaveLength(0)
+      showsNone()
+      expect(text()).toContain('Last step: press RESET on the board')
+    })
+
+    it('still asks for RESET when the signer reports another version', async () => {
+      render(OtaUpdate)
+      await answer('0.18.0-beta.50', 'tdisplay')
+      shows('0.18.0-beta.50')
+      expect(text()).toContain('Last step: press RESET on the board')
+      expect(text()).not.toContain('Confirmed')
+    })
+
+    it.each([
+      ['over WiFi', { mode: 'relay', relayStatus: { board: 'tdisplay' } }],
+      ['behind a bridge', { mode: 'http' }],
+    ])('does not claim it of a signer %s', async (_where, connection) => {
+      Object.assign(device, connection)
+      render(OtaUpdate)
+      await settled()
+      showsNone()
+    })
   })
 })
 

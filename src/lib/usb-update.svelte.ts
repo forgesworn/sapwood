@@ -16,7 +16,7 @@ export const usbUpdate = $state({
   status: 'idle' as UsbUpdateStatus,
   progress: 0,
   message: '',
-  /** The version the last successful run wrote, until the signer reports it. */
+  /** The version the last successful run wrote, to compare with what the signer reports. */
   installedVersion: null as string | null,
   /** The board the last run wrote, so the RESET step can name its button. */
   board: null as { id: string; label: string } | null,
@@ -33,6 +33,7 @@ export function clearUsbUpdate(): void {
   usbUpdate.status = 'idle'
   usbUpdate.progress = 0
   usbUpdate.message = ''
+  usbUpdate.installedVersion = null
 }
 
 export interface UsbUpdateOptions {

@@ -8,7 +8,7 @@
   // heartwood-esp32 release and pulled in with `npm run sync:firmware`), so we can
   // show "running vX → update to vY" and update in one click — no .bin hunting.
   import { onMount } from 'svelte'
-  import { device, serialTransport, httpTransport, getFirmwareVersion, disconnect } from '../lib/device.svelte.js'
+  import { device, serialTransport, httpTransport, getFirmwareVersion, disconnect, type FirmwareInfo } from '../lib/device.svelte.js'
   import { streamOta, OtaError, OtaStatus } from '../lib/ota.js'
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
@@ -49,10 +49,10 @@
   let available = $state<FirmwareManifest | null | undefined>()
   // What the signer on the cable says it is. Undefined until it has answered,
   // null if it never did.
-  let usbInfo = $state<{ version: string; board: string } | null | undefined>()
-  // Set optimistically after a successful OTA: the device rebooted into the
-  // version we just sent, before any transport re-reads it.
-  let optimisticVersion = $state<string | null>(null)
+  let usbInfo = $state<FirmwareInfo | null | undefined>()
+  // Raised when an install over the cable restarts the signer, so what it said
+  // before no longer counts.
+  let restarts = $state(0)
 
   const canUpdate = $derived(device.connected && (device.mode === 'serial' || device.mode === 'http'))
   // A USB re-flash runs from app-level state (lib/usb-update), because it
@@ -65,12 +65,9 @@
     status === 'waiting' || status === 'uploading' || status === 'verifying' || usbUpdateBusy(),
   )
   // What the signer is running: over WiFi from get_status (firmware ≥0.13.2),
-  // over USB from the FIRMWARE_INFO frame. Older firmware → unknown.
-  // A USB re-flash remounts this panel, so its version is read again from the
-  // signer; the one it sent only stands in until that report arrives.
-  const running = $derived(optimisticVersion
-    ?? (device.mode === 'relay' ? device.relayStatus?.version ?? null : usbInfo?.version ?? null)
-    ?? usbUpdate.installedVersion)
+  // over USB from the FIRMWARE_INFO frame. Older firmware → unknown. Never the
+  // version an install sent: only the signer knows what it is running.
+  const running = $derived((device.mode === 'relay' ? device.relayStatus?.version : usbInfo?.version) ?? null)
   // Null when the signer has not said. A bridge never does.
   const deviceBoard = $derived((device.mode === 'relay' ? device.relayStatus?.board : usbInfo?.board) || null)
   const boardKey = $derived(available ? firmwareBoardKey(available, deviceBoard) : null)
@@ -99,20 +96,31 @@
   onMount(loadList)
 
   // What the connected device is running over USB (older firmware → null).
-  // Re-read on every reconnect so a post-update replug turns the optimistic
-  // "should now be vX" into the device's own confirmed report. An answer belongs
-  // to the connection that gave it: the next one may be another board.
+  // Re-read on every reconnect: an answer belongs to the connection that gave
+  // it, and the next one may be another board. Re-read after an install too. The
+  // signer restarts without reading another frame, so the next answer is from
+  // the firmware it started. Joining WiFi can keep it from the cable for longer
+  // than one read lasts, so it is asked up to three times.
   $effect(() => {
     usbInfo = undefined
     if (!device.connected || device.mode !== 'serial') return
+    const restarted = restarts > 0
+    if (restarted) onreading?.(null)
     let current = true
-    void getFirmwareVersion().then((info) => { if (current) usbInfo = info })
+    void (async () => {
+      let info = await getFirmwareVersion()
+      for (let more = restarted ? 2 : 0; more && !info && current; more--) info = await getFirmwareVersion()
+      if (!current) return
+      usbInfo = info
+      if (!restarted) return
+      onreading?.(info)
+      if (status === 'done') message = info ? `Your signer has restarted and reports v${info.version}.` : ''
+    })()
     return () => { current = false }
   })
 
-  /** The device itself reports the version we just installed. */
-  const sentVersion = $derived(optimisticVersion ?? usbUpdate.installedVersion)
-  const updateConfirmed = $derived(!!sentVersion && usbInfo?.version === sentVersion)
+  /** The signer itself reports the version a USB re-flash wrote. */
+  const updateConfirmed = $derived(!!usbUpdate.installedVersion && usbInfo?.version === usbUpdate.installedVersion)
 
   // The connected board's manifest entry, and whether it supports OTA at all.
   // Factory-only boards carry ota:false (no OTA slot — they update by re-flashing);
@@ -160,7 +168,7 @@
       }, signature)
       status = 'done'
       message = 'Done. Your signer is restarting with the new firmware.'
-      optimisticVersion = latest // it rebooted into the version we just sent
+      restarts++
     } catch (e) {
       status = 'error'
       message = e instanceof Error ? e.message : 'The update could not be completed.'
@@ -251,8 +259,10 @@
     heading?: boolean
     /** The owner asked for the list of bundled firmware again. */
     onretry?: () => void
+    /** An install restarted the signer: null, then what it reports (null if it never does). */
+    onreading?: (info: FirmwareInfo | null) => void
   }
-  let { heading = true, onretry }: Props = $props()
+  let { heading = true, onretry, onreading }: Props = $props()
 </script>
 
 {#snippet pausedNotice()}
@@ -326,6 +336,11 @@
       </p>
     {:else if usbInfo === undefined}
       <p class="hint">Reading which firmware your signer has…</p>
+    {:else if !usbInfo && status === 'done'}
+      <p class="hint">
+        Your signer has not answered since the update. Disconnect and connect again to see which
+        firmware it runs.
+      </p>
     {:else if !deviceBoard}
       <p class="hint">
         Your signer did not say which board it is, so no firmware is offered here. Disconnect and
