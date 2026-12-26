@@ -124,11 +124,12 @@ import {
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
-  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectSerial,
+  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
 import { RelayTransport } from './relay-transport.js'
+import { VaultAnnouncementWatcher } from './vault.js'
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { usbMoveDigest, usbMoveSettingDigest } from './usb-move.js'
 import { joinedSsid } from './joined-network.js'
@@ -3914,6 +3915,105 @@ describe('moving from the cable to WiFi', () => {
       await going
       expect([device.mode, device.connected]).toEqual(['relay', true])
     })
+  })
+})
+
+describe('one connection at a time', () => {
+  const { pubHex, master } = freshMaster()
+  const tell = (listeners: ((event: unknown) => void)[], event: object) => { for (const listener of listeners) listener(event) }
+  const plugIn = () => tell(serialMock.listeners, { kind: 'connected', port: 'USB' })
+  const bridgeAnswers = () => tell(httpListeners, { kind: 'connected', port: 'HTTP http://bridge' })
+  const go = () => connectRelay(pubHex, ['wss://r.example'])
+  const open = () => relayInstances.filter((relay) => !relay.closed).length
+  const now = () => [device.mode, device.connected]
+
+  beforeEach(() => {
+    relayInstances.length = 0
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockReset().mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return { master_count: 1, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      return method === 'list_clients' ? { clients: [{ slot_index: 1, label: 'Primal' }] } : { ok: true }
+    })
+    serialMock.disconnect.mockReset().mockImplementation(async () => tell(serialMock.listeners, { kind: 'disconnected' }))
+    serialMock.sendAndReceive.mockReset().mockReturnValue(new Promise(() => {}))
+    vi.mocked(httpTransport.connect).mockReset().mockImplementation(async () => bridgeAnswers())
+    vi.mocked(httpTransport.disconnect).mockReset().mockImplementation(async () => tell(httpListeners, { kind: 'disconnected' }))
+  })
+  afterEach(async () => {
+    await disconnect()
+    serialMock.disconnect.mockReset()
+    serialMock.sendAndReceive.mockReset()
+    vi.mocked(httpTransport.connect).mockReset()
+    vi.mocked(httpTransport.disconnect).mockReset()
+  })
+
+  it('ends a WiFi session that began while the owner was choosing a port', async () => {
+    await go()
+    expect([device.masters.length, device.slots.length, open()]).toEqual([1, 1, 1])
+    plugIn()
+    expect(now()).toEqual(['serial', true])
+    expect(open()).toBe(0)
+    // Nothing of the WiFi session is left for the cable's to be mistaken for.
+    expect([device.masters, device.slots, device.relays, device.relayStatus]).toEqual([[], [], [], null])
+  })
+
+  it('ends a bridge session that began while the owner was choosing a port', async () => {
+    await connectHttp('http://bridge')
+    device.masters = [master]
+    plugIn()
+    expect(httpTransport.disconnect).toHaveBeenCalledOnce()
+    expect([...now(), device.masters]).toEqual(['serial', true, []])
+  })
+
+  it.each([['the cable', plugIn], ['WiFi', go]])('stops asking for a bridge\'s token once %s has connected', async (_what, connect) => {
+    tell(httpListeners, { kind: 'auth-required', rejected: false })
+    expect(device.apiTokenRequired).toBe(true)
+    await connect()
+    expect(device.apiTokenRequired).toBe(false)
+  })
+
+  it('ends the last WiFi session when another signer is opened', async () => {
+    await go()
+    await go()
+    expect(relayInstances).toHaveLength(2)
+    expect([open(), ...now()]).toEqual([1, 'relay', true])
+  })
+
+  it.each([
+    ['the cable', plugIn, 'serial'],
+    ['WiFi', go, 'relay'],
+  ])('drops a bridge that answers after %s has connected', async (_what, connect, mode) => {
+    let answer = () => {}
+    vi.mocked(httpTransport.connect).mockImplementationOnce(() => new Promise((resolve) => {
+      answer = () => { bridgeAnswers(); resolve() }
+    }))
+    const late = connectHttp('http://bridge')
+    await connect()
+    answer()
+    await expect(late).rejects.toThrow('Another connection was made first.')
+    expect(httpTransport.disconnect).toHaveBeenCalledOnce()
+    expect(now()).toEqual([mode, true])
+  })
+
+  it('keeps watching for a locked signer until another connection is made', async () => {
+    const watch = vi.spyOn(VaultAnnouncementWatcher.prototype, 'start').mockImplementation(() => {})
+    const stop = vi.spyOn(VaultAnnouncementWatcher.prototype, 'close').mockImplementation(() => {})
+    const dial = vi.spyOn(RelayTransport.prototype, 'connect').mockRejectedValueOnce(new Error('timed out'))
+    getOrCreateOperator()
+    try {
+      await expect(go()).rejects.toThrow('timed out')
+      expect(watch).toHaveBeenCalledOnce()
+      stop.mockClear()
+      vi.useFakeTimers() // or the idle watch that this starts would tick during other tests
+      await connectSerial() // the owner closes the port chooser
+      expect(stop).not.toHaveBeenCalled()
+      plugIn()
+      expect(stop).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+      for (const spy of [watch, stop, dial]) spy.mockRestore()
+    }
   })
 })
 

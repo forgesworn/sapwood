@@ -340,8 +340,8 @@ export class HttpTransport {
       this.authPrompted = false
       this.emit({ kind: 'connected', port: `HTTP ${url}` })
 
-      // Connect WebSocket for log streaming.
-      this.connectLogSocket()
+      // Connect WebSocket for log streaming, unless the page turned this down.
+      if (this._connected) this.connectLogSocket()
     } catch (e) {
       this.emit({ kind: 'error', message: e instanceof Error ? e.message : 'Connection failed' })
       if (this._connected) this.endSession()
