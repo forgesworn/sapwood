@@ -56,6 +56,8 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   Each card says one thing about what its app may do instead of up to four, and the
   reminder that saved permissions are no proof of a connection stands once above the
   list. "Allow signing" no longer shows the question about disconnecting while it works.
+- **Identity says where personas are managed.** Over WiFi or a bridge, the buttons that
+  rename and remove one were missing without a word. It now asks for a USB connection.
 
 ### Fixed
 

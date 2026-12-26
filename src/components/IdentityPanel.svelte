@@ -321,6 +321,9 @@
           {/if}
         </div>
       {/each}
+      {#if !locked && device.mode !== 'serial' && device.masters.some((m) => m.persona)}
+        <p class="hint-sm">To add, rename or remove a persona, connect the signer to this computer by USB.</p>
+      {/if}
     {/if}
   </section>
 
