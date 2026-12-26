@@ -1381,6 +1381,10 @@
     display: inline-flex; align-items: center; gap: 0.4rem;
   }
   .section-row > :not(summary) { padding: 0 0 1.25rem; }
+  /* The section itself leaves room at its end. It may end in another component,
+     which this file's rules do not reach, or a table, which takes no padding. */
+  .section-row[open] { padding-bottom: 1.25rem; }
+  .section-row > :global(:last-child) { padding-bottom: 0; margin-bottom: 0; }
   .section-row :global(.hint),
   .section-row :global(.hint-sm) { max-width: 68ch; }
 
