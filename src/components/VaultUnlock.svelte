@@ -4,6 +4,8 @@
   // USB: a PROVISION_LIST row with locked:true means the signer booted into
   //   "Locked — Await unlock" and refuses everything until VAULT_UNLOCK lands
   //   over an authenticated bridge session, or PIN_UNLOCK with no session.
+  // Bridge: the same rows, but heartwoodd takes neither secret from us, so the
+  //   banner only says how to unlock it there.
   // WiFi: a locked signer can't answer management at all; it announces on
   //   kind 24135 (one-time unlock keypair, p-tagged to the operator) and we
   //   answer with a kind-24136 NIP-44 delivery. Delivery is manual-tap only,
@@ -14,7 +16,7 @@
     sendVaultKeyOverRelay, vaultRelayDevicePub,
   } from '../lib/device.svelte.js'
   import { isBootPin } from '../lib/frame.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { bridgeSignerLocked, signerLocked } from '../lib/locked.js'
   import { npubToHex } from '../lib/known-devices.js'
   import {
     loadVaultKey, storeVaultKey, normaliseVaultKeyHex, serialVaultUnlock, serialVaultLockedSlots,
@@ -273,6 +275,22 @@
       <button class="btn btn-link btn-sm" disabled={busy} onclick={() => (choosePin = true)}>It has a boot PIN</button>
     {/if}
     {#if status}<p class="hint-sm vault-status">{status}</p>{/if}
+  </section>
+{:else if bridgeSignerLocked(device)}
+  <section class="card card--warn vault-banner" role="alert">
+    <h2 class="vault-title">Signer is locked</h2>
+    <p class="hint no-gap">
+      Its keys are encrypted at rest, so it signs nothing until it is unlocked. Sapwood cannot do
+      that through a bridge.
+    </p>
+    <p class="hint-sm vault-sub">
+      Unlock it from an enrolled phone. Or give heartwoodd its boot PIN (<code>HEARTWOOD_PIN</code>)
+      or its vault key (<code>vault.key</code> in the data folder), then restart heartwoodd.
+    </p>
+    <p class="warn-text">
+      Be sure of the PIN. Five wrong ones erase the signer and every key on it, and an older
+      heartwoodd sends it again at every start.
+    </p>
   </section>
 {:else if relayAsking}
   <section class="card card--warn vault-banner" role="alert">

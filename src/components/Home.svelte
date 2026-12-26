@@ -10,7 +10,7 @@
     mgmtRevokeClient, mgmtApproveSigning, mgmtUpdateClient, mgmtCanApproveSigning,
     mgmtClientUri, getFirmwareVersion,
   } from '../lib/device.svelte.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { isLocked } from '../lib/locked.js'
   import { appIdentity, describeAppIdentity, linkIdentity } from '../lib/app-identity.js'
   import { copyText } from '../lib/clipboard.js'
   import {
@@ -81,16 +81,16 @@
   })
   const displayName = $derived(customLabel ?? 'Your signer')
 
-  // A signer on the cable that is waiting to be unlocked, by VaultUnlock's
-  // banner or a phone. It signs nothing and refuses most requests until then.
-  const usbLocked = $derived(signerLocked(device))
+  // It is waiting to be unlocked, and VaultUnlock's banner says how. It signs
+  // nothing and refuses most requests until then.
+  const locked = $derived(isLocked(device))
 
   // Keep the connected-apps list fresh (relay/http also poll in device state).
   // A locked signer refuses it, and is asked as soon as it has unlocked.
-  $effect(() => { if (device.connected && !usbLocked) refreshSlots() })
+  $effect(() => { if (device.connected && !locked) refreshSlots() })
 
   // Why the signer card cannot call the signer live, if it cannot.
-  const notLive = $derived(usbLocked ? 'Your signer is locked' : device.statusError ? 'Last check failed' : null)
+  const notLive = $derived(locked ? 'Your signer is locked' : device.statusError ? 'Last check failed' : null)
 
   function startRename() {
     nameInput = customLabel ?? ''
@@ -213,7 +213,7 @@
     pairingBackup.lastExportAt ? `Last backup: ${pairingBackupRelativeTime(pairingBackup.lastExportAt)}` : 'Last backup: never',
   )
   const showPairingBackupNudge = $derived(
-    hasIdentity && !usbLocked && pairingBackup.needsBackup && !pairingBackupSnoozed,
+    hasIdentity && !locked && pairingBackup.needsBackup && !pairingBackupSnoozed,
   )
 
   // --- Firmware nudge ---
@@ -250,7 +250,7 @@
   const fwUpdateAvailable = $derived(
     (device.mode === 'serial' || device.mode === 'relay')
     && isUpgrade(fwRunning, fwLatest)
-    && !(usbLocked && fwManifest && updatesThroughFirmware(fwManifest, fwBoard)),
+    && !(locked && fwManifest && updatesThroughFirmware(fwManifest, fwBoard)),
   )
 
   // One-click recovery from a USB hiccup (e.g. after pressing RESET): re-pick the
@@ -564,7 +564,7 @@
 
   <!-- The one thing most people come here to do -->
   <ConnectApp ondone={() => refreshSlots()} onrelays={canManageInline ? openRelays : undefined} />
-  {#if canManageInline && !usbLocked}
+  {#if canManageInline && !locked}
     <p class="relays-line">Apps reach your signer through its relays.
       <button class="btn-link" onclick={openRelays}>Manage relays</button></p>
   {/if}
@@ -594,12 +594,12 @@
             <option value={m.slot}>{identityName(m) || `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
           {/each}
         </select>
-      {:else if device.slots.length > 0 && !usbLocked}
+      {:else if device.slots.length > 0 && !locked}
         <span class="apps-count">{device.slots.length}</span>
       {/if}
     </div>
 
-    {#if usbLocked}
+    {#if locked}
       <p class="empty">Unlock the signer to see its apps.</p>
     {:else if device.slots.length === 0}
       <p class="empty">{device.masters.some((m) => !m.persona && m.slot === device.selectedSlot && (m.apps ?? 0) > 0)

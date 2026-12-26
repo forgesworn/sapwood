@@ -32,7 +32,7 @@ import {
   type DerivedPersona,
 } from './nip46-usb.js'
 import { dedupeIdentities } from './identity-key.js'
-import { signerLocked } from './locked.js'
+import { bridgeSignerLocked, signerLocked } from './locked.js'
 import { bunkerUriWithEndpoint } from './bunker.js'
 import { dedupeBy } from './dedupe.js'
 import { loadAvatarRungs, placeholderAvatar, buildSetIdentityMeta, type Avatar } from './avatar.js'
@@ -380,6 +380,9 @@ const bridgeReads: Record<'identities' | 'apps', string | null> = { identities: 
 function bridgeRead(masterSlot: number | undefined, failed: string | null): void {
   if (device.mode !== 'http' || (masterSlot !== undefined && masterSlot !== device.selectedSlot)) return
   bridgeReads[masterSlot === undefined ? 'identities' : 'apps'] = failed
+  // A locked signer refuses to list its apps, which is no fault to report. It
+  // may have been asked before it was known to be locked.
+  if (bridgeSignerLocked(device)) bridgeReads.apps = null
   // With no identity there are no apps to read, and some bridges call that a fault.
   device.statusError = bridgeReads.identities ?? (device.masters.length ? bridgeReads.apps : null)
 }
@@ -3919,7 +3922,7 @@ export async function refreshSlots(slot?: number) {
       if (device.connectionGeneration !== generation) return
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
     }
-  } else if (device.mode === 'http') {
+  } else if (device.mode === 'http' && !bridgeSignerLocked(device)) {
     await httpTransport.fetchSlots(s)
   }
 }

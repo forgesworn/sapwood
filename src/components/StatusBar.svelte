@@ -1,6 +1,6 @@
 <script lang="ts">
   import { device } from '../lib/device.svelte.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { isLocked } from '../lib/locked.js'
 
   const identityCount = $derived(device.masters.filter((m) => !m.persona).length)
   // App connections live per identity, so the true total is the sum across
@@ -11,7 +11,7 @@
     ? counted.reduce((sum, m) => sum + (m.apps ?? 0), 0)
     : device.slots.length)
   // A locked signer does not say how many apps it holds.
-  const locked = $derived(signerLocked(device))
+  const locked = $derived(isLocked(device))
 </script>
 
 {#if device.connected && device.masters.length > 0}

@@ -5267,6 +5267,23 @@ describe('an error over a bridge', () => {
     expect(device.statusError).toBeNull()
   })
 
+  it('is not that a locked signer keeps its apps to itself', async () => {
+    const locked = { ...freshMaster().master, locked: true }
+    vi.mocked(httpTransport.fetchSlots).mockReset()
+    // Asked for before it was known to be locked, and refused before or after.
+    fail('ESP32 sent NACK', 0)
+    list(undefined, [locked])
+    expect(device.statusError).toBeNull()
+    fail('ESP32 sent NACK', 0)
+    expect(device.statusError).toBeNull()
+    await refreshSlots()
+    expect(httpTransport.fetchSlots).not.toHaveBeenCalled()
+    list(undefined, [{ ...locked, locked: false }])
+    expect(device.statusError).toBeNull()
+    await refreshSlots()
+    expect(httpTransport.fetchSlots).toHaveBeenCalledWith(0)
+  })
+
   it('goes with the identity whose apps it is about', () => {
     fail('no apps', 0)
     forgetSlotsUnless(1)

@@ -450,6 +450,16 @@ describe('Home: a signer over USB that is locked', () => {
     expect(screen.queryByText(/No apps connected yet/)).toBeNull()
   })
 
+  it('is called locked behind heartwoodd too, offered no app, and not asked for its apps', async () => {
+    device.mode = 'http'
+    render(Home)
+    await tick()
+    expect(card()).toEqual(['Your signer is locked', false])
+    expect(screen.getByText('Unlock the signer to see its apps.')).toBeTruthy()
+    expect(screen.queryByText('Connect an app')).toBeNull()
+    expect(refreshSlots).not.toHaveBeenCalled()
+  })
+
   it('is not offered an app, a relay change or a phone until it has unlocked', async () => {
     const offered = () => [
       screen.queryByText('Connect an app') && 'app',
@@ -475,8 +485,9 @@ describe('Home: a signer over USB that is locked', () => {
     expect(screen.getByText('Unlock the signer to see its apps.')).toBeTruthy()
   })
 
-  it('is left to the bridge to report when there is one', () => {
+  it('is left to each identity of a Pi, which can have a lock of its own', () => {
     device.mode = 'http'
+    ;(device.masters[0] as { instanceName?: string }).instanceName = 'personal'
     device.statusError = 'the bridge could not read the apps'
     render(Home)
     expect(card()).toEqual(['Last check failed', false])

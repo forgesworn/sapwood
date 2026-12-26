@@ -16,7 +16,7 @@
   import { FrameType, buildSetPin, buildSetBridgeSecret, buildFactoryReset } from '../lib/frame.js'
   import { getFirmwareVersion, adoptUsbPairing } from '../lib/device.svelte.js'
   import { holdPrompt } from '../lib/button-prompt.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { isLocked, signerLocked } from '../lib/locked.js'
   import { storageGauge } from '../lib/storage-gauge.js'
   import { describeReset, formatUptime, formatBytes } from '../lib/reset-reason.js'
   import { npubToHex } from '../lib/known-devices.js'
@@ -1142,7 +1142,7 @@
         <tr><td class="label">Connected over</td><td>{modeLabel()}</td></tr>
         <tr><td class="label">Address</td><td class="mono">{device.portInfo || '--'}</td></tr>
         <tr><td class="label">Identities</td><td>{device.masters.filter((m) => !m.persona).length}</td></tr>
-        <tr><td class="label">Apps</td><td>{locked ? '--' : device.slots.length}</td></tr>
+        <tr><td class="label">Apps</td><td>{isLocked(device) ? '--' : device.slots.length}</td></tr>
         {#if typeof health.uptime_s === 'number'}
           <tr><td class="label">Signer up</td><td>{formatUptime(health.uptime_s)}</td></tr>
         {/if}
@@ -1277,7 +1277,7 @@
           confirmLabel="Yes, disconnect all"
           busyLabel="Disconnecting…"
           busy={isRevokingAll()}
-          disabled={locked || device.slots.length === 0}
+          disabled={isLocked(device) || device.slots.length === 0}
           onconfirm={handleRevokeAll}
         />
       </div>

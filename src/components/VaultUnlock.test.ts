@@ -251,6 +251,25 @@ describe('VaultUnlock banner', () => {
   })
 })
 
+describe('VaultUnlock banner: behind a bridge', () => {
+  const behind = (row: object) => {
+    state.mode = 'http'
+    state.masters = [{ slot: 0, label: 'master', npub: NPUB, locked: true, ...row }]
+    return render(VaultUnlock).container
+  }
+
+  it('says how to unlock a signer that Sapwood cannot, and asks for no secret', () => {
+    storeVaultKey(HEX, VAULT_KEY)
+    const container = behind({})
+    expect(screen.getByRole('alert').textContent).toMatch(/Signer is locked.*through a bridge.*enrolled phone.*HEARTWOOD_PIN.*vault\.key.*Five wrong ones erase/s)
+    expect(container.querySelectorAll('input, button')).toHaveLength(0)
+  })
+
+  it('leaves out a Pi, whose identities can each have a lock', () => {
+    expect(behind({ instanceName: 'personal' }).querySelector('.vault-banner')).toBeNull()
+  })
+})
+
 describe('VaultUnlock banner: boot PIN', () => {
   const locked = () => { state.masters = [{ slot: 0, label: 'master', npub: NPUB, locked: true }] }
   const pinField = () => screen.queryByLabelText('Boot PIN') as HTMLInputElement | null

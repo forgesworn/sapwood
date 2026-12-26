@@ -10,7 +10,7 @@
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
     mgmtSetAwayApproval,
   } from '../lib/device.svelte.js'
-  import { signerLocked, unreadOverUsb } from '../lib/locked.js'
+  import { isLocked, unreadOverUsb } from '../lib/locked.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
   import { identityName } from '../lib/identity-names.svelte.js'
@@ -199,8 +199,8 @@
   )
 
   // A locked signer refuses its app list, and is asked as soon as it has unlocked.
-  const usbLocked = $derived(signerLocked(device))
-  $effect(() => { if (device.connected && !usbLocked) refreshSlots() })
+  const locked = $derived(isLocked(device))
+  $effect(() => { if (device.connected && !locked) refreshSlots() })
 
   // Resolve display names for the connected app pubkeys.
   $effect(() => {
@@ -490,7 +490,7 @@
   {/if}
 
   <!-- New connection. A locked signer refuses one, but a link just made stays. -->
-  {#if !noIdentityUsb && (!usbLocked || created)}
+  {#if !noIdentityUsb && (!locked || created)}
   <section class="card card--raised new-connection">
     {#if created}
       <div class="created-head">
@@ -591,7 +591,7 @@
     <p class="empty centred">Connect to your signer to see its apps.</p>
   {:else if noIdentityUsb}
     <!-- The no-identity notice above already says what to do; don't also claim there's a form here. -->
-  {:else if usbLocked}
+  {:else if locked}
     <p class="empty centred">The signer is locked. Unlock it on Home to see its apps.</p>
   {:else if device.slots.length === 0 && device.pendingClients.length === 0 && !created}
     <p class="empty centred">{identities.some((m) => m.slot === device.selectedSlot && (m.apps ?? 0) > 0)

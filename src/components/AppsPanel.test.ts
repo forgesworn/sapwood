@@ -342,12 +342,16 @@ describe('AppsPanel for a signer over USB that is locked', () => {
     expect(screen.getByText('New connection')).toBeTruthy()
   })
 
-  it('is not for a bridge, whose identities can each have a lock of their own', () => {
+  it.each([
+    ['is the same behind heartwoodd', {}, 1, 0],
+    ['is not for a Pi, whose identities can each have a lock of their own', { instanceName: 'personal' }, 0, 1],
+  ])('%s', async (_what, row, said, asked) => {
     device.mode = 'http'
-    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    device.masters = [{ ...MASTERS[0]!, locked: true, ...row } as never]
     render(AppsPanel)
-    expect(screen.queryByText(locked)).toBeNull()
-    expect(refreshSlots).toHaveBeenCalled()
+    await tick()
+    expect(screen.queryAllByText(locked)).toHaveLength(said)
+    expect(refreshSlots).toHaveBeenCalledTimes(asked)
   })
 
   it('asks for the list once it has unlocked', async () => {
