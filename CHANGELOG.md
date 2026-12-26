@@ -45,6 +45,11 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Fixed
 
+- **A locked signer is called locked.** Over USB, Home said "Your signer is live"
+  beside the banner asking to unlock it, showed a red "would not list its
+  connections" error and called the app list empty. Unlocked there, it did not
+  read its apps until the Apps page was opened. Home and the console now say that
+  the signer is locked, and its apps appear as soon as it unlocks.
 - **The Network panel works again for a signer with its radio off.** For some of
   these signers it showed the WiFi form anyway, and choosing WiFi and adding a
   relay made that form disappear, so the signer could not be moved to WiFi

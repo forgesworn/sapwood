@@ -197,7 +197,9 @@
     device.masters.find((m) => m.slot === device.selectedSlot)?.bunkerUri ?? ''
   )
 
-  $effect(() => { if (device.connected) refreshSlots() })
+  // A locked signer refuses its app list, and is asked as soon as it has unlocked.
+  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  $effect(() => { if (device.connected && !usbLocked) refreshSlots() })
 
   // Resolve display names for the connected app pubkeys.
   $effect(() => {
@@ -584,6 +586,8 @@
     <p class="empty centred">Connect to your signer to see its apps.</p>
   {:else if noIdentityUsb}
     <!-- The no-identity notice above already says what to do; don't also claim there's a form here. -->
+  {:else if usbLocked}
+    <p class="empty centred">The signer is locked. Unlock it on Home to see its apps.</p>
   {:else if device.slots.length === 0 && device.pendingClients.length === 0 && !created}
     <p class="empty centred">{identities.some((m) => m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
       ? 'Reading this identity’s apps…'
