@@ -1031,7 +1031,7 @@
           <h3 class="section-row-title">Backup</h3>
           <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
         </summary>
-        <Backup heading={false} />
+        <Backup heading={false} updatesPaused={!!updateInfo?.releaseWithoutBoard} />
       </details>
     {:else}
       <details class="section-row" bind:open={backupOpen}>

@@ -194,6 +194,21 @@ describe('DevicePanel: an update for a signer over USB', () => {
   })
 })
 
+describe('DevicePanel: a backup without personas', () => {
+  it.each([
+    ['heltec-v4', 'Personas are saved only by newer signer firmware, and updates for this board are paused.'],
+    ['tdisplay', 'Personas are saved only by newer signer firmware.'],
+  ])('says what a %s can do about it', async (board, words) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked: false, npub: NPUB }] })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      version: '0.18.0-beta.53', boards: { 'heltec-v4': { version: '0.18.0-beta.39' }, tdisplay: { version: '0.18.0-beta.53' } },
+    }))))
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.18.0-beta.39', board })
+    const { container } = render(DevicePanel)
+    await waitFor(() => expect(container.querySelector('.backup-restore')?.textContent?.replace(/\s+/g, ' ')).toContain(`${words} The file lists`))
+  })
+})
+
 describe('DevicePanel: after an install over USB', () => {
   it('has the firmware row and the readings follow the restarted signer', async () => {
     ;(device as { mode: string }).mode = 'serial'

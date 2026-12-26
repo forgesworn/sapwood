@@ -338,6 +338,13 @@ describe('a board that streams without backup_personas_v1', () => {
     expect(b.seen).toHaveLength(0)
   })
 
+  it('suggests no update to a board whose updates are paused', async () => {
+    const b = importBoard(STREAMS)
+    await expect(importBackup(b.t, withPersonas(), MASTERS, { sleep: noWait, updatesPaused: true })).rejects.toThrow(
+      'so they will not be restored. Newer firmware can restore them, but updates for this board are paused. Nothing was sent.')
+    expect(b.seen).toHaveLength(0)
+  })
+
   it('restores the pairings alone, as a version 1 stream, once the owner confirms', async () => {
     const b = importBoard(STREAMS)
     const result = await importBackup(b.t, withPersonas(), MASTERS, { sleep: noWait, withoutPersonas: true })

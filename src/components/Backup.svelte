@@ -74,6 +74,7 @@
       // the operator holds a button against a card that does not exist.
       await ensureBridgeAuth()
       const payload = await whileAwaitingHold(holdPrompt('Export backup?'), () => exportBackup(serialTransport, {
+        updatesPaused,
         // Records only move once the hold is done, so stop asking for it.
         onProgress: (done, total) => { device.awaitingButton = null; showProgress(done, total) },
       }))
@@ -92,7 +93,9 @@
       if (registryUnreadable > 0) {
         exportMsg += ` ${plural(registryUnreadable, 'persona entry', 'persona entries')} on the signer could not be saved. This is usually not damage: entries registered by older firmware, before it checked purposes, cannot be restored by any backup. Everything else was saved.`
       } else if (!personaLists && device.masters.some((m) => m.persona)) {
-        exportMsg += ' Personas are not in this file: the signer\u2019s firmware does not save them yet. Update it, then export again.'
+        exportMsg += ` Personas are not in this file: the signer\u2019s firmware does not save them yet. ${updatesPaused
+          ? 'Newer firmware does, but updates for this board are paused.'
+          : 'Update it, then export again.'}`
       }
       exportMsg += ' Keep the file and its passphrase together, and safe.'
       exportPass = ''
@@ -212,7 +215,7 @@
       const handOver = carriesOtherPairing && installBackupPairing
       const payload = preview.payload
       const result = await whileAwaitingHold(`Look at your signer. ${restoreHold}`, () =>
-        importBackup(serialTransport, payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress, withoutPersonas }))
+        importBackup(serialTransport, payload, deviceMasters, { keepBridgeSecret: handOver, maxClientSlots: device.maxClientSlots, onProgress: showProgress, updatesPaused, withoutPersonas }))
       importMsg = `Restored ${plural(result.restored, 'app slot')}.`
       if (result.personas > 0) importMsg += ` Sent ${plural(result.personas, 'persona')}: the signer adds the ones it did not already hold.`
       if (result.personasLeftOut > 0) importMsg += ` ${plural(result.personasLeftOut, 'persona')} in the backup ${result.personasLeftOut === 1 ? 'was' : 'were'} not restored, so apps paired to ${result.personasLeftOut === 1 ? 'it' : 'them'} cannot reach the signer until ${result.personasLeftOut === 1 ? 'it is' : 'they are'} added again.`
@@ -238,8 +241,10 @@
   interface Props {
     /** False when nested under a parent heading (e.g. a collapsible section summary). */
     heading?: boolean
+    /** The newest release leaves this board out, so there is no update to suggest. */
+    updatesPaused?: boolean
   }
-  let { heading = true }: Props = $props()
+  let { heading = true, updatesPaused = false }: Props = $props()
 </script>
 
 <section class="backup-restore">
@@ -271,8 +276,8 @@
       Bearer notes are <strong>not</strong> in this backup: a note restored onto two signers could be
       spent twice. Newer signer firmware adds only a non-spendable note inventory (hash, mint, amount
       and state) so a board loss is visible; it cannot restore or redeem a note.
-      Personas are saved only by newer signer firmware. The file lists each persona&rsquo;s name and
-      purpose, so keep it as private as the rest.
+      Personas are saved only by newer signer firmware{updatesPaused ? ', and updates for this board are paused' : ''}.
+      The file lists each persona&rsquo;s name and purpose, so keep it as private as the rest.
     </p>
     <div class="fields">
       <input class="field-input" type="password" bind:value={exportPass} placeholder="Passphrase"

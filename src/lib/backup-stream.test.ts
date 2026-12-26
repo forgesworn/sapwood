@@ -457,6 +457,22 @@ describe('a board without backup_stream_v1', () => {
     await expect(exportBackup(b.t)).rejects.toThrow(/Update the signer.s firmware/)
   })
 
+  it('suggests no update to a board whose updates are paused', async () => {
+    const slot = payload.masters[0]!.connection_slots[0]!
+    const many = { ...payload, masters: [{ ...payload.masters[0]!, connection_slots: Array.from({ length: 120 }, (_, i) => ({ ...slot, slot_index: i, label: 'y'.repeat(400) })) }] }
+    const says = async (run: (options: { updatesPaused?: boolean }) => Promise<unknown>) => {
+      const refused = (options: { updatesPaused?: boolean }) => run(options).then(() => '', (e: unknown) => (e as Error).message)
+      expect(await refused({})).toMatch(/Update (its|the signer.s) firmware/)
+      return refused({ updatesPaused: true })
+    }
+    const paused = /ewer firmware .*, but updates for this board are paused\./
+    expect(await says((o) => importBackup(board(false, () => done(1)).t, many, MASTERS, o))).toMatch(paused)
+    expect(await says((o) => importBackup(board(false, () => ({ type: FrameType.BACKUP_IMPORT_RESPONSE, payload: Uint8Array.of(0, 1) })).t, payload, MASTERS, o))).toMatch(paused)
+    // Making the backup smaller works on any firmware.
+    expect(await says((o) => exportBackup(board(false, () => nack('backup too large for one frame')).t, o)))
+      .toBe('The signer\u2019s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.')
+  })
+
   it('treats a NACK to FIRMWARE_INFO as no capability, and a dead read as an error', async () => {
     const nacking: BackupTransport = { async sendAndReceive(f) { return parseFrame(f).type === FrameType.FIRMWARE_INFO ? nack('') : { type: FrameType.BACKUP_EXPORT_RESPONSE, payload: enc.encode(fixture.export.payload_json) } } }
     expect(await exportBackup(nacking)).toEqual(expected)

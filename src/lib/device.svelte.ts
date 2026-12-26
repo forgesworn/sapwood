@@ -61,10 +61,11 @@ import { nip19 } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
 import { kindLabel } from './kinds.js'
 import {
-  DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, parseMaxClientSlots, relayListRefusal, relayPage,
+  DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, LIST_TOO_LARGE, parseMaxClientSlots, relayListRefusal, relayPage,
   slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
 import { assertLabelFits, clampLabel } from './slot-label.js'
+import { updatesPaused } from './update-check.js'
 import { identityName } from './identity-names.svelte.js'
 import { SlotCreateError } from './slot-create-error.js'
 import { plainReason, storageOutcome } from './storage-outcomes.js'
@@ -1492,6 +1493,13 @@ export function clientSlotLimit(): number | null {
   return device.maxClientSlots
 }
 
+/** Rethrow a failed `list_clients` in the owner's words, where there are any. */
+async function failRelayList(error: unknown): Promise<never> {
+  const message = error instanceof Error ? error.message : String(error)
+  const words = relayListRefusal(message, LIST_TOO_LARGE.test(message) && await updatesPaused(device.relayStatus?.board))
+  throw words === message ? error : new Error(words)
+}
+
 /** Walk a paged relay `list_clients` and return every entry or throw. `stillCurrent`
  *  is checked after each page, so a walk that outlives its connection stops. */
 async function walkRelayClients(
@@ -1501,13 +1509,7 @@ async function walkRelayClients(
 ): Promise<unknown[]> {
   const limit = relayLimitForWalk()
   return walkSlotPages(async (from) => {
-    let raw: unknown
-    try {
-      raw = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, target)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      throw new Error(relayListRefusal(message))
-    }
+    const raw = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, target).catch(failRelayList)
     if (!stillCurrent()) throw new SlotPageError('The connection changed while the app list was being read.')
     return relayPage(raw)
   }, limit)
@@ -1628,7 +1630,7 @@ async function relayRefresh(prefetchedStatus?: Record<string, unknown>) {
         () => relayRefreshIsCurrent(current, generation, authorityEpoch),
       ) as Array<Record<string, unknown>>
     } else {
-      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget())
+      const res = await current.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, relayMgmtTarget()).catch(failRelayList)
       clients = (res.clients as Array<Record<string, unknown>>) ?? []
     }
     if (!relayRefreshIsCurrent(current, generation, authorityEpoch)) return
@@ -5227,18 +5229,13 @@ export async function mgmtApplyPresetPermissions(review: PresetPermissionReview)
         if ((await relayCapabilities()).includes(LIST_CLIENTS_PAGED_CAPABILITY)) {
           assertContext()
           const clients = await walkSlotPages(async (from) => {
-            let page: unknown
-            try {
-              page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target)
-            } catch (error) {
-              throw new Error(relayListRefusal(error instanceof Error ? error.message : String(error)))
-            }
+            const page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
             assertContext()
             return relayPage(page)
           }, relayLimitForWalk())
           return parseSlotList(clients, 'relay')
         }
-        const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target)
+        const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
         assertContext()
         if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
           throw new Error('Malformed list_clients response')

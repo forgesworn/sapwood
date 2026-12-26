@@ -155,6 +155,13 @@ describe('relayListRefusal', () => {
       .toMatch(/page of its app list/)
   })
 
+  it('does not suggest an update to a board that has none', () => {
+    const refusal = 'client list too large for one reply (70000 bytes; the limit is 65535)'
+    expect(relayListRefusal(refusal)).toMatch(/update its firmware/)
+    expect(relayListRefusal(refusal, true)).toBe('The signer cannot send this app list over WiFi in one reply. '
+      + 'Firmware updates for this board are paused, so manage its apps over USB.')
+  })
+
   it('passes anything else through unchanged', () => {
     expect(relayListRefusal('timeout waiting for device (list_clients)')).toBe('timeout waiting for device (list_clients)')
   })

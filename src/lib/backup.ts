@@ -363,6 +363,9 @@ export interface TransferOptions {
    *  carries the persona registry). Read with `streams` when that is not
    *  given; false when `streams` is given and this is not. */
   personas?: boolean
+  /** The newest release has no firmware for this board, so no message may tell
+   *  the owner to update it. */
+  updatesPaused?: boolean
   /** Waits between retries. Tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>
   /** Called as a streamed transfer moves: parts done of parts in all. */
@@ -544,7 +547,7 @@ export async function exportBackup(t: BackupTransport, options: TransferOptions 
   const info = options.streams === undefined ? await readBackupInfo(t) : null
   const streams = options.streams ?? info?.streams ?? false
   const personas = streams && (options.personas ?? info?.personas ?? false)
-  if (!streams) return exportOneFrame(t)
+  if (!streams) return exportOneFrame(t, options.updatesPaused)
   const sleep = options.sleep ?? defaultSleep
   for (let attempt = 0; ; attempt++) {
     const first = await t.sendAndReceive(
@@ -568,14 +571,14 @@ export async function exportBackup(t: BackupTransport, options: TransferOptions 
   }
 }
 
-async function exportOneFrame(t: BackupTransport): Promise<BackupPayload> {
+async function exportOneFrame(t: BackupTransport, updatesPaused?: boolean): Promise<BackupPayload> {
   const resp = await t.sendAndReceive(
     buildBackupExportRequest(),
     [FrameType.BACKUP_EXPORT_RESPONSE, FrameType.NACK],
     BUTTON_TIMEOUT_MS,
   )
   if (resp.type !== FrameType.BACKUP_EXPORT_RESPONSE) {
-    throw new BackupError(exportRefusalMessage(resp.payload, false))
+    throw new BackupError(exportRefusalMessage(resp.payload, false, updatesPaused))
   }
   return parseBackupPayload(resp.payload)
 }
@@ -643,7 +646,7 @@ const PERSONA_ROOM = 'The signer has no room for the personas in this backup, or
  * storage.
  */
 const IMPORT_REFUSALS: Record<number, string> = {
-  1: 'The signer could not read this backup. Update its firmware, then try again.',
+  // 1 is worded in importRefusalMessage: some boards have no update to install.
   2: 'This backup holds no app pairings to restore.',
   // 3 is worded in importRefusalMessage: it names a number only when the board reported it.
   4: 'The signer refused a pairing in this backup that fails its safety checks. Nothing was changed.',
@@ -658,8 +661,13 @@ const IMPORT_REFUSALS: Record<number, string> = {
   13: PERSONA_ROOM,
 }
 
+const PAUSED = 'updates for this board are paused'
+
 /** The owner-facing reason for a refused BACKUP_IMPORT_RESPONSE payload. */
-export function importRefusalMessage(payload: Uint8Array, maxClientSlots?: number | null): string {
+export function importRefusalMessage(payload: Uint8Array, maxClientSlots?: number | null, paused = false): string {
+  if (payload.length > 1 && payload[1] === 1) {
+    return `The signer could not read this backup. ${paused ? `Newer firmware may read it, but ${PAUSED}.` : 'Update its firmware, then try again.'}`
+  }
   if (payload.length > 1 && payload[1] === 3) {
     // The limit is the board's own (16 on older firmware, 32 on newer): name it
     // only when it was read, never a number Sapwood cannot know.
@@ -673,7 +681,7 @@ const NOT_PAIRED = 'This browser is not paired to the signer over USB, so it ref
 
 /** A NACK's reason text, mapped to what the owner should do. `streams` is
  *  whether the board streams backups: true or false once known, undefined when not. */
-function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', streams?: boolean): string {
+function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', streams?: boolean, paused = false): string {
   const reason = decoder.decode(payload).trim()
   if (/bridge auth required/i.test(reason)) return NOT_PAIRED
   if (/approval on screen/i.test(reason)) return `The signer is showing another approval. Answer it on the signer, then try the ${action} again.`
@@ -682,7 +690,7 @@ function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', s
     return `The signer cannot send one of its app pairings or identities because its name or label is too long (${reason.replace(/^backup /i, '')}). Shorten it on the signer, then try again.`
   }
   if (/backup too large/i.test(reason)) {
-    return streams === false
+    return streams === false && !paused
       ? 'The signer\u2019s backup is too big to send in one go over USB. Update the signer\u2019s firmware, which can send it in parts, then try again.'
       : 'The signer\u2019s backup is too big to send in one go over USB. Remove app pairings or identities it no longer needs, then try again.'
   }
@@ -697,10 +705,10 @@ function nackRefusalMessage(payload: Uint8Array, action: 'export' | 'restore', s
 }
 
 /** The owner-facing reason for a NACKed BACKUP_EXPORT_REQUEST. */
-export function exportRefusalMessage(payload: Uint8Array, streams?: boolean): string {
+export function exportRefusalMessage(payload: Uint8Array, streams?: boolean, paused = false): string {
   // Firmware before reason texts NACKed empty both for "not paired" and for
   // "declined", so the old two-way message is the fallback.
-  return nackRefusalMessage(payload, 'export', streams)
+  return nackRefusalMessage(payload, 'export', streams, paused)
     || 'The signer refused the export. If it showed a prompt, confirm it with the button; if it showed nothing, this browser is not paired to it over USB (the export needs an authenticated bridge session).'
 }
 
@@ -745,8 +753,8 @@ export type PersonaIssue =
   | 'unsendable'
 
 export class PersonaRestoreError extends BackupError {
-  constructor(readonly issue: PersonaIssue, readonly personas: number) {
-    super(personaIssueMessage(issue, personas))
+  constructor(readonly issue: PersonaIssue, readonly personas: number, paused = false) {
+    super(personaIssueMessage(issue, personas, paused))
     this.name = 'PersonaRestoreError'
   }
 
@@ -758,10 +766,12 @@ export class PersonaRestoreError extends BackupError {
   }
 }
 
-function personaIssueMessage(issue: PersonaIssue, personas: number): string {
+function personaIssueMessage(issue: PersonaIssue, personas: number, paused: boolean): string {
   switch (issue) {
     case 'unsupported':
-      return `This backup holds ${personas} persona${personas === 1 ? '' : 's'}, but this signer\u2019s firmware cannot restore personas, so ${personas === 1 ? 'it' : 'they'} will not be restored. Update the signer\u2019s firmware to restore ${personas === 1 ? 'it' : 'them'}. Nothing was sent.`
+      return `This backup holds ${personas} persona${personas === 1 ? '' : 's'}, but this signer\u2019s firmware cannot restore personas, so ${personas === 1 ? 'it' : 'they'} will not be restored. ${paused
+        ? `Newer firmware can restore them, but ${PAUSED}.`
+        : `Update the signer\u2019s firmware to restore ${personas === 1 ? 'it' : 'them'}.`} Nothing was sent.`
     case 'mismatch':
       return PERSONA_MISMATCH
     case 'room':
@@ -800,7 +810,7 @@ export async function importBackup(
   // the owner has to say so first, and then `personas` is stripped from the
   // masters, so the bytes of a version 1 stream and of the one-frame import
   // are those of the same backup without personas.
-  if (carried > 0 && !boardPersonas && !options.withoutPersonas) throw new PersonaRestoreError('unsupported', carried)
+  if (carried > 0 && !boardPersonas && !options.withoutPersonas) throw new PersonaRestoreError('unsupported', carried, options.updatesPaused)
   const sendPersonas = boardPersonas && !options.withoutPersonas
   // Without the bridge secret the signer skips its second prompt
   // ("Replace bridge secret?") and keeps the USB pairing it has.
@@ -815,7 +825,9 @@ export async function importBackup(
   } else {
     const json = encoder.encode(JSON.stringify(filtered))
     if (json.length > MAX_PAYLOAD) {
-      throw new BackupError('This backup is too big for the signer\'s firmware to restore in one go. Update the signer\'s firmware, then try again. Nothing was sent.')
+      throw new BackupError(`This backup is too big for the signer's firmware to restore in one go. ${options.updatesPaused
+        ? `Newer firmware takes it in parts, but ${PAUSED}.`
+        : 'Update the signer\'s firmware, then try again.'} Nothing was sent.`)
     }
     const resp = await t.sendAndReceive(
       buildBackupImportRequest(JSON.stringify(filtered)),
@@ -823,10 +835,10 @@ export async function importBackup(
       BUTTON_TIMEOUT_MS,
     )
     if (resp.type === FrameType.NACK) {
-      throw new BackupError(nackRefusalMessage(resp.payload, 'restore', false))
+      throw new BackupError(nackRefusalMessage(resp.payload, 'restore', false, options.updatesPaused))
     }
     if (resp.payload[0] !== 0x01) {
-      throw new BackupError(importRefusalMessage(resp.payload, maxClientSlots))
+      throw new BackupError(importRefusalMessage(resp.payload, maxClientSlots, options.updatesPaused))
     }
   }
   const restored = matched.reduce((total, master) => total + master.connection_slots.length, 0)
@@ -851,7 +863,7 @@ async function importAttempt(
     if (personas !== null && payload.length > 1 && (payload[1] === 12 || payload[1] === 13)) {
       throw new PersonaRestoreError(payload[1] === 12 ? 'mismatch' : 'room', personas)
     }
-    throw new BackupError(importRefusalMessage(payload, options.maxClientSlots))
+    throw new BackupError(importRefusalMessage(payload, options.maxClientSlots, options.updatesPaused))
   }
   const guard = async (frame: Uint8Array, expected: FrameTypeValue[], timeoutMs: number) => {
     try {
