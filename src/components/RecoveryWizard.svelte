@@ -154,7 +154,7 @@
       below starts with the ecosystem default. The signer decrypts the roster itself, and may ask
       for one button press to allow decryption on an older Sapwood pairing.
     </p>
-    <textarea class="input relays" rows="4" bind:value={relayText} disabled={busy}></textarea>
+    <textarea class="field-input relays" aria-label="Relays to look on" rows="4" bind:value={relayText} disabled={busy}></textarea>
     <button class="btn btn-secondary" disabled={busy} onclick={fetchRoster}>
       {busy ? 'Fetching and decrypting…' : 'Fetch the family roster'}
     </button>
@@ -222,7 +222,7 @@
 
 <style>
   .recovery { display: flex; flex-direction: column; gap: 0.7rem; align-items: flex-start; }
-  .relays { width: 100%; resize: vertical; font-size: 0.8rem; }
+  .relays { font-size: 0.8rem; }
   .rows { width: 100%; display: flex; flex-direction: column; gap: 0.25rem; }
   .row { display: flex; gap: 0.7rem; align-items: baseline; font-size: 0.82rem; }
   .row-status { width: 1rem; color: var(--text-muted); }

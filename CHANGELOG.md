@@ -69,6 +69,10 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   firmware slot refuses any file sent to it, over the cable or a bridge, and was
   offered it all the same. The Firmware, Backup and Diagnostics sections also leave
   room at their end, as the others do.
+- **Forms and errors fit a narrow phone.** The form that adds a persona ran off the edge
+  of a 320 px screen, and an error with two buttons beside it was left a few letters a
+  line. Four text boxes (a persona's name and its new label, the relays of a family
+  recovery, and recovery words for a tethered signer) were white on the dark page.
 - **A signer is managed with the operator key it trusts.** A browser can hold several,
   and Sapwood took its main one for every signer. A locked WiFi signer that trusted
   another ignored the vault key it was sent, Home asked for the wrong recovery phrase to

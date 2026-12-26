@@ -292,7 +292,7 @@
       {:else}
         <p class="lede">Paste ForgeSworn recovery words, an existing <code>nsec1…</code>, or an
           explicit legacy 12/24-word BIP-39 phrase.</p>
-        <textarea bind:value={importText} rows="3" placeholder="Complete recovery words or nsec1…" spellcheck="false"></textarea>
+        <textarea class="field-input" aria-label="Recovery words or nsec" bind:value={importText} rows="3" placeholder="Complete recovery words or nsec1…" spellcheck="false"></textarea>
         {#if importRecoveryInfo?.kind === 'nsec-tree-mnemonic-v1' && importRecoveryInfo.passphraseRequired}
           <label class="field">
             <span class="field-label">Recovery passphrase</span>
