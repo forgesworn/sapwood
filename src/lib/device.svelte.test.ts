@@ -4527,7 +4527,8 @@ describe('switching identity while the signer is busy', () => {
     const asked: [number, number][] = []
     serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
       const { type, payload } = parseFrame(bytes)
-      if (type !== FrameType.CONNSLOT_LIST) asked.push([type, payload[0]!])
+      const reads: number[] = [FrameType.CONNSLOT_LIST, FrameType.PROVISION_LIST]
+      if (!reads.includes(type)) asked.push([type, payload[0]!])
       if (type === FrameType.CONNSLOT_CREATE) {
         return { type: FrameType.CONNSLOT_CREATE_RESP, payload: new TextEncoder().encode('{"slot_index":3,"secret":"s"}') }
       }
@@ -5421,5 +5422,104 @@ describe('the USB session of a signer that locks and unlocks', () => {
     becomes(false)
     await vi.waitFor(() => expect(device.logs.join()).toContain('identity card synced to signer: zed'))
     expect(sent).toEqual(['auth', 'auth', 'card'])
+  })
+})
+
+// With room for more than 16 apps the list is read a page at a time.
+describe.each([16, 32])('the app list of a signer over USB that is locked, with room for %i apps', (room) => {
+  const reply = (type: number, payload = '') => ({ type, payload: new TextEncoder().encode(payload) })
+  let master: MasterInfo
+  let sent: string[] = []
+  /** As the firmware: a locked signer refuses the app list without a reason,
+   *  and says that it is locked only in its identity list. */
+  let signer = { locked: true, refusal: '' as string | null, answers: true }
+
+  const rows = () => [signer.locked ? { ...master, locked: true } : master]
+  const app = { slot_index: 3, label: 'Damus' }
+
+  beforeEach(() => {
+    ({ master } = freshMaster())
+    resolveMock.mockResolvedValue(new Map())
+    device.mode = 'serial'
+    device.connected = true
+    device.selectedSlot = 0
+    device.maxClientSlots = room
+    device.slots = []
+    device.error = null
+    signer = { locked: true, refusal: '', answers: true }
+    sent = []
+    serialMock.write.mockImplementation(async (bytes: Uint8Array) => {
+      if (parseFrame(bytes).type === FrameType.PROVISION_LIST) { sent.push('identities'); emitMasterList(rows()) }
+    })
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      const { type } = parseFrame(bytes)
+      if (type === FrameType.PROVISION_LIST) {
+        sent.push('identities')
+        if (!signer.answers) throw new Error('No answer from the signer')
+        emitMasterList(rows())
+        return reply(FrameType.PROVISION_LIST_RESPONSE, JSON.stringify(rows()))
+      }
+      if (type !== FrameType.CONNSLOT_LIST) return reply(FrameType.NACK)
+      sent.push('apps')
+      return signer.locked || signer.refusal !== null
+        ? reply(FrameType.NACK, signer.refusal ?? '')
+        : reply(FrameType.CONNSLOT_LIST_RESP, JSON.stringify([app]))
+    })
+  })
+  afterEach(() => {
+    serialMock.write.mockReset().mockResolvedValue(undefined)
+    for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+  })
+
+  it('is no error, and shows that the signer is locked', async () => {
+    emitMasterList([master]) // as last heard, before it restarted
+    await refreshSlots()
+    expect(device.error).toBeNull()
+    expect(device.masters[0]?.locked).toBe(true)
+    expect(sent).toEqual(['apps', 'identities'])
+  })
+
+  it.each([
+    ['gives no reason and is not locked', '', true],
+    ['gives no reason and then says nothing', '', false],
+    ['gives a reason', 'no such identity', true],
+  ])('is an error when a signer %s', async (_what, refusal, answers) => {
+    signer = { locked: false, refusal, answers }
+    emitMasterList(rows())
+    await refreshSlots()
+    expect(device.error).toBe(refusal
+      ? 'The signer would not list its connections: no such identity.'
+      : 'The signer would not list its connections.')
+    // A signer that says why has said all there is to know.
+    expect(sent).toEqual(refusal ? ['apps'] : ['apps', 'identities'])
+  })
+
+  it('leaves no error on the next signer when the cable moves while it asks', async () => {
+    emitMasterList([master])
+    signer.locked = false
+    const answer = serialMock.sendAndReceive.getMockImplementation()!
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array, ...rest: unknown[]) => {
+      if (parseFrame(bytes).type === FrameType.PROVISION_LIST) device.connectionGeneration += 1
+      return answer(bytes, ...rest)
+    })
+    await refreshSlots()
+    expect(sent).toEqual(['apps', 'identities'])
+    expect(device.error).toBeNull()
+  })
+
+  it('arrives on a refresh after a phone has unlocked it, and shows that it is unlocked', async () => {
+    emitMasterList(rows())
+    signer = { locked: false, refusal: null, answers: true }
+    await refreshSlots()
+    expect(device.slots).toEqual([app])
+    expect(device.masters[0]?.locked).toBeFalsy()
+    expect(sent).toEqual(['apps', 'identities'])
+  })
+
+  it('is asked for alone when the signer was never locked', async () => {
+    signer = { locked: false, refusal: null, answers: true }
+    emitMasterList(rows())
+    await refreshSlots()
+    expect(sent).toEqual(['apps'])
   })
 })

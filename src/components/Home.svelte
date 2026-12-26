@@ -80,8 +80,16 @@
   })
   const displayName = $derived(customLabel ?? 'Your signer')
 
+  // A signer on the cable that is waiting to be unlocked, by VaultUnlock's
+  // banner or a phone. It signs nothing and refuses most requests until then.
+  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+
   // Keep the connected-apps list fresh (relay/http also poll in device state).
-  $effect(() => { if (device.connected) refreshSlots() })
+  // A locked signer refuses it, and is asked as soon as it has unlocked.
+  $effect(() => { if (device.connected && !usbLocked) refreshSlots() })
+
+  // Why the signer card cannot call the signer live, if it cannot.
+  const notLive = $derived(usbLocked ? 'Your signer is locked' : device.statusError ? 'Last check failed' : null)
 
   function startRename() {
     nameInput = customLabel ?? ''
@@ -233,13 +241,11 @@
     ? device.relayStatus?.board ?? null
     : fwUsbInfo?.board ?? null)
   const fwLatest = $derived(fwManifest ? bundledFirmwareVersion(fwManifest, fwBoard) : null)
-  // A locked signer refuses an update sent to its firmware. VaultUnlock's
-  // banner is what comes first.
-  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
   // Only nudge for a genuine upgrade. A plain `!==` fires in either direction,
   // so a signer running firmware NEWER than the bundled manifest — a locally
   // built image, or a manifest lagging a release — was told to install the
   // older one, silently reverting whatever the newer build fixed.
+  // A locked signer refuses an update sent to its firmware: unlock it first.
   const fwUpdateAvailable = $derived(
     (device.mode === 'serial' || device.mode === 'relay')
     && isUpgrade(fwRunning, fwLatest)
@@ -463,10 +469,10 @@
     {/if}
   {:else}
   <!-- Your signer -->
-  <section class="card signer" class:card--live={!device.statusError}>
-    <span class="live-dot" class:unread={device.statusError}></span>
+  <section class="card signer" class:card--live={!notLive}>
+    <span class="live-dot" class:amber={notLive}></span>
     <div class="signer-body">
-      <p class="signer-lead" class:unread={device.statusError}>{device.statusError ? 'Last check failed' : 'Your signer is live'}</p>
+      <p class="signer-lead" class:amber={notLive}>{notLive ?? 'Your signer is live'}</p>
       {#if editing}
         <div class="rename">
           <input
@@ -587,12 +593,14 @@
             <option value={m.slot}>{identityName(m) || `slot ${m.slot}`}{typeof m.apps === 'number' ? ` · ${m.apps} app${m.apps === 1 ? '' : 's'}` : ''}</option>
           {/each}
         </select>
-      {:else if device.slots.length > 0}
+      {:else if device.slots.length > 0 && !usbLocked}
         <span class="apps-count">{device.slots.length}</span>
       {/if}
     </div>
 
-    {#if device.slots.length === 0}
+    {#if usbLocked}
+      <p class="empty">Unlock the signer to see its apps.</p>
+    {:else if device.slots.length === 0}
       <p class="empty">{device.masters.some((m) => !m.persona && m.slot === device.selectedSlot && (m.apps ?? 0) > 0)
         ? 'Reading this identity’s apps…'
         : 'No apps connected yet. Use “Connect an app” above to add your first.'}</p>
@@ -778,11 +786,11 @@
     background: var(--green); box-shadow: var(--green-glow);
     animation: pulse 2.4s ease-in-out infinite;
   }
-  .live-dot.unread { background: var(--amber); box-shadow: none; animation: none; }
+  .live-dot.amber { background: var(--amber); box-shadow: none; animation: none; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
   .signer-body { min-width: 0; flex: 1; }
   .signer-lead { font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--green-dim); margin: 0 0 0.2rem; }
-  .signer-lead.unread { color: var(--amber); }
+  .signer-lead.amber { color: var(--amber); }
   .signer-name { font-size: 1.4rem; font-weight: 700; color: #fff; margin: 0; display: flex; align-items: center; gap: 0.5rem; }
   .signer-addr { font-size: 0.82rem; color: var(--text-dim); margin: 0.4rem 0 0; word-break: break-all; }
   .addr-tag {

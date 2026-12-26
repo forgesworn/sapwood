@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, fireEvent, screen, within, waitFor } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import { nip19 } from 'nostr-tools'
 import Home from './Home.svelte'
 import { device, connectRelay, getFirmwareVersion, reconnectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
@@ -14,9 +15,9 @@ const FINGERPRINT = 'f'.repeat(64)
 // device.svelte is mocked (no transport); known-devices is REAL so rename persists.
 // The factory is hoisted, so it must not reference top-level consts — masters
 // are set in beforeEach instead.
-vi.mock('../lib/device.svelte.js', () => ({
+vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: { connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 },
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 }),
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
@@ -401,7 +402,8 @@ describe('Home', () => {
     try {
       render(Home)
       await fireEvent.click(screen.getByText('Retry connection'))
-      expect(await screen.findByText('Retry connection')).toBeTruthy()
+      await expect(vi.mocked(reconnectRelay).mock.results.at(-1)?.value).rejects.toThrow()
+      await tick()
       expect(device.error).toBe(shown)
     } finally {
       device.mode = 'relay'
@@ -426,6 +428,63 @@ describe('Home: newer firmware for a signer over USB', () => {
     vi.mocked(getFirmwareVersion).mockResolvedValue(null)
     vi.unstubAllGlobals()
     device.mode = 'relay'
+  })
+})
+
+describe('Home: a signer over USB that is locked', () => {
+  const becomes = (locked: boolean) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, label: 'master', npub: NPUB, locked }] })
+  }
+  /** What the signer's card says, and whether it glows. */
+  const card = () => [
+    document.querySelector('.signer-lead')?.textContent,
+    document.querySelector('.signer')?.classList.contains('card--live'),
+  ]
+  beforeEach(() => becomes(true))
+  afterEach(() => { device.mode = 'relay' })
+
+  it('is called locked, and its app list is not called empty', () => {
+    render(Home)
+    expect(card()).toEqual(['Your signer is locked', false])
+    expect(screen.getByText('Unlock the signer to see its apps.')).toBeTruthy()
+    expect(screen.queryByText(/No apps connected yet/)).toBeNull()
+  })
+
+  it('hides the apps that a restart has locked away', async () => {
+    becomes(false)
+    ;(device as { slots: unknown[] }).slots = [{ slot_index: 1, label: 'Damus' }]
+    render(Home)
+    expect(document.querySelector('.apps-count')?.textContent).toBe('1')
+    becomes(true)
+    await tick()
+    expect(screen.queryByText('Damus')).toBeNull()
+    expect(document.querySelector('.apps-count')).toBeNull()
+    expect(screen.getByText('Unlock the signer to see its apps.')).toBeTruthy()
+  })
+
+  it('is left to the bridge to report when there is one', () => {
+    device.mode = 'http'
+    device.statusError = 'the bridge could not read the apps'
+    render(Home)
+    expect(card()).toEqual(['Last check failed', false])
+    expect(refreshSlots).toHaveBeenCalled()
+  })
+
+  it('is not asked for its apps', async () => {
+    render(Home)
+    await tick()
+    expect(refreshSlots).not.toHaveBeenCalled()
+  })
+
+  it('is asked for its apps once it has unlocked, and called live', async () => {
+    render(Home)
+    await tick()
+    vi.mocked(refreshSlots).mockClear()
+    becomes(false)
+    await tick()
+    expect(refreshSlots).toHaveBeenCalledTimes(1)
+    expect(card()).toEqual(['Your signer is live', true])
+    expect(screen.queryByText('Unlock the signer to see its apps.')).toBeNull()
   })
 })
 

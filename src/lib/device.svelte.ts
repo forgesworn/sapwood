@@ -49,7 +49,7 @@ import {
   clearPendingNetworkHandoff, networkRecoveryRelays, pendingNetworkHandoff,
   rememberDevice, replaceDeviceRelays, savePendingNetworkHandoff, npubShort,
 } from './known-devices.js'
-import { VaultAnnouncementWatcher, publishVaultDelivery, loadVaultKey } from './vault.js'
+import { VaultAnnouncementWatcher, publishVaultDelivery, loadVaultKey, serialVaultLockedSlots } from './vault.js'
 import {
   PHONE_UNLOCK_CAPABILITY, RELAY_ENROL_CAPABILITY, parsePhoneList, type UnlockPhoneList,
 } from './phone-unlock.js'
@@ -3791,10 +3791,16 @@ export async function refreshSlots(slot?: number) {
     const generation = device.connectionGeneration
     try {
       const entries = await serialListSlots(s)
-      if (device.connectionGeneration === generation && device.mode === 'serial' && device.selectedSlot === s) {
-        device.slots = entries as ConnectSlot[]
+      if (device.connectionGeneration === generation && device.mode === 'serial') {
+        if (device.selectedSlot === s) device.slots = entries as ConnectSlot[]
+        // Only an unlocked signer answers this, so a phone, say, has unlocked it.
+        if (device.masters.some((m) => m.locked === true)) void refreshMasters()
       }
     } catch (e) {
+      if (device.connectionGeneration !== generation) return
+      // A locked signer refuses this way. It has no fault to report, and asking
+      // for its identities is what tells the screen that it is locked.
+      if (e instanceof UnexplainedRefusal && await serialVaultLockedSlots(serialTransport).catch(() => null)) return
       if (device.connectionGeneration !== generation) return
       device.error = e instanceof Error ? e.message : 'Failed to fetch slots'
     }
@@ -4247,6 +4253,9 @@ async function usbClientSlotLimit(): Promise<number | null> {
   return device.maxClientSlots
 }
 
+/** The app list refused without a reason, as a locked signer and older firmware do. */
+class UnexplainedRefusal extends Error {}
+
 /** Every slot of one identity over USB, raw. A board whose `max_client_slots`
  *  is above 16 is walked with `[master, from]`; any other board gets the
  *  `[master]` request it always did and must answer a bare array. Throws, and
@@ -4259,7 +4268,10 @@ async function serialListSlots(masterSlot: number): Promise<unknown[]> {
       [FrameType.CONNSLOT_LIST_RESP, FrameType.NACK],
       SERIAL_RTT_MS,
     )
-    if (resp.type !== FrameType.CONNSLOT_LIST_RESP) throw new Error(slotListRefusal(resp.payload))
+    if (resp.type !== FrameType.CONNSLOT_LIST_RESP) {
+      const why = slotListRefusal(resp.payload)
+      throw resp.payload.length ? new Error(why) : new UnexplainedRefusal(why)
+    }
     return usbPage(resp.payload)
   }
   if (usbPagingApplies(limit)) return walkSlotPages((from) => ask(from), limit ?? undefined)

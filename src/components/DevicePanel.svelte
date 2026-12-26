@@ -1139,7 +1139,7 @@
         <tr><td class="label">Connected over</td><td>{modeLabel()}</td></tr>
         <tr><td class="label">Address</td><td class="mono">{device.portInfo || '--'}</td></tr>
         <tr><td class="label">Identities</td><td>{device.masters.filter((m) => !m.persona).length}</td></tr>
-        <tr><td class="label">Apps</td><td>{device.slots.length}</td></tr>
+        <tr><td class="label">Apps</td><td>{locked ? '--' : device.slots.length}</td></tr>
         {#if typeof health.uptime_s === 'number'}
           <tr><td class="label">Signer up</td><td>{formatUptime(health.uptime_s)}</td></tr>
         {/if}

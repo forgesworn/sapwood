@@ -284,6 +284,19 @@ describe('DevicePanel summary: the diagnostics row', () => {
   })
 })
 
+describe('DevicePanel diagnostics: how many apps', () => {
+  it.each([
+    ['counts them', { locked: false }, '1'],
+    ['leaves it open while the signer is locked', { locked: true }, '--'],
+  ])('%s', (_what, row, says) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, npub: NPUB, ...row }], slots: [{ slot_index: 1 }] })
+    const { container } = render(DevicePanel)
+    const cells = [...container.querySelectorAll('.kv-table tr')].find((r) => r.querySelector('.label')?.textContent === 'Apps')
+    expect(cells?.querySelector('td:not(.label)')?.textContent).toBe(says)
+    device.slots = []
+  })
+})
+
 describe('DevicePanel boot PIN', () => {
   it.each([
     ['unlocked', false, 1],

@@ -15,9 +15,9 @@ import {
 import { HOLD_MISSED } from '../lib/button-prompt.js'
 
 // Mock the transport layer; the panel's rendering logic is real.
-vi.mock('../lib/device.svelte.js', () => ({
+vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: {
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({
     mode: 'serial',
     connected: true,
     error: null,
@@ -28,7 +28,7 @@ vi.mock('../lib/device.svelte.js', () => ({
     pendingClients: [],
     approvals: [],
     relays: [],
-  },
+  }),
   refreshSlots: vi.fn(),
   httpTransport: { createSlot: vi.fn(), getSlotUri: vi.fn(), approveClient: vi.fn() },
   mgmtCreateClient: vi.fn(),
@@ -288,6 +288,50 @@ describe('AppsPanel identity picker', () => {
     ]
     render(AppsPanel)
     expect(screen.queryByLabelText('Identity apps sign as')).toBeNull()
+  })
+})
+
+describe('AppsPanel for a signer over USB that is locked', () => {
+  const locked = 'The signer is locked. Unlock it on Home to see its apps.'
+
+  it('says so instead of calling its app list empty, and does not ask for it', async () => {
+    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    render(AppsPanel)
+    await tick()
+    expect(screen.getByText(locked)).toBeTruthy()
+    expect(screen.queryByText(/No apps connected yet/)).toBeNull()
+    expect(refreshSlots).not.toHaveBeenCalled()
+  })
+
+  it('says so in place of the apps that a restart has locked away', async () => {
+    device.masters = [MASTERS[0]!]
+    device.slots = [strictSignedSlot() as never]
+    render(AppsPanel)
+    expect(screen.queryByText(locked)).toBeNull()
+    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    await tick()
+    expect(screen.getByText(locked)).toBeTruthy()
+    expect(screen.queryByText('Damus')).toBeNull()
+  })
+
+  it('is not for a bridge, whose identities can each have a lock of their own', () => {
+    device.mode = 'http'
+    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    render(AppsPanel)
+    expect(screen.queryByText(locked)).toBeNull()
+    expect(refreshSlots).toHaveBeenCalled()
+  })
+
+  it('asks for the list once it has unlocked', async () => {
+    device.masters = [{ ...MASTERS[0]!, locked: true } as never]
+    render(AppsPanel)
+    await tick()
+    vi.mocked(refreshSlots).mockClear()
+    device.masters = [MASTERS[0]!]
+    await tick()
+    expect(refreshSlots).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(locked)).toBeNull()
+    expect(screen.getByText(/No apps connected yet/)).toBeTruthy()
   })
 })
 
