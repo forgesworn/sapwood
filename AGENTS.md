@@ -31,6 +31,8 @@ UI copy says "apps" and "identities"; code and the wire protocol keep the frame/
 
 CI (`.github/workflows/ci.yml`) also runs an identity guard (no tracked file, author or committer may carry the word in the `IDENTITY_GUARD_WORD` secret) and an `npm audit` gate on production dependencies.
 
+A push to `main` goes live from the same workflow. Both deploys are jobs in it that wait for every check, publish the build the browser tests used, and skip a commit `main` has already moved past. Do not add a workflow that deploys on its own.
+
 ## Architecture
 
 ```
