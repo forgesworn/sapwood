@@ -94,8 +94,9 @@ export interface PendingClientInfo {
 export type HttpEvent =
   | { kind: 'connected'; port: string }
   | { kind: 'disconnected' }
-  /** `masterSlot` says which identity an app list is for. */
-  | { kind: 'frame'; frame: Frame; masterSlot?: number }
+  /** `masterSlot` says which identity an app list is for. `signer` comes with the
+   *  identities, if the bridge passes it on. */
+  | { kind: 'frame'; frame: Frame; masterSlot?: number; signer?: BridgeSigner }
   /** Why a list could not be read. `masterSlot` is as for `frame`. */
   | { kind: 'read-failed'; message: string; masterSlot?: number }
   | { kind: 'pending-clients'; clients: PendingClientInfo[]; masterSlot: number }
@@ -108,11 +109,22 @@ export type HttpEvent =
 
 export type HttpListener = (event: HttpEvent) => void
 
+/** What a bridge says its signer is, and which firmware it runs. */
+export interface BridgeSigner { board: string; version: string }
+
+function bridgeSigner(said: unknown): BridgeSigner | undefined {
+  const { board, version } = (said ?? {}) as Record<keyof BridgeSigner, unknown>
+  return typeof board === 'string' && board && typeof version === 'string' && version ? { board, version } : undefined
+}
+
 const BRIDGE_LOST = 'The bridge stopped answering. Check that it is running, then connect again.'
 const BRIDGE_LOCKED = 'The bridge is locked. It needs its passphrase, which Sapwood cannot send.'
-/** heartwoodd opens the cable once. After a timeout, or with the cable pulled, it
- *  reaches the signer again only when it is restarted. */
+/** heartwoodd from before it could say which signer it has. After a timeout, or
+ *  with the cable pulled, it reaches the signer again only when it is restarted. */
 const SIGNER_SILENT = 'The signer has stopped answering the bridge, so what is shown may be out of date. Check its cable, restart the bridge program on the computer it runs on, then connect again.'
+/** Later ones get it back by themselves, as when it restarts for an update. */
+const SIGNER_RETURNING = 'The bridge is waiting for its signer to come back, so what is shown may be out of date. If this goes on, check the cable.'
+const SIGNER_REFUSES = 'The signer on the cable refuses this bridge’s secret, so the bridge cannot use it. Check that it is the right signer. If its secret has changed, set HEARTWOOD_BRIDGE_SECRET to match and restart heartwoodd.'
 
 /** HTTP transport to the bridge management API. */
 export class HttpTransport {
@@ -138,6 +150,8 @@ export class HttpTransport {
   private originTrusted = false
   /** Set once a 401 has been surfaced, so polling does not spam auth-required. */
   private authPrompted = false
+  /** The bridge gets a lost signer back by itself. */
+  private getsSignerBack = false
 
   constructor() {
     migrateLegacyToken()
@@ -269,6 +283,7 @@ export class HttpTransport {
     }
     this.baseUrl = url
     this.session += 1
+    this.getsSignerBack = false
     // Load this origin's own token (operator-entered), or the meta token when
     // the target is the origin that served this page. A same-origin meta token
     // came FROM this origin, so it is trusted by construction.
@@ -414,9 +429,12 @@ export class HttpTransport {
         if (!res.ok) return await this.reportTrouble(emit, res)
         const data = await res.json()
         const payload = new TextEncoder().encode(JSON.stringify(data.masters))
+        const signer = bridgeSigner(data.signer)
+        this.getsSignerBack = !!signer
         emit({
           kind: 'frame',
           frame: { type: FrameType.PROVISION_LIST_RESPONSE as FrameTypeValue, payload },
+          signer,
         })
         return
       }
@@ -696,8 +714,13 @@ export class HttpTransport {
   private async appChangeReply(res: Response): Promise<Frame> {
     if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
     if (res.status === 423) throw new Error('The signer is busy with another request, so it did not get this one. Try again in a moment.')
-    if (res.status === 504) throw new Error('The signer did not answer, so the change may or may not have been made. Restart the bridge program on the computer it runs on, then check the app list.')
-    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    if (res.status === 504) {
+      throw new Error(`The signer did not answer, so the change may or may not have been made. ${this.getsSignerBack
+        ? 'Check the app list once the bridge has it back.'
+        : 'Restart the bridge program on the computer it runs on, then check the app list.'}`)
+    }
+    const body = await res.json().catch(() => null) as { error?: unknown; reconnecting?: unknown } | null
+    if (body?.reconnecting === true) throw new Error('The bridge is waiting for its signer to come back, so this change was not sent. Try again in a moment.')
     const why = typeof body?.error === 'string' ? body.error : ''
     if (res.status === 422 && why) return this.nackWith(why)
     // How bridges report a refusal that came without a reason, or whose reason
@@ -869,10 +892,12 @@ export class HttpTransport {
    *  does not offer. */
   private async reportTrouble(emit: (event: HttpEvent) => boolean, res: Response, masterSlot?: number): Promise<void> {
     if ([401, 404, 423].includes(res.status)) return
-    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    const body = await res.json().catch(() => null) as { error?: unknown; reconnecting?: unknown } | null
     const why = typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`
+    const lost = this.getsSignerBack || body?.reconnecting === true ? SIGNER_RETURNING : SIGNER_SILENT
     const message = res.status === 503 && why.includes('locked') ? BRIDGE_LOCKED
-      : res.status === 503 || res.status === 504 || why.startsWith('serial ') ? SIGNER_SILENT
+      : res.status === 503 && why.includes('refuses') ? SIGNER_REFUSES
+      : res.status === 503 || res.status === 504 || why.startsWith('serial ') ? lost
       : `The bridge could not read the signer: ${why}.`
     emit({ kind: 'read-failed', message, masterSlot })
   }

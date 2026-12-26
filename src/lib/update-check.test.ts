@@ -1,8 +1,19 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { checkForUpdate, firmwareBoardKey, releaseWithoutBoard, updatesThroughFirmware } from './update-check'
+import { checkForUpdate, firmwareBoardKey, releaseWithoutBoard, signerFirmware, updatesThroughFirmware } from './update-check'
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+describe('signerFirmware', () => {
+  const [wifi, bridge, usb] = ['wifi', 'bridge', 'usb'].map((board) => ({ board, version: `1.0.0-${board}` }))
+  it.each([['relay', wifi], ['http', bridge], ['serial', usb], ['none', { board: null, version: null }]])('on %s takes only what came that way', (mode, says) => {
+    expect(signerFirmware({ mode, relayStatus: wifi!, bridgeSigner: bridge! }, usb)).toEqual(says)
+  })
+
+  it.each(['relay', 'http', 'serial'])('on %s says so when nothing has', (mode) => {
+    expect(signerFirmware({ mode, relayStatus: { board: '' }, bridgeSigner: null }, undefined)).toEqual({ board: null, version: null })
+  })
 })
 
 describe('checkForUpdate', () => {

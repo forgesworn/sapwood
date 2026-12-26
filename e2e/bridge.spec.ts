@@ -1,33 +1,42 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page, type Route } from '@playwright/test'
 import { nip19 } from 'nostr-tools'
 
 const BRIDGE = 'http://bridge.local:3100'
 
-test('a locked signer behind heartwoodd is called locked, and shows its apps once it unlocks', async ({ page }) => {
-  let locked = true
+const answer = (route: Route, status: number, body: unknown) => route.fulfill({
+  status, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
+  contentType: 'application/json', body: JSON.stringify(body),
+})
+
+/** Connect to a simulated heartwoodd. `reply` answers what is not the same for all. */
+async function connect(page: Page, reply: (path: string, route: Route) => Promise<void> | undefined) {
   await page.route(`${BRIDGE}/**`, (route) => {
     const path = new URL(route.request().url()).pathname
-    const answer = (status: number, body: unknown) => route.fulfill({
-      status, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
-      contentType: 'application/json', body: JSON.stringify(body),
-    })
-    if (path === '/api/info') return answer(200, { tier: 'hard', locked: false, relays: [], uptime_secs: 1 })
-    if (path === '/api/status') {
-      return answer(200, { masters: [{ slot: 0, label: 'daily', mode: 0, npub: nip19.npubEncode('c'.repeat(64)), locked }], daemon: {} })
-    }
-    if (path === '/api/approvals') return answer(200, [])
-    // As heartwoodd passes on the bare NACK of a locked signer.
-    if (path === '/api/slots/0' && locked) return answer(500, { error: 'ESP32 sent NACK' })
-    if (path === '/api/slots/0') {
-      return answer(200, [{ slot_index: 1, label: 'Damus', secret: '', allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, signing_approved: true }])
-    }
-    return answer(404, { error: 'not found' })
+    const given = reply(path, route)
+    if (given) return given
+    if (path === '/api/info') return answer(route, 200, { tier: 'hard', locked: false, relays: [], uptime_secs: 1 })
+    if (path === '/api/approvals') return answer(route, 200, [])
+    return answer(route, 404, { error: 'not found' })
   })
   await page.goto('/#/')
   await page.getByText('Other ways to connect').click()
   await page.getByRole('button', { name: 'Connect to local bridge' }).click()
   await page.getByLabel('Local bridge address').fill(BRIDGE)
   await page.getByRole('button', { name: 'Connect', exact: true }).click()
+}
+
+const identity = (locked: boolean) => ({ slot: 0, label: 'daily', mode: 0, npub: nip19.npubEncode('c'.repeat(64)), locked })
+
+test('a locked signer behind heartwoodd is called locked, and shows its apps once it unlocks', async ({ page }) => {
+  let locked = true
+  await connect(page, (path, route) => {
+    if (path === '/api/status') return answer(route, 200, { masters: [identity(locked)], daemon: {} })
+    // As heartwoodd passes on the bare NACK of a locked signer.
+    if (path === '/api/slots/0' && locked) return answer(route, 500, { error: 'ESP32 sent NACK' })
+    if (path === '/api/slots/0') {
+      return answer(route, 200, [{ slot_index: 1, label: 'Damus', secret: '', allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, signing_approved: true }])
+    }
+  })
 
   const card = page.locator('.signer-lead')
   await expect(card).toHaveText('Your signer is locked')
@@ -40,4 +49,48 @@ test('a locked signer behind heartwoodd is called locked, and shows its apps onc
   await expect(card).toHaveText('Your signer is live')
   await expect(page.locator('.app-card')).toContainText('Damus')
   await expect(banner).toHaveCount(0)
+})
+
+test('a signer behind heartwoodd is updated through it, and is waited for while it restarts', async ({ page }) => {
+  const image = Buffer.from([0xe9, 1, 2, 3])
+  await page.route('**/firmware/version.json', (route) => route.fulfill({
+    json: { version: '9.0.0', boards: { 'heltec-v4': { version: '9.0.0', app: 'app.bin', ota: true, signature: 'ab'.repeat(64) } } },
+  }))
+  await page.route('**/firmware/v4/app.bin', (route) => route.fulfill({ body: image }))
+
+  let version = '8.0.0'
+  let back = true
+  const sent: { body: Buffer | null; signature: string | undefined }[] = []
+  await connect(page, (path, route) => {
+    if (path === '/api/device/ota' && route.request().method() === 'POST') {
+      sent.push({ body: route.request().postDataBuffer(), signature: route.request().headers()['x-firmware-signature'] })
+      back = false
+      return answer(route, 200, { ok: true })
+    }
+    if (path === '/api/device/ota') return answer(route, 200, {})
+    if (!back && /^\/api\/(status|slots)/.test(path)) {
+      return answer(route, 503, { error: 'the signer stopped answering; heartwoodd is reconnecting to it', reconnecting: true })
+    }
+    if (path === '/api/status') return answer(route, 200, { masters: [identity(false)], daemon: {}, signer: { board: 'heltec-v4', version } })
+    if (path === '/api/slots/0') return answer(route, 200, [])
+  })
+
+  await expect(page.getByText('Firmware v9.0.0 is available. Your signer runs v8.0.0.')).toBeVisible()
+  await page.getByRole('button', { name: 'Update it' }).click()
+  const card = page.locator('.attention-card')
+  await expect(card).toContainText('v9.0.0 is ready to install.')
+  await card.getByRole('button', { name: 'Update' }).click()
+  const firmware = page.locator('details').filter({ has: page.locator('h3', { hasText: /^Firmware$/ }) })
+  await firmware.getByRole('button', { name: 'Update to v9.0.0' }).click()
+
+  await expect(firmware).toContainText('Waiting for your signer to come back')
+  expect(sent).toEqual([{ body: image, signature: 'ab'.repeat(64) }])
+  await expect(page.getByText(/The bridge is waiting for its signer to come back/)).toBeVisible()
+
+  version = '9.0.0'
+  back = true
+  await expect(firmware).toContainText('Your signer has restarted and reports v9.0.0.')
+  await expect(firmware).toContainText('Your signer is up to date.')
+  await expect(card).toHaveCount(0)
+  await expect(page.getByText(/The bridge is waiting for its signer/)).toHaveCount(0)
 })

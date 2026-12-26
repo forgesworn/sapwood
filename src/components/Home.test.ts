@@ -412,6 +412,30 @@ describe('Home', () => {
   })
 })
 
+describe('Home: newer firmware for a signer behind a bridge', () => {
+  it.each([
+    ['that names its board', { board: 'heltec-v4', version: '0.17.0' }, true],
+    ['that does not', null, false],
+  ])('%s: offered %s', async (_what, bridgeSigner, offered) => {
+    const get = vi.fn(async () => new Response(JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': { ota: true } } })))
+    vi.stubGlobal('fetch', get)
+    Object.assign(device, { mode: 'http', masters: [{ slot: 0, label: 'master', npub: NPUB }], bridgeSigner })
+    try {
+      render(Home)
+      const settled = () => new Promise((done) => setTimeout(done, 50))
+      await settled()
+      expect(!!screen.queryByText('Firmware v0.18.0 is available. Your signer runs v0.17.0.')).toBe(offered)
+      // The bridge says it again every three seconds.
+      device.bridgeSigner = bridgeSigner && { ...bridgeSigner }
+      await settled()
+      expect(get).toHaveBeenCalledTimes(offered ? 1 : 0)
+    } finally {
+      vi.unstubAllGlobals()
+      Object.assign(device, { mode: 'relay', bridgeSigner: null })
+    }
+  })
+})
+
 describe('Home: newer firmware for a signer over USB', () => {
   it.each([
     ['heltec-v4', false, true],

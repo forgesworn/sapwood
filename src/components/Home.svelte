@@ -36,7 +36,7 @@
   import { identityKey } from '../lib/identity-key.js'
   import { identityName } from '../lib/identity-names.svelte.js'
   import { isUpgrade } from '../lib/version.js'
-  import { bundledFirmwareVersion, updatesThroughFirmware } from '../lib/update-check.js'
+  import { bundledFirmwareVersion, signerFirmware, updatesThroughFirmware } from '../lib/update-check.js'
   import { fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets.js'
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
@@ -222,8 +222,11 @@
   // lives in Advanced › Device.
   let fwUsbInfo = $state<{ version: string; board: string } | null>(null)
   let fwManifest = $state<FirmwareManifest | null>(null)
+  // Over WiFi the running version rides get_status (firmware ≥0.13.2).
+  const fwRunning = $derived(signerFirmware(device, fwUsbInfo).version)
+  const fwBoard = $derived(signerFirmware(device, fwUsbInfo).board)
   $effect(() => {
-    if (!(device.connected && (device.mode === 'serial' || device.mode === 'relay') && hasIdentity)) return
+    if (!device.connected || !hasIdentity || (device.mode === 'http' && !fwRunning)) return
     void (async () => {
       try {
         fwManifest = await fetchFirmwareManifest()
@@ -234,13 +237,6 @@
       }
     })()
   })
-  // Over WiFi the running version rides get_status (firmware ≥0.13.2).
-  const fwRunning = $derived(device.mode === 'relay'
-    ? device.relayStatus?.version ?? null
-    : fwUsbInfo?.version ?? null)
-  const fwBoard = $derived(device.mode === 'relay'
-    ? device.relayStatus?.board ?? null
-    : fwUsbInfo?.board ?? null)
   const fwLatest = $derived(fwManifest ? bundledFirmwareVersion(fwManifest, fwBoard) : null)
   // Only nudge for a genuine upgrade. A plain `!==` fires in either direction,
   // so a signer running firmware NEWER than the bundled manifest — a locally
@@ -248,8 +244,7 @@
   // older one, silently reverting whatever the newer build fixed.
   // A locked signer refuses an update sent to its firmware: unlock it first.
   const fwUpdateAvailable = $derived(
-    (device.mode === 'serial' || device.mode === 'relay')
-    && isUpgrade(fwRunning, fwLatest)
+    isUpgrade(fwRunning, fwLatest)
     && !(locked && fwManifest && updatesThroughFirmware(fwManifest, fwBoard)),
   )
 
@@ -569,7 +564,7 @@
       <button class="btn-link" onclick={openRelays}>Manage relays</button></p>
   {/if}
 
-  <!-- Firmware nudge (USB only — the cable is the only place updates happen) -->
+  <!-- Firmware nudge -->
   {#if fwUpdateAvailable}
     <div class="fw-nudge">
       <span class="fw-nudge-text">Firmware v{fwLatest} is available. Your signer runs v{fwRunning}.</span>

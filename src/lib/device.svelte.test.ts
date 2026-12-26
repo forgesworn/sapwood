@@ -5258,6 +5258,26 @@ describe('an error over a bridge', () => {
     expect(read()).toBe(false)
   })
 
+  it('forgets which signer the bridge named, as soon as it may be another', () => {
+    const names = (signer?: object) => tell({
+      kind: 'frame', signer, frame: { type: FrameType.PROVISION_LIST_RESPONSE, payload: new TextEncoder().encode('[]') },
+    })
+    const V4 = { board: 'heltec-v4', version: '0.18.0' }
+    names(V4)
+    expect(device.bridgeSigner).toEqual(V4)
+    list(0) // which says nothing of it
+    fail('no identities')
+    expect(device.bridgeSigner).toEqual(V4)
+    names()
+    expect(device.bridgeSigner).toBeNull()
+    for (const next of [connect, () => tell({ kind: 'disconnected' })]) {
+      connect()
+      names(V4)
+      next()
+      expect(device.bridgeSigner).toBeNull()
+    }
+  })
+
   it('is not about the apps of a signer with no identity', () => {
     fail('master 0 not found', 0)
     expect(device.statusError).toBe('master 0 not found')
