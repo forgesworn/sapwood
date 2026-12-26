@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import ConnectionPicker from './ConnectionPicker.svelte'
 import { rememberDevice } from '../lib/known-devices.js'
 import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
-import { connectRelay, device } from '../lib/device.svelte.js'
+import { connectRelay, connectSerial, device } from '../lib/device.svelte.js'
+import { findAttachedGrantedPort } from '../lib/serial-ports.js'
 
 const HEX = 'd'.repeat(64)
 
@@ -65,6 +66,70 @@ describe('ConnectionPicker', () => {
     expect(screen.getByText('Connection failed')).toBeTruthy()
     await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(device.error).toBeNull()
+  })
+
+  describe('one button, with a signer on the cable', () => {
+    const BUSY = 'Another program is using the port.'
+    const RELAYS = ['wss://r.example']
+    const cable = () => screen.findByRole('button', { name: 'Connect to my signer →' })
+    const known = (...labels: string[]) => localStorage.setItem('heartwood.knownDevices', JSON.stringify(
+      labels.map((label, i) => ({ pubHex: `${i + 1}`.repeat(64), relays: RELAYS, label, lastSeen: `2026-01-0${i + 1}T00:00:00Z` })),
+    ))
+
+    beforeEach(() => {
+      vi.mocked(findAttachedGrantedPort).mockResolvedValue({} as SerialPort)
+      // As the real one fails: it says why and returns.
+      vi.mocked(connectSerial).mockReset().mockImplementation(async () => { device.error = BUSY })
+    })
+    afterEach(() => {
+      vi.mocked(findAttachedGrantedPort).mockResolvedValue(null)
+      vi.mocked(connectSerial).mockReset().mockResolvedValue(undefined)
+    })
+    async function press() {
+      render(ConnectionPicker)
+      await fireEvent.click(await cable())
+      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Connecting…' })).toBeNull())
+    }
+
+    it('stays with a cable that works', async () => {
+      known('Mine')
+      vi.mocked(connectSerial).mockImplementation(async () => { device.connected = true })
+      await press()
+      expect(connectRelay).not.toHaveBeenCalled()
+    })
+
+    it('goes over WiFi if the cable is busy, and says why', async () => {
+      known('Mine')
+      await press()
+      expect(connectRelay).toHaveBeenCalledExactlyOnceWith(
+        '1'.repeat(64), RELAYS, 'Mine', undefined, undefined, undefined,
+        { notice: `${BUSY} Sapwood switched to “Mine” over WiFi.` },
+      )
+    })
+
+    it('keeps offering the cable if WiFi fails too', async () => {
+      known('Mine')
+      vi.mocked(connectRelay).mockRejectedValueOnce(new Error('could not connect to any relay'))
+      await press()
+      expect(screen.getByText('Could not reach “Mine” over WiFi either: could not connect to any relay')).toBeTruthy()
+      expect(device.error).toBe(BUSY)
+      expect(await cable()).toBeTruthy()
+    })
+
+    it('keeps offering the cable if it knows no WiFi signer', async () => {
+      await press()
+      expect(connectRelay).not.toHaveBeenCalled()
+      expect(await cable()).toBeTruthy()
+    })
+
+    // It cannot tell which of them is on a port it could not open.
+    it('names the last one used, and waits, if it knows several', async () => {
+      known('Old', 'Mine')
+      await press()
+      expect(connectRelay).not.toHaveBeenCalled()
+      await fireEvent.click(screen.getByRole('button', { name: 'Connect to “Mine” →' }))
+      expect(vi.mocked(connectRelay).mock.calls.map((call) => call[2])).toEqual(['Mine'])
+    })
   })
 
   it('prefills and connects with every remembered relay for a WiFi signer', async () => {

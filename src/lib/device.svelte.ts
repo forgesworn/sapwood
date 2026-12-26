@@ -1349,7 +1349,9 @@ export async function connectRelay(
   requiredOperatorPubHex?: string,
   signal?: AbortSignal,
   onProgress?: (stage: RelayConnectProgress) => void,
-  opts: { surfaceLockedSigner?: boolean } = {},
+  /** `notice` is shown once it has moved: why WiFi, when the owner asked for
+   *  something else. */
+  opts: { surfaceLockedSigner?: boolean; notice?: string } = {},
 ) {
   resetIdMetaSync() // a reconnect should retry the identity-card push, not stay given-up
   const dialledFrom = device.connectionGeneration
@@ -1412,6 +1414,7 @@ export async function connectRelay(
   device.vaultReconnect = null
   device.portInfo = `${npubShort(devicePubHex)} · ${relaySummary(recoveryRelays)}`
   clearErrors()
+  device.error = opts.notice ?? null
   device.masters = []
   device.slots = []
   // A relay session manages a single master; slot indices from a previous

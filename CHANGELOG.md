@@ -84,6 +84,11 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   so no other program could use it until the page was closed. Disconnecting while
   a picture was being sent could leave it open too. If the cable is opened again
   before WiFi connects, WiFi no longer takes over.
+- **Connect goes over WiFi when the cable is busy.** With another program on the
+  signer's USB port, "Connect to my signer" stopped at the error, though it was
+  meant to try WiFi next. It now does, and says why. If Sapwood knows several WiFi
+  signers it cannot tell which one is on the cable, so the button offers the last
+  one you used.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

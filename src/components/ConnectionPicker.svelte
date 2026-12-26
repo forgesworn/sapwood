@@ -45,7 +45,8 @@
   // its relay. The explicit cable/network buttons stay one click away.
   // (listKnownDevices is most-recent-first; localStorage isn't reactive, so
   // read once at mount.)
-  const smartDevice: KnownDevice | null = listKnownDevices().find((d) => d.relays.length) ?? null
+  const knownWifi = listKnownDevices().filter((d) => d.relays.length)
+  const smartDevice: KnownDevice | null = knownWifi[0] ?? null
   let attachedPort = $state<SerialPort | null>(null)
   let smartError = $state('')
 
@@ -65,27 +66,26 @@
   async function handleSmartConnect() {
     smartError = ''
     connecting = true
+    let notice: string | undefined
     try {
       // Cable first — it's the faster, quieter path and needs no relay.
       if (attachedPort) {
-        try {
-          await connectSerial(115200, attachedPort)
-          return
-        } catch {
-          // Cable didn't answer (stale grant, busy port) — fall through to the
-          // relay if we know one; the explicit buttons remain either way.
-          attachedPort = null
-        }
+        await connectSerial(115200, attachedPort)
+        // A port that will not open (another program has it, a stale grant)
+        // leaves its reason in `device.error`.
+        if (device.connected || !smartDevice) return
+        // Which signer is on the port cannot be told, so with several to choose
+        // from the button offers the last one used instead of opening it.
+        if (knownWifi.length > 1) { attachedPort = null; return }
+        notice = `${device.error ?? 'The cable did not answer.'} Sapwood switched to “${smartDevice.label}” over WiFi.`
       }
-      if (smartDevice) {
-        await connectRelay(smartDevice.pubHex, smartDevice.relays, smartDevice.label)
-      } else {
-        smartError = 'The cable did not answer. Unplug the signer, plug it back in, then try “Connect by USB cable”.'
-      }
+      if (!smartDevice) return
+      await connectRelay(smartDevice.pubHex, smartDevice.relays, smartDevice.label, undefined, undefined, undefined, { notice })
     } catch (e) {
-      smartError = e instanceof Error
+      const reason = e instanceof Error
         ? e.message
         : 'Could not reach it over the network: is it powered on?'
+      smartError = notice ? `Could not reach “${smartDevice?.label}” over WiFi either: ${reason}` : reason
     } finally {
       connecting = false
     }

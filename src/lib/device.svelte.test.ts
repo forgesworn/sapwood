@@ -3806,6 +3806,15 @@ describe('moving from the cable to WiFi', () => {
       .toEqual([false, false, null, false, null])
   })
 
+  it('can say why it moved, until that is dismissed', async () => {
+    device.error = 'an older one'
+    await go()
+    expect(device.error).toBeNull()
+    await connectRelay(pubHex, ['wss://r.example'], undefined, undefined, undefined, undefined, { notice: 'The cable is busy.' })
+    expect(device.slots).toHaveLength(1) // past the first status read
+    expect(device.error).toBe('The cable is busy.')
+  })
+
   it('keeps the cable when WiFi cannot be reached', async () => {
     dial.mockRejectedValueOnce(new Error('could not connect to any relay'))
     await expect(go()).rejects.toThrow('could not connect to any relay')
