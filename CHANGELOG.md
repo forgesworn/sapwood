@@ -38,6 +38,11 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Fixed
 
+- **The Network panel works again for a signer with its radio off.** For some of
+  these signers it showed the WiFi form anyway, and choosing WiFi and adding a
+  relay made that form disappear, so the signer could not be moved to WiFi
+  there. The cause is a fault in Svelte 5.58.1 and later, so Sapwood is built
+  with 5.58.0.
 - **Disconnecting an app says what the signer really did.** When the signer cuts
   an app off but cannot save that, a restart may give the app its access back.
   Over USB Sapwood only said "Revoke rejected", and over WiFi the warning was
