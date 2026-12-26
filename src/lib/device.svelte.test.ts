@@ -3492,6 +3492,89 @@ describe('identity card auto-sync on serial master list', () => {
     }
   })
 
+  it('reads the app again even if a refresh from before the change is still under way', async () => {
+    const { pubHex } = freshMaster()
+    const before = kmSlot({ escalate: false })
+    installRelayStub({ pubHex, initial: before, afterWrite: { ...before, escalate: true } })
+    const answer = relayRequestMock.getMockImplementation()!
+    await connectRelay(pubHex, ['wss://r.example'])
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    relayRequestMock.mockImplementationOnce(async () => { await held; return answer('get_status') })
+    try {
+      const poll = refreshSlots()
+      await mgmtSetAwayApproval(KM_SLOT_INDEX, true, KM_FP)
+      expect(device.slots.map((s) => s.escalate)).toEqual([true])
+      // The one that was dropped has nothing more to ask, or to say.
+      const asked = relayRequestMock.mock.calls.length
+      release()
+      await poll
+      expect(relayRequestMock.mock.calls.length).toBe(asked)
+      expect(device.slots.map((s) => s.escalate)).toEqual([true])
+    } finally {
+      await disconnect()
+    }
+  })
+
+  describe('when another identity is chosen meanwhile', () => {
+    const other = freshMaster().pubHex
+    const choose = (slot: number) => { forgetSlotsUnless(slot); device.selectedSlot = slot }
+
+    it('over the relay: is judged by the identity it was for', async () => {
+      const { pubHex } = freshMaster()
+      let mine = kmSlot({ escalate: false })
+      resolveMock.mockResolvedValue(new Map())
+      relayRequestMock.mockImplementation(async (method: unknown, params: unknown, _timeout: unknown, target: unknown) => {
+        if (method === 'get_status') return { master_count: 2, master_npub_hex: pubHex, mode: 'wifi-standalone', relay: 'wss://r' }
+        if (method === 'get_network_config') return remoteNetworkResponse()
+        if (method === 'list_identities') {
+          return { identities: [
+            { kind: 'master', slot: 0, label: 'one', npub_hex: pubHex, addressed: true },
+            { kind: 'master', slot: 1, label: 'two', npub_hex: other, addressed: false },
+          ] }
+        }
+        if (method === 'list_clients') return { clients: [target === other ? kmSlot({ escalate: false }) : mine] }
+        if (method === 'update_client') {
+          mine = { ...mine, ...(params as { escalate: boolean }) }
+          choose(1)
+        }
+        return { ok: true }
+      })
+      await connectRelay(pubHex, ['wss://r.example'])
+      try {
+        await mgmtSetAwayApproval(KM_SLOT_INDEX, true, KM_FP)
+        expect([device.selectedSlot, device.slots.map((s) => s.escalate)]).toEqual([1, [false]])
+      } finally {
+        choose(0)
+        await disconnect()
+      }
+    })
+
+    it('over USB: is judged by the identity it was for', async () => {
+      const apps = [false, false]
+      serialMock.sendAndReceive.mockReset().mockImplementation(async (frame: Uint8Array) => {
+        const { type, payload } = parseFrame(frame)!
+        if (type === FrameType.FIRMWARE_INFO) return FW_RESP
+        if (type === FrameType.CONNSLOT_LIST) {
+          return { type: FrameType.CONNSLOT_LIST_RESP, payload: new TextEncoder().encode(JSON.stringify([kmSlot({ escalate: apps[payload[0]!] })])) }
+        }
+        if (type !== FrameType.CONNSLOT_UPDATE) return ACK
+        apps[payload[0]!] = true
+        choose(1)
+        return { type: FrameType.CONNSLOT_UPDATE_RESP, payload: new Uint8Array() }
+      })
+      Object.assign(device, { mode: 'serial', connected: true, bridgeAuthed: true })
+      try {
+        await mgmtSetAwayApproval(KM_SLOT_INDEX, true)
+        expect([apps, device.selectedSlot, device.slots.map((s) => s.escalate)]).toEqual([[true, false], 1, [false]])
+      } finally {
+        choose(0)
+        serialMock.sendAndReceive.mockReset()
+        await disconnect()
+      }
+    })
+  })
+
   it('turns away approval on over USB with a CONNSLOT_UPDATE carrying escalate, then re-reads', async () => {
     const { pubHex } = freshMaster()
     const slotWire = (escalate: boolean) => new TextEncoder().encode(JSON.stringify([{
