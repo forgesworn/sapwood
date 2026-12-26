@@ -138,7 +138,7 @@ describe('IdentityPanel for a signer over USB that is locked', () => {
     // The name shown here is this browser's, so the signer has no say in it.
     expect(screen.getAllByRole('button', { name: 'Rename…' })).toHaveLength(1)
     expect(actions()).toEqual([])
-    expect(screen.queryByText('Add a persona')).toBeNull()
+    expect(screen.queryByText(/Add a persona/)).toBeNull()
 
     device.masters = rows(false)
     await tick()
@@ -146,5 +146,6 @@ describe('IdentityPanel for a signer over USB that is locked', () => {
     expect(actions()).toContain('Re-sync profile to signer')
     expect(actions()).toContain('Remove…')
     expect(actions()).toContain('Start recovery')
+    expect(screen.getByText(/Add a persona/)).toBeTruthy()
   })
 })
