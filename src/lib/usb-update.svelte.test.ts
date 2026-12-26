@@ -79,5 +79,6 @@ describe('runUsbUpdate', () => {
     expect(usbUpdate.installedVersion).toBe('1.2.3')
     clearUsbUpdate()
     expect(usbUpdate.status).toBe('idle')
+    expect(usbUpdate.installedVersion).toBeNull()
   })
 })

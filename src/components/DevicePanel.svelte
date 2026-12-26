@@ -1013,7 +1013,11 @@
         <h3 class="section-row-title">Firmware</h3>
         <span class="section-row-state"><span class="dot dot-{firmwareDot}" aria-hidden="true"></span>{firmwareStateWord}</span>
       </summary>
-      <OtaUpdate heading={false} onretry={() => { firmwareChecks++ }} />
+      <OtaUpdate
+        heading={false}
+        onretry={() => { firmwareChecks++ }}
+        onreading={(info) => { usbHealth = info }}
+      />
     </details>
 
     <!-- Backup and restore app pairings -->

@@ -122,6 +122,10 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 - **The update screen says when its list of firmware did not load.** It said "No
   bundled firmware was found" and pointed to installing your own file, both then
   and while the list was still loading. There is now a button to try again.
+- **After an update, the Device page shows the version the signer reports.** After
+  an install over USB it claimed the version bundled for the board, even for your
+  own file, and could call that confirmed from a reading taken before the install.
+  Sapwood now asks the signer again once it has restarted.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
