@@ -7,12 +7,9 @@
   // console is one tap away via `onadvanced`.
   import {
     device, forgetSlotsUnless, refreshSlots, refreshMasters, disconnect, connectSerial, connectRelay, reconnectRelay,
-    mgmtRevokeClient, mgmtApproveSigning, mgmtUpdateClient, mgmtCanApproveSigning,
-    mgmtClientUri, getFirmwareVersion,
+    getFirmwareVersion,
   } from '../lib/device.svelte.js'
   import { isLocked } from '../lib/locked.js'
-  import { appIdentity, describeAppIdentity, linkIdentity } from '../lib/app-identity.js'
-  import { copyText } from '../lib/clipboard.js'
   import {
     npubShort, npubToHex, getDeviceLabel, setDeviceLabel,
     listKnownDevices, type KnownDevice,
@@ -24,14 +21,11 @@
     type PairingBackupStatus,
   } from '../lib/pairing-backup.js'
   import { DEFAULT_SIGNER_RELAYS, defaultSignerRelays } from '../lib/wizard.js'
+  import AppCard from './AppCard.svelte'
   import ConnectApp from './ConnectApp.svelte'
   import FirstIdentity from './FirstIdentity.svelte'
   import PhoneHandoff from './PhoneHandoff.svelte'
   import VaultUnlock from './VaultUnlock.svelte'
-  import KindPermissions from './KindPermissions.svelte'
-  import ReconnectApp from './ReconnectApp.svelte'
-  import ConfirmButton from './ConfirmButton.svelte'
-  import type { ConnectSlot } from '../lib/types.js'
   import { identityKey } from '../lib/identity-key.js'
   import { identityName } from '../lib/identity-names.svelte.js'
   import { isUpgrade } from '../lib/version.js'
@@ -52,7 +46,6 @@
   const master = $derived(device.masters[0] ?? null)
   const pubHex = $derived(master ? npubToHex(master.npub) : null)
   const address = $derived(pubHex ? npubShort(pubHex) : (master?.npub ?? ''))
-  const canApprove = $derived(mgmtCanApproveSigning())
   // Over a bridge, editing happens in Advanced.
   const canManageInline = $derived(device.mode === 'serial' || device.mode === 'relay')
 
@@ -66,13 +59,6 @@
   let customLabel = $state<string | null>(null)
   let editing = $state(false)
   let nameInput = $state('')
-  let busySlot = $state<number | null>(null)
-  let updatingSlot = $state<number | null>(null)
-  // The one app showing its pairing link: the QR alone, or the reconnect steps.
-  let linkPanel = $state<{ slot: number; view: 'qr' | 'reconnect' } | null>(null)
-  function toggleLinkPanel(slot: number, view: 'qr' | 'reconnect') {
-    linkPanel = linkPanel?.slot === slot && linkPanel.view === view ? null : { slot, view }
-  }
 
   // Re-read the saved label whenever the connected device changes.
   $effect(() => {
@@ -101,71 +87,6 @@
       customLabel = nameInput.trim()
     }
     editing = false
-  }
-
-  async function approve(slot: ConnectSlot) {
-    busySlot = slot.slot_index
-    device.error = null
-    try { await mgmtApproveSigning(slot.slot_index, slot.secret_fingerprint) }
-    catch (e) { device.error = e instanceof Error ? e.message : 'Approve failed' }
-    finally { busySlot = null }
-  }
-
-  async function revoke(slot: ConnectSlot) {
-    busySlot = slot.slot_index
-    device.error = null
-    try { await mgmtRevokeClient(slot.slot_index, slot.secret_fingerprint) }
-    catch (e) { device.error = e instanceof Error ? e.message : 'Disconnect failed' }
-    finally { busySlot = null }
-  }
-
-  async function updatePermissions(slot: ConnectSlot, kinds: number[] | null) {
-    updatingSlot = slot.slot_index
-    device.error = null
-    try { await mgmtUpdateClient(slot.slot_index, { allowed_kinds: kinds ?? [] }, slot.secret_fingerprint) }
-    catch (e) { device.error = e instanceof Error ? e.message : 'Update failed' }
-    finally { updatingSlot = null }
-  }
-
-  // Auto-approve vs ask-each-time. This is also what lets an app read messages:
-  // the signer refuses decrypt for an "ask each time" app (it can't safely
-  // button-gate a stream of decryptions), so a DM-reading app needs this on.
-  async function setAuto(slot: ConnectSlot, auto: boolean) {
-    updatingSlot = slot.slot_index
-    device.error = null
-    try { await mgmtUpdateClient(slot.slot_index, { auto_approve: auto }, slot.secret_fingerprint) }
-    catch (e) { device.error = e instanceof Error ? e.message : 'Update failed' }
-    finally { updatingSlot = null }
-  }
-
-  // Re-hand an app its connection link before it has connected. Over USB the
-  // firmware re-issues it; over WiFi it comes from this session's cache.
-  let copiedSlot = $state<number | null>(null)
-  async function copyAppLink(slot: ConnectSlot) {
-    // Nobody can say which persona the link should name but the owner, so show
-    // the choice instead of copying a link that may be wrong.
-    const app = appIdentity(slot, device.masters, device.selectedSlot)
-    if (app.choices.length > 0 && !linkIdentity(app)) {
-      linkPanel = { slot: slot.slot_index, view: 'qr' }
-      return
-    }
-    // A link that arrives after switching identity belongs to an app no longer
-    // on screen: never copy it, and never mark the new identity's row.
-    const generation = device.connectionGeneration
-    const identity = device.selectedSlot
-    const current = () => device.connectionGeneration === generation && device.selectedSlot === identity
-    device.error = null
-    try {
-      const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
-      if (!current()) return
-      if (await copyText(uri) && current()) {
-        copiedSlot = slot.slot_index
-        setTimeout(() => { if (copiedSlot === slot.slot_index) copiedSlot = null }, 1800)
-      }
-    } catch (e) {
-      if (!current()) return
-      device.error = e instanceof Error ? e.message : 'Could not fetch the connection link.'
-    }
   }
 
   // --- Operator-key backup nudge ---
@@ -605,96 +526,11 @@
         ? 'Reading this identity’s apps…'
         : 'No apps connected yet. Use “Connect an app” above to add your first.'}</p>
     {:else}
+      {#if device.slots.some((slot) => slot.current_pubkey)}
+        <p class="apps-note">These are saved permissions. They do not show whether an app is connected now.</p>
+      {/if}
       {#each device.slots as slot (slot.slot_index)}
-        <div class="card app-card">
-          <div class="app-row">
-            <div class="app-info">
-              <span class="app-name">
-                {slot.label || `app ${slot.slot_index}`}
-                {#if slot.current_pubkey}
-                  <span class="app-badge" class:auto={slot.signing_approved && slot.auto_approve}
-                    class:ask={slot.signing_approved && !slot.auto_approve}>
-                    {#if !slot.signing_approved}connected
-                    {:else if slot.auto_approve}automatic
-                    {:else}asks each time{/if}
-                  </span>
-                {:else}
-                  <span class="app-badge waiting">waiting</span>
-                {/if}
-              </span>
-              {#if describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}
-                <span class="app-state">{describeAppIdentity(appIdentity(slot, device.masters, device.selectedSlot))}</span>
-              {/if}
-              <span class="app-state">
-                {#if !slot.current_pubkey}
-                  Waiting for the app to connect with the link.
-                {:else if slot.strict_permissions && !(slot.allowed_methods ?? []).includes('sign_event')}
-                  Connected with an exact policy that does not include signing.
-                {:else if !slot.signing_approved}
-                  Connected, but not allowed to sign yet.
-                {:else if slot.auto_approve}
-                  Automatically approves permitted requests from registered devices.
-                {:else}
-                  Prompts on the signer for each action. Can't read messages until set to automatic.
-                {/if}
-              </span>
-              {#if slot.current_pubkey}
-                <span class="app-state">Saved permissions; this does not confirm the app is connected now.</span>
-              {/if}
-            </div>
-            <div class="app-actions">
-              <button class="btn btn-secondary btn-sm" onclick={() => copyAppLink(slot)}>
-                {copiedSlot === slot.slot_index ? 'Link copied ✓' : 'Copy link'}
-              </button>
-              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'qr')}>
-                {linkPanel?.slot === slot.slot_index && linkPanel.view === 'qr' ? 'Hide QR' : 'Show QR'}
-              </button>
-              <button class="btn btn-secondary btn-sm" onclick={() => toggleLinkPanel(slot.slot_index, 'reconnect')}>
-                Reconnect app
-              </button>
-              {#if slot.current_pubkey && !slot.signing_approved && canApprove && !slot.strict_permissions}
-                <button class="btn btn-secondary btn-sm allow" disabled={busySlot === slot.slot_index} onclick={() => approve(slot)}>
-                  {busySlot === slot.slot_index ? 'Allowing…' : 'Allow signing'}
-                </button>
-              {:else if slot.strict_permissions && !(slot.allowed_methods ?? []).includes('sign_event')}
-                <span class="tag" title="Signing is outside this app's exact policy">NO SIGNING</span>
-              {/if}
-              {#if slot.current_pubkey && slot.signing_approved && canManageInline}
-                <button class="btn btn-secondary btn-sm" disabled={updatingSlot === slot.slot_index}
-                  onclick={() => setAuto(slot, !slot.auto_approve)}>
-                  {updatingSlot === slot.slot_index ? 'Saving…' : slot.auto_approve ? 'Ask each time' : 'Make automatic'}
-                </button>
-              {/if}
-              <ConfirmButton
-                label="Disconnect"
-                question="Disconnect this app? It loses access straight away. No button press is needed. To use it again, you’ll have to pair it again."
-                confirmLabel="Yes, disconnect"
-                busyLabel="Disconnecting…"
-                busy={busySlot === slot.slot_index}
-                buttonClass="btn btn-danger btn-sm borderless"
-                onconfirm={() => revoke(slot)}
-              />
-            </div>
-          </div>
-          {#if linkPanel?.slot === slot.slot_index}
-            {#key slot.secret_fingerprint}
-              <ReconnectApp {slot} instructions={linkPanel.view === 'reconnect'} onclose={() => { linkPanel = null }} />
-            {/key}
-          {/if}
-          {#if canManageInline}
-            <!-- What this app may sign, right here — no trip to Advanced. -->
-            <KindPermissions
-              allowedKinds={slot.allowed_kinds}
-              unrestricted={slot.allowed_kinds.length === 0}
-              signingApproved={slot.signing_approved}
-              autoApprove={slot.auto_approve}
-              strictPermissions={slot.strict_permissions ?? false}
-              signingIncluded={(slot.allowed_methods ?? []).includes('sign_event')}
-              updating={updatingSlot === slot.slot_index}
-              onchange={(kinds) => updatePermissions(slot, kinds)}
-            />
-          {/if}
-        </div>
+        <AppCard {slot} />
       {/each}
     {/if}
   </section>
@@ -862,29 +698,7 @@
   }
   .apps-identity { width: auto; padding: 0.3rem 0.6rem; font-size: 0.8rem; }
 
-  .app-card { padding: 0.85rem 1.1rem; margin-bottom: 0.5rem; }
-  .app-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-  .app-info { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
-  .app-name { font-size: 0.98rem; font-weight: 600; color: #fff; }
-  .app-badge {
-    display: inline-block; font-size: 0.58rem; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600;
-    border-radius: 3px; padding: 0.08rem 0.4rem; margin-left: 0.5rem; vertical-align: middle;
-    border: 1px solid var(--border-bright); color: var(--text-muted);
-  }
-  .app-badge.auto { color: var(--green); border-color: var(--green-dim); background: #08130d; }
-  .app-badge.ask { color: #cba24a; border-color: #5a4a20; background: #120f06; }
-  .app-badge.waiting { color: var(--text-dim); }
-  .app-state { font-size: 0.78rem; color: var(--text-muted); line-height: 1.45; }
-  .app-actions { display: flex; gap: 0.4rem; flex-shrink: 0; align-items: center; }
-  .allow { color: var(--green); border-color: var(--green-dim); }
-  .allow:hover:not(:disabled) { background: #002a12; border-color: var(--green); }
-  /* Home's app rows read calmer with a borderless disconnect. */
-  .app-actions :global(.btn-danger.borderless) { border-color: transparent; }
-  /* While a disconnect question is open, the actions take a line of their own:
-     the full-sentence question otherwise widens the no-shrink action row past
-     the card and squeezes the app's details into a thin column. */
-  .app-row:has(:global(.confirm-inline)) { flex-wrap: wrap; }
-  .app-actions:has(:global(.confirm-inline)) { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  .apps-note { font-size: 0.78rem; color: var(--text-muted); margin: -0.4rem 0 0.8rem; line-height: 1.45; }
 
   .footer { border-top: 1px solid var(--border); padding-top: 1.2rem; }
   .footer-link {
@@ -894,14 +708,5 @@
   .footer-link:hover { color: #fff; }
   @media (pointer: coarse) {
     .footer-link { padding: 0.6rem 0; }
-  }
-
-  /* Below desktop width there is no room for an app's details beside its
-     buttons, so the buttons take a line of their own. */
-  @media (max-width: 1023px) {
-    .app-row { flex-wrap: wrap; }
-    /* The actions must wrap too: three no-wrap buttons overflow a phone-width
-       card and poke out of its left edge when forced onto one line. */
-    .app-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   }
 </style>

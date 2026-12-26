@@ -49,6 +49,14 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   replaced unless the owner says a signer has refused it, and nothing leaves the old
   address without a file that holds all of it. New devices are set up at the new one.
 
+### Changed
+
+- **Shorter app cards on Home.** Copy link, Show QR and Reconnect app are one button,
+  which shows the code, the link and, for an app that has connected before, the steps.
+  Each card says one thing about what its app may do instead of up to four, and the
+  reminder that saved permissions are no proof of a connection stands once above the
+  list. "Allow signing" no longer shows the question about disconnecting while it works.
+
 ### Fixed
 
 - **A signer is managed with the operator key it trusts.** A browser can hold several,

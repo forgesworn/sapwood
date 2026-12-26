@@ -48,18 +48,18 @@ const ALL_METHODS = ['sign_event', 'nip44_encrypt', 'nip44_decrypt', 'nip04_encr
 
 const SLOTS = [
   {
-    slot_index: 0, label: 'gossip', secret: '', current_pubkey: appPub(),
+    slot_index: 0, label: 'gossip', secret: '', current_pubkey: appPub(), bound_identity: idA,
     allowed_methods: ALL_METHODS, allowed_kinds: [],
     auto_approve: true, signing_approved: true,
   },
   {
-    slot_index: 1, label: 'coracle', secret: '', current_pubkey: appPub(),
+    slot_index: 1, label: 'coracle', secret: '', current_pubkey: appPub(), bound_identity: idC,
     allowed_methods: ['sign_event', 'nip44_encrypt', 'nip44_decrypt', 'get_public_key'],
     allowed_kinds: [0, 1, 3, 6, 7, 10002],
     auto_approve: true, signing_approved: true, strict_permissions: true,
   },
   {
-    slot_index: 2, label: 'amethyst', secret: '', current_pubkey: null,
+    slot_index: 2, label: 'amethyst', secret: '', current_pubkey: null, bound_identity: idA,
     allowed_methods: ['sign_event', 'get_public_key'], allowed_kinds: [1, 7],
     auto_approve: false, signing_approved: false, strict_permissions: true,
   },
