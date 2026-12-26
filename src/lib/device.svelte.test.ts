@@ -122,6 +122,7 @@ import {
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
+  ensureBridgeAuth, forgetBridgeAuth, serialRevokeClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
@@ -5294,5 +5295,131 @@ describe('a change the signer makes but cannot save', () => {
       await mgmtUpdateClient(2, { label: 'Gossip' }, FP)
       expect(device.storageNotice?.message).toMatch(/^gossip has its new name for now/)
     })
+  })
+})
+
+describe('the USB session of a signer that locks and unlocks', () => {
+  const reply = (type: number, payload = new Uint8Array()) => ({ type, payload })
+  const nack = (why: string) => reply(FrameType.NACK, new TextEncoder().encode(why))
+  let pubHex = ''
+  let master: MasterInfo
+  let sent: string[] = []
+  /** As the firmware: a locked signer keeps a session of its own, which ends
+   *  when it unlocks. A restart ends either one. It announces neither. */
+  let signer = { locked: true, session: false }
+
+  const lists = () => emitMasterList([signer.locked ? { ...master, locked: true } : master])
+  const becomes = (locked: boolean) => { signer = { locked, session: false }; lists() }
+
+  beforeEach(() => {
+    ({ pubHex, master } = freshMaster())
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = false
+    device.selectedSlot = 0
+    device.slots = [{ slot_index: 3, label: 'Damus' } as ConnectSlot]
+    resolveMock.mockResolvedValue(new Map())
+    buildMetaMock.mockReturnValue(FAKE_FRAME)
+    sent = []
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      if (bytes === FAKE_FRAME) {
+        sent.push('card')
+        return signer.session ? ACK : nack('bridge auth required')
+      }
+      const { type } = parseFrame(bytes)
+      if (type === FrameType.SESSION_AUTH) {
+        sent.push('auth')
+        signer.session = true
+        return reply(FrameType.SESSION_ACK, new Uint8Array([0x00]))
+      }
+      if (type === FrameType.SESSION_END) {
+        sent.push('end')
+        signer.session = false
+        return ACK
+      }
+      if (type === FrameType.CONNSLOT_REVOKE) {
+        sent.push('change')
+        return signer.session ? reply(FrameType.CONNSLOT_REVOKE_RESP)
+          : nack('connection-slot management requires an authenticated bridge session')
+      }
+      return type === FrameType.FIRMWARE_INFO ? FW_RESP : nack('')
+    })
+  })
+  const cable = (kind: 'connected' | 'disconnected') => {
+    device.mode = 'serial'
+    for (const fn of serialMock.listeners) fn({ kind, port: 'USB' })
+  }
+  afterEach(() => cable('disconnected'))
+
+  it('is opened again for the first change after it unlocks', async () => {
+    becomes(true)
+    await ensureBridgeAuth()
+    becomes(false)
+    expect(await serialRevokeClient(3)).toBe(true)
+    expect(sent).toEqual(['auth', 'auth', 'change'])
+  })
+
+  it('is opened again once forgotten, before any list says that it has unlocked', async () => {
+    becomes(true)
+    await ensureBridgeAuth()
+    signer = { locked: false, session: false }
+    forgetBridgeAuth()
+    expect(await serialRevokeClient(3)).toBe(true)
+    expect(sent).toEqual(['auth', 'auth', 'change'])
+  })
+
+  it('is opened again to unlock one that a restart has locked', async () => {
+    becomes(false)
+    await ensureBridgeAuth()
+    becomes(true)
+    await ensureBridgeAuth()
+    expect(sent).toEqual(['auth', 'auth'])
+  })
+
+  it.each([['locked', true], ['unlocked', false]])('is kept while it stays %s', async (_how, locked) => {
+    becomes(locked)
+    await ensureBridgeAuth()
+    lists()
+    await ensureBridgeAuth()
+    expect(sent).toEqual(['auth'])
+  })
+
+  it('is ended on leaving, once, although a list has since shown the unlock', async () => {
+    becomes(true)
+    signer = { locked: false, session: false } // by a phone, unseen
+    await ensureBridgeAuth()
+    lists()
+    await disconnect()
+    await disconnect()
+    expect(sent).toEqual(['auth', 'end'])
+    expect(signer.session).toBe(false)
+  })
+
+  it('is not ended on leaving when none was opened', async () => {
+    becomes(true)
+    becomes(false)
+    await disconnect()
+    expect(sent).toEqual([])
+  })
+
+  it('is over once the cable has been out', async () => {
+    becomes(true)
+    await ensureBridgeAuth()
+    becomes(false)
+    cable('disconnected')
+    cable('connected')
+    await disconnect()
+    expect(sent).toEqual(['auth'])
+  })
+
+  it('is opened again before the identity card is sent', async () => {
+    becomes(true) // no profile found yet, so no card
+    await ensureBridgeAuth()
+    await vi.waitFor(() => expect(device.logs.join()).toContain('identity card not synced'))
+    resolveMock.mockResolvedValue(new Map([[pubHex, { name: 'zed' }]]))
+    becomes(false)
+    await vi.waitFor(() => expect(device.logs.join()).toContain('identity card synced to signer: zed'))
+    expect(sent).toEqual(['auth', 'auth', 'card'])
   })
 })

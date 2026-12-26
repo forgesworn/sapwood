@@ -10,8 +10,8 @@
   //   never automatic: an announcement proves someone powered the device on,
   //   not that the owner did.
   import {
-    device, serialTransport, ensureBridgeAuth, refreshMasters, sendVaultKeyOverRelay,
-    vaultRelayDevicePub,
+    device, serialTransport, ensureBridgeAuth, forgetBridgeAuth, refreshMasters,
+    sendVaultKeyOverRelay, vaultRelayDevicePub,
   } from '../lib/device.svelte.js'
   import { npubToHex } from '../lib/known-devices.js'
   import {
@@ -116,6 +116,9 @@
       } finally {
         device.awaitingButton = null
       }
+      // The session that took the key ended with the lock. The signer may take
+      // half a minute more to list its identities, so do not wait for that.
+      forgetBridgeAuth()
       if (remember) {
         storeVaultKey(deviceKey, keyHex)
         storedKey = keyHex
