@@ -31,6 +31,8 @@ import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '.
 export interface BoardSpec {
   id: string
   label: string
+  /** The chip on this board, exactly as esptool-js names it (`CHIP_NAME`). */
+  chip: string
   /** URL path where this board's bootloader, partition table and app are served. */
   assets: string
   /** flash offset of the `config` partition for this board's table */
@@ -55,10 +57,10 @@ export interface BoardSpec {
 // provisioned over serial), so it does not fit this flash-and-configure wizard.
 // Its image still ships in /firmware/esp8266; see esp8266-firmware/FLASHING.md.
 export const BOARDS: BoardSpec[] = [
-  { id: 'heltec-v4', label: 'Heltec WiFi LoRa 32 V4', assets: `${FIRMWARE_ASSETS}/v4`, configOffset: 0x410000, portHint: /usbmodem/i },
-  { id: 'heltec-v3', label: 'Heltec WiFi LoRa 32 V3', assets: `${FIRMWARE_ASSETS}/v3`, configOffset: 0x410000, portHint: /usbserial|SLAB/i },
-  { id: 'tdisplay', label: 'LilyGO TTGO T-Display (ESP32)', assets: `${FIRMWARE_ASSETS}/tdisplay`, configOffset: 0x310000, bootloaderOffset: 0x1000, portHint: /wchusb|usbserial|CH9102/i },
-  { id: 'c6', label: 'Waveshare ESP32-C6 (LCD 1.47)', assets: `${FIRMWARE_ASSETS}/c6`, configOffset: 0x310000, portHint: /usbmodem|wchusb|usbserial/i },
+  { id: 'heltec-v4', label: 'Heltec WiFi LoRa 32 V4', chip: 'ESP32-S3', assets: `${FIRMWARE_ASSETS}/v4`, configOffset: 0x410000, portHint: /usbmodem/i },
+  { id: 'heltec-v3', label: 'Heltec WiFi LoRa 32 V3', chip: 'ESP32-S3', assets: `${FIRMWARE_ASSETS}/v3`, configOffset: 0x410000, portHint: /usbserial|SLAB/i },
+  { id: 'tdisplay', label: 'LilyGO TTGO T-Display (ESP32)', chip: 'ESP32', assets: `${FIRMWARE_ASSETS}/tdisplay`, configOffset: 0x310000, bootloaderOffset: 0x1000, portHint: /wchusb|usbserial|CH9102/i },
+  { id: 'c6', label: 'Waveshare ESP32-C6 (LCD 1.47)', chip: 'ESP32-C6', assets: `${FIRMWARE_ASSETS}/c6`, configOffset: 0x310000, portHint: /usbmodem|wchusb|usbserial/i },
 ]
 
 // The USB-tethered ESP8266 signer — kept apart from BOARDS because it is NOT a
@@ -70,6 +72,7 @@ export const TETHERED_BOARDS: BoardSpec[] = [
   {
     id: 'esp8266',
     label: 'ESP8266 tethered signer',
+    chip: 'ESP8266',
     assets: `${FIRMWARE_ASSETS}/esp8266`,
     configOffset: 0,
     portHint: /wchusb|usbserial|ttyusb|cu\.usb/i,
@@ -113,8 +116,11 @@ export interface FlashTerminal {
  * flash sequence needs, so the orchestration never touches esptool directly.
  */
 export interface FlashSession {
-  /** Reset into download mode + detect the chip. Returns the chip description. */
-  detectChip(): Promise<string>
+  /**
+   * Reset into download mode + detect the chip. `name` is the one to compare
+   * (`BoardSpec.chip`); `description` is for people, and need not contain it.
+   */
+  detectChip(): Promise<{ name: string; description: string }>
   /** Erase the entire flash (incl. NVS / master seeds). DESTRUCTIVE. */
   eraseFlash(): Promise<void>
   /** Write all regions, reporting progress per esptool's callback. */
@@ -277,7 +283,10 @@ export const defaultBackend: FlasherBackend = {
     // Wrappers normalise esptool-js return types to the FlashSession contract
     // (some of its methods resolve to values we don't use).
     return {
-      detectChip: () => esploader.main(),
+      detectChip: async () => {
+        const description = await esploader.main()
+        return { name: esploader.chip.CHIP_NAME, description }
+      },
       eraseFlash: async () => { await esploader.eraseFlash() },
       writeFlash: async (regions, reportProgress) => {
         await esploader.writeFlash({
@@ -310,6 +319,46 @@ export const defaultBackend: FlasherBackend = {
       },
     }
   },
+}
+
+/** The port chosen has a board with another chip on it, which was left as it was. */
+export class WrongChipError extends Error {
+  constructor(found: string, board: BoardSpec) {
+    super(
+      `That port has an ${found} chip, and firmware for the ${board.label} needs an ${board.chip}. ` +
+        'Nothing was erased or written. Check the port and the board you chose. ' +
+        'If the board does not restart, press RESET on it.',
+    )
+  }
+}
+
+/**
+ * detectChip leaves the board in download mode. Boot it back into the firmware
+ * it already has before refusing, or it sits in the loader and looks dead until
+ * someone presses RESET. Best-effort, as after a write.
+ */
+async function bootBack(session: FlashSession): Promise<void> {
+  try {
+    await session.hardReset()
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Connect to the board, and refuse one whose chip this firmware is not built
+ * for. Every write path starts here, before any erase or write: the browser's
+ * port chooser can be pointed at any board, and the wrong one would lose its
+ * keys to a wipe or be left unable to start. A V3 and a V4 have the same chip,
+ * so this does not tell those two apart.
+ */
+async function connectChip(session: FlashSession, board: BoardSpec, log: (s: string) => void): Promise<void> {
+  const chip = await session.detectChip()
+  log(`Connected: ${chip.description}`)
+  if (chip.name !== board.chip) {
+    await bootBack(session)
+    throw new WrongChipError(chip.name, board)
+  }
 }
 
 export interface FlashHandlers {
@@ -404,8 +453,7 @@ export async function flashDevice(
   const session = await backend.openSession(port, { baudrate: BAUD_RATE, terminal })
 
   try {
-    const chip = await session.detectChip() // reset into download mode + detect chip
-    log(`Connected: ${chip}`)
+    await connectChip(session, board, log)
 
     // 3a. Optional full chip erase — wipes NVS (master seeds) for a clean slate
     // so the device boots into provision-wait mode rather than reusing an old
@@ -588,21 +636,13 @@ export async function flashAppOnly(
   }
   const session = await backend.openSession(port, { baudrate: BAUD_RATE, terminal })
   try {
-    const chip = await session.detectChip()
-    log(`Connected: ${chip}`)
+    await connectChip(session, board, log)
     const plan = planAppOnlyWrite(
       parsePartitionTable(await session.readFlash(PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE)),
       appData.length,
     )
     if (!plan.ok) {
-      // detectChip left the board in download mode. Boot it back into the
-      // firmware it already has before refusing, or it sits in the loader and
-      // looks dead until someone presses RESET.
-      try {
-        await session.hardReset()
-      } catch {
-        // Best-effort, as below.
-      }
+      await bootBack(session)
       throw new Error(plan.reason)
     }
     log(`Partition table checked: one firmware slot at 0x10000 (${Math.round(plan.slot.size / 1024)} KiB); NVS and settings sit outside the write.`)
@@ -664,8 +704,7 @@ export async function flashTetheredImage(
   const session = await backend.openSession(port, { baudrate: BAUD_RATE, terminal })
 
   try {
-    const chip = await session.detectChip()
-    log(`Connected: ${chip}`)
+    await connectChip(session, board, log)
 
     if (h.fullErase) {
       log('Full erase requested — wiping entire flash…')

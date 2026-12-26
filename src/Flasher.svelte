@@ -4,7 +4,7 @@
   // live" in one calm flow. All decisions delegate to the pure wizard lib; the
   // flash itself goes through flashDevice (same path the old Flash tab used).
   import { onMount } from 'svelte'
-  import { flashDevice, BOARDS, type FlasherBackend } from './lib/flasher.js'
+  import { flashDevice, BOARDS, WrongChipError, type FlasherBackend } from './lib/flasher.js'
   import { fetchFirmwareManifest, type FirmwareManifest } from './lib/firmware-assets.js'
   import { bundledFirmwareVersion, releaseWithoutBoard } from './lib/update-check.js'
   import { boardCandidates, type BoardCandidates } from './lib/board-detect.js'
@@ -38,6 +38,7 @@
   let rawStage = $state('starting')
   let logLines = $state<string[]>([])
   let flashError = $state('')
+  let wrongChip = $state(false)
   let operator = $state<Operator | null>(null)
   let copied = $state(false)
 
@@ -178,6 +179,7 @@
       try { sessionStorage.setItem('heartwood.justFlashed', '1') } catch { /* ignore */ }
     } catch (e) {
       flashError = e instanceof Error ? e.message : String(e)
+      wrongChip = e instanceof WrongChipError
     }
   }
 
@@ -459,10 +461,12 @@
         <p class="hint-sm">Keep the device plugged in. This only takes a moment.</p>
       {:else}
         <div class="card card--danger"><p class="error-text">{flashError}</p></div>
-        <p class="hint-sm">
-          A few things to check: the cable carries data (not charge-only), the device is plugged in,
-          and the console isn't already connected to it.
-        </p>
+        {#if !wrongChip}
+          <p class="hint-sm">
+            A few things to check: the cable carries data (not charge-only), the device is plugged in,
+            and the console isn't already connected to it.
+          </p>
+        {/if}
         <div class="actions">
           <button class="btn btn-secondary" onclick={() => (step = 'review')}>Try again</button>
         </div>

@@ -37,6 +37,20 @@ test('walks the whole wizard and flashes from the Pages mirror', async ({ page }
   await expect(page.getByRole('button', { name: /Connect to my new signer/ })).toBeVisible()
 })
 
+test('refuses a board with another chip than the one chosen', async ({ page }) => {
+  await installFakeFlasher(page, 'ESP32-C6')
+  await page.goto('/#/flash')
+  await page.getByRole('button', { name: 'Start' }).click()
+  await page.getByRole('button', { name: /Heltec WiFi LoRa 32 V4/ }).click()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.field input').nth(0).fill('home-wifi')
+  await page.getByRole('button', { name: 'Next' }).click()
+  await page.getByRole('button', { name: 'Flash', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible()
+  await expect(page.getByText(/That port has an ESP32-C6 chip.*needs an ESP32-S3\. Nothing was erased or written/)).toBeVisible()
+})
+
 test('blocks Next until the wifi name is entered', async ({ page }) => {
   await installFakeFlasher(page)
   await page.goto('/#/flash')

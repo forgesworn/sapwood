@@ -164,7 +164,7 @@ const flashBackend = () => {
       return res.json()
     },
     openSession: async () => ({
-      detectChip: async () => 'ESP32-S3',
+      detectChip: async () => ({ name: 'ESP32-S3', description: 'ESP32-S3' }),
       eraseFlash: async () => {},
       writeFlash: async (regions, report) => {
         for (let i = 0; i < regions.length; i++) {

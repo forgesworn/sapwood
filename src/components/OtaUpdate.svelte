@@ -39,9 +39,9 @@
   // Set when an over-the-air update fails to prepare a slot. On a board with a
   // single firmware slot (an early V4 on the legacy table) OTA can never install:
   // ESP-IDF proposes the running slot and the device refuses. The USB app-only
-  // update is its in-place route. flashAppOnly checks the partition table before
-  // writing, but not that the image is for this board: only offer it to a signer
-  // that named its board.
+  // update is its in-place route. flashAppOnly checks the chip and the partition
+  // table before writing, but a V3 and a V4 have the same chip: only offer it to
+  // a signer that named its board.
   let suggestUsb = $state(false)
 
   let available = $state<FirmwareManifest | null>(null)

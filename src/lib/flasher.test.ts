@@ -6,6 +6,9 @@ vi.mock('@noble/curves/ed25519.js', () => ({
   },
 }))
 
+import { readFileSync } from 'node:fs'
+import { ESPLoader } from 'esptool-js'
+import { CHIP_DEFS } from 'esptool-js/lib/targets/index.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import {
   flashDevice,
@@ -18,6 +21,8 @@ import {
   defaultBackend,
   BOARDS,
   TETHERED_BOARDS,
+  WrongChipError,
+  type BoardSpec,
   type FlasherBackend,
   type FlashSession,
   type FlashRegion,
@@ -118,7 +123,9 @@ interface Harness {
 
 function makeHarness(opts: {
   hasWebSerial?: boolean
-  detectChip?: () => Promise<string>
+  /** The chip on the port, as esptool-js names it and as it describes it. */
+  chip?: string
+  description?: string
   writeFlash?: FlashSession['writeFlash']
   /** What reading the partition table returns. Defaults to the 4 MB factory layout. */
   partitionTable?: Uint8Array
@@ -134,9 +141,11 @@ function makeHarness(opts: {
   const onWrite = opts.onWrite ?? (() => {})
 
   const session: FlashSession = {
-    detectChip: vi.fn(opts.detectChip ?? (async () => 'ESP32-S3 (QFN56) (revision v0.2)')).mockImplementation(
-      opts.detectChip ?? (async () => { calls.detectChip++; return 'ESP32-S3 (QFN56) (revision v0.2)' }),
-    ),
+    detectChip: vi.fn(async () => {
+      calls.detectChip++
+      const name = opts.chip ?? 'ESP32-S3'
+      return { name, description: opts.description ?? `${name} (revision v0.2)` }
+    }),
     eraseFlash: vi.fn(async () => { calls.eraseFlash++ }),
     writeFlash: opts.writeFlash
       ? vi.fn(opts.writeFlash)
@@ -210,7 +219,7 @@ describe('flashDevice — region layout', () => {
 
   it('puts the classic-ESP32 (T-Display) bootloader at 0x1000, not 0x0', async () => {
     const tdisplay = BOARDS.find((b) => b.id === 'tdisplay')!
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP32' })
     await flashDevice(tdisplay, CFG, { writeConfig: true }, h.backend)
     const regions = h.wrote()!
     // classic ESP32 loads the bootloader from 0x1000; config sits in the 4 MB layout.
@@ -325,7 +334,7 @@ describe('flashDevice — ordering and chip detection', () => {
     const h = makeHarness({ writeFlash: async () => { order.push('write') } })
     ;(h.backend.requestPort as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('port'); return {} })
     ;(h.backend.openSession as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('open'); return h.session })
-    ;(h.session.detectChip as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('detect'); return 'ESP32-S3' })
+    ;(h.session.detectChip as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('detect'); return { name: 'ESP32-S3', description: '' } })
     await flashDevice(BOARD, CFG, {}, h.backend)
     expect(order).toEqual(['port', 'open', 'detect', 'write'])
   })
@@ -343,7 +352,7 @@ describe('flashDevice — ordering and chip detection', () => {
 
   it('logs the detected chip description', async () => {
     const logs: string[] = []
-    const h = makeHarness({ detectChip: async () => 'ESP32-S3 (QFN56)' })
+    const h = makeHarness({ description: 'ESP32-S3 (QFN56)' })
     await flashDevice(BOARD, CFG, { onLog: (l) => logs.push(l) }, h.backend)
     expect(logs.some((l) => l.includes('Connected: ESP32-S3 (QFN56)'))).toBe(true)
   })
@@ -427,7 +436,7 @@ describe('flashDevice — firmware integrity (guards a stale/cached app.bin)', (
 
   it('accepts the C6 image signed with the firmware board id esp32c6', async () => {
     const c6 = BOARDS.find((b) => b.id === 'c6')!
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP32-C6' })
     const verify = vi.mocked(ed25519.verify)
     verify.mockClear()
     await expect(flashDevice(c6, CFG, {}, h.backend)).resolves.toBeUndefined()
@@ -466,7 +475,7 @@ describe('flashAppOnly — quick USB update for non-OTA boards', () => {
   const tdisplay = BOARDS.find((b) => b.id === 'tdisplay')!
 
   it('writes only the app region at 0x10000 — no erase, no config, no bootloader', async () => {
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP32' })
     await flashAppOnly(tdisplay, {}, h.backend)
     const regions = h.wrote()!
     expect(regions.map((r) => r.address)).toEqual([0x10000])
@@ -593,13 +602,13 @@ describe('flashTetheredImage — esp8266 single image', () => {
   const ESP8266 = TETHERED_BOARDS[0]
 
   it('fetches only app.bin from the board asset path', async () => {
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP8266' })
     await flashTetheredImage(ESP8266, {}, h.backend)
     expect(h.fetched).toEqual([`${ESP8266.assets}/app.bin`])
   })
 
   it('writes a single region at 0x0 (no partition table, no config blob)', async () => {
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP8266' })
     await flashTetheredImage(ESP8266, {}, h.backend)
     const regions = h.wrote()!
     expect(regions).toHaveLength(1)
@@ -607,17 +616,83 @@ describe('flashTetheredImage — esp8266 single image', () => {
   })
 
   it('closes the session on success', async () => {
-    const h = makeHarness()
+    const h = makeHarness({ chip: 'ESP8266' })
     await flashTetheredImage(ESP8266, {}, h.backend)
     expect(h.session.close).toHaveBeenCalledTimes(1)
   })
 
   it('completes and reports done even if hard reset fails (best-effort)', async () => {
-    const h = makeHarness({ hardReset: async () => { throw new Error('no reset') } })
+    const h = makeHarness({ chip: 'ESP8266', hardReset: async () => { throw new Error('no reset') } })
     const progress: Array<[number, string]> = []
     await expect(
       flashTetheredImage(ESP8266, { onProgress: (p, s) => progress.push([p, s]) }, h.backend),
     ).resolves.toBeUndefined()
     expect(progress.at(-1)).toEqual([100, 'done'])
+  })
+})
+
+describe('the chip on the port', () => {
+  const board = (id: string): BoardSpec => [...BOARDS, ...TETHERED_BOARDS].find((b) => b.id === id)!
+  type Run = (b: BoardSpec, h: Harness) => Promise<void>
+  const setUp: Run = (b, h) => flashDevice(b, CFG, { writeConfig: true }, h.backend)
+  const wipeAndSetUp: Run = (b, h) => flashDevice(b, CFG, { writeConfig: true, fullErase: true }, h.backend)
+  const update: Run = (b, h) => flashAppOnly(b, {}, h.backend)
+  const wipeAndTether: Run = (b, h) => flashTetheredImage(b, { fullErase: true }, h.backend)
+
+  it.each<[string, string, string, Run]>([
+    ['wipe a C6 as a V4', 'heltec-v4', 'ESP32-C6', wipeAndSetUp],
+    ['set up a classic ESP32 as a V4', 'heltec-v4', 'ESP32', setUp],
+    ['set up an S3 as a T-Display', 'tdisplay', 'ESP32-S3', setUp],
+    ['update a C6 as a T-Display', 'tdisplay', 'ESP32-C6', update],
+    ['update a T-Display as a V4', 'heltec-v4', 'ESP32', update],
+    ['wipe an S3 as an ESP8266', 'esp8266', 'ESP32-S3', wipeAndTether],
+  ])('refuses to %s before it erases or writes anything', async (_what, id, chip, run) => {
+    const h = makeHarness({ chip })
+    const error = await run(board(id), h).then(() => null, (e: unknown) => e)
+    expect(error).toBeInstanceOf(WrongChipError)
+    expect((error as Error).message).toContain(`That port has an ${chip} chip, and firmware for the ${board(id).label} needs an ${board(id).chip}.`)
+    // Read nothing either: another board's partition table would only mislead.
+    // detectChip left the board in download mode, so it is booted back.
+    expect(h.calls).toMatchObject({ detectChip: 1, eraseFlash: 0, readFlash: 0, writeFlash: 0, hardReset: 1, close: 1 })
+  })
+
+  it('still says why when the board cannot be booted back', async () => {
+    const h = makeHarness({ chip: 'ESP32-C6', hardReset: async () => { throw new Error('no reset') } })
+    await expect(setUp(board('heltec-v4'), h)).rejects.toBeInstanceOf(WrongChipError)
+    expect(h.calls.close).toBe(1)
+  })
+
+  it.each<[string, string, string, Run]>([
+    ['tdisplay', 'ESP32', 'ESP32-PICO-V3-02 (revision 3)', update],
+    ['esp8266', 'ESP8266', 'ESP8285', wipeAndTether],
+  ])('goes by the name of the chip, not its description (%s)', async (id, chip, description, run) => {
+    const h = makeHarness({ chip, description })
+    await expect(run(board(id), h)).resolves.toBeUndefined()
+    expect(h.calls.writeFlash).toBe(1)
+  })
+
+  // The checks above use a fake chip. These two hold the names to the real
+  // library and the real images: a wrong one would refuse every install.
+  it.each(BOARDS)('$id is the chip its bundled firmware is built for', ({ assets, chip }) => {
+    for (const file of ['bootloader.bin', 'app.bin']) {
+      const imageChipId = readFileSync(`public/${assets}/${file}`).readUInt16LE(12)
+      const built = Object.values(CHIP_DEFS).filter((c) => c.IMAGE_CHIP_ID === imageChipId).map((c) => c.CHIP_NAME)
+      expect(built, file).toEqual([chip])
+    }
+  })
+
+  it('takes the name from the library, once it has met the chip', async () => {
+    const main = vi.spyOn(ESPLoader.prototype, 'main').mockImplementation(async function (this: ESPLoader) {
+      this.chip = CHIP_DEFS.esp32
+      return 'ESP32-PICO-V3-02 (revision 3)'
+    })
+    const terminal = { clean() {}, write() {}, writeLine() {} }
+    const session = await defaultBackend.openSession({ getInfo: () => ({}) }, { baudrate: 115_200, terminal })
+    expect(await session.detectChip()).toEqual({ name: 'ESP32', description: 'ESP32-PICO-V3-02 (revision 3)' })
+    main.mockRestore()
+  })
+
+  it('names the ESP8266 as the library does; its image does not say', () => {
+    expect(board('esp8266').chip).toBe(CHIP_DEFS.esp8266.CHIP_NAME)
   })
 })
