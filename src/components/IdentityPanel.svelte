@@ -275,7 +275,7 @@
               </div>
             {:else if renamingPersona === master.npub}
               <div class="remove-confirm">
-                <input class="input" placeholder="New label (empty clears it)" bind:value={renameValue} disabled={personaBusy} />
+                <input class="field-input" aria-label="New label" placeholder="New label (empty clears it)" bind:value={renameValue} disabled={personaBusy} />
                 {#if personaError}<p class="error-text">{personaError}</p>{/if}
                 <div class="remove-actions">
                   <button class="btn btn-secondary btn-sm" disabled={personaBusy} onclick={() => handleRenamePersona(master.npub)}>
@@ -342,7 +342,7 @@
           Sapwood with the signer, confirmed once on its button.
         </p>
         <div class="persona-create">
-          <input class="input" placeholder="Persona name, e.g. gaming" bind:value={personaName}
+          <input class="field-input" aria-label="Persona name" placeholder="Persona name, e.g. gaming" bind:value={personaName}
             disabled={personaBusy}
             onkeydown={(e) => { if (e.key === 'Enter' && !personaBusy) void handleCreatePersona() }} />
           <button class="btn btn-secondary" disabled={personaBusy || !personaName.trim()} onclick={handleCreatePersona}>
@@ -450,13 +450,13 @@
   .remove-link { margin-top: 0.5rem; font-size: 0.8rem; color: var(--text-dim); }
   .remove-link:hover { color: var(--red); }
   .persona-actions { display: flex; gap: 1rem; }
-  .persona-create { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
-  .persona-create .input { flex: 1; }
+  .persona-create { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+  .persona-create .field-input { flex: 1 1 14rem; width: auto; min-width: 0; }
   .remove-confirm {
     margin-top: 0.6rem; padding: 0.7rem 0.8rem;
     border: 1px solid #4a2a2a; border-radius: 6px; background: #140a0a;
   }
-  .remove-confirm .hint-sm { margin: 0 0 0.6rem; }
+  .remove-confirm .hint-sm, .remove-confirm .field-input { margin: 0 0 0.6rem; }
   .remove-actions { display: flex; gap: 0.5rem; }
 
   .rule { border-top: 1px solid var(--border); }

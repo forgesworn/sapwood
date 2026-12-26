@@ -18,23 +18,27 @@
 {#if device.connected && device.error}
   <div class="error-notice" role="alert">
     <span class="message">⚠ {device.error}</span>
-    <!-- Reconnecting cannot fix a refused USB pairing: it is offered as a
-         hand-over (UsbHandover, in the app shell) instead. -->
-    {#if device.mode === 'serial' && 'serial' in navigator && !device.usbPairingRefused}
-      <button class="btn btn-warn btn-sm" onclick={reconnect} disabled={reconnecting}>
-        {reconnecting ? 'Reconnecting…' : 'Reconnect'}
-      </button>
-    {/if}
-    <button class="btn btn-link btn-sm" onclick={() => { device.error = null }}>Dismiss</button>
+    <div class="actions">
+      <!-- Reconnecting cannot fix a refused USB pairing: it is offered as a
+           hand-over (UsbHandover, in the app shell) instead. -->
+      {#if device.mode === 'serial' && 'serial' in navigator && !device.usbPairingRefused}
+        <button class="btn btn-warn btn-sm" onclick={reconnect} disabled={reconnecting}>
+          {reconnecting ? 'Reconnecting…' : 'Reconnect'}
+        </button>
+      {/if}
+      <button class="btn btn-link btn-sm" onclick={() => { device.error = null }}>Dismiss</button>
+    </div>
   </div>
 {/if}
 
 <style>
   .error-notice {
-    display: flex; align-items: center; gap: 0.75rem;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem;
     background: #160c0a; border: 1px solid var(--red-dim); border-radius: 6px;
     padding: 0.6rem 0.9rem; margin-bottom: 1rem;
     font-size: 0.85rem; color: var(--amber);
   }
-  .message { flex: 1; word-break: break-word; }
+  /* Where they would leave it a few letters a line, the buttons go under the text. */
+  .message { flex: 1 1 11rem; word-break: break-word; }
+  .actions { display: flex; align-items: center; gap: 0.75rem; }
 </style>

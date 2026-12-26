@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { enableAdminTestSeam } from './helpers.js'
 import { UsbSigner } from './usb-signer.js'
 
 // The narrowest phones, and the longest text a button has to hold.
@@ -29,22 +30,49 @@ test('the button for a remembered signer holds its name', async ({ page }) => {
   expect(await sideways(page)).toBeLessThanOrEqual(0)
 })
 
+/** A signer on the cable, with every part of one section open. */
+async function openNarrow(page: Page, signer: UsbSigner, section: string): Promise<void> {
+  signer.locked = false
+  await signer.plugInto(page)
+  await page.goto('/#/')
+  await page.getByRole('button', { name: 'Connect by USB cable' }).click()
+  await expect(page.getByText('Your signer is live')).toBeVisible()
+  // The connect screen offers no cable to a screen this narrow.
+  await page.setViewportSize(NARROW)
+  expect(await spilt(page)).toEqual([])
+  await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+  await page.getByRole('button', { name: section, exact: true }).click()
+  await page.evaluate(() => { for (const part of document.querySelectorAll('details')) part.open = true })
+}
+
 for (const board of ['tdisplay', 'esp32c6']) {
   test(`the update offered to a ${board} fits`, async ({ page }) => {
-    const signer = new UsbSigner()
-    Object.assign(signer, { locked: false, board, version: '0.18.0-beta.40' })
-    await signer.plugInto(page)
-    await page.goto('/#/')
-    await page.getByRole('button', { name: 'Connect by USB cable' }).click()
-    await expect(page.getByText('Your signer is live')).toBeVisible()
-    // The connect screen offers no cable to a screen this narrow.
-    await page.setViewportSize(NARROW)
-    expect(await spilt(page)).toEqual([])
-    await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
-    await page.getByRole('button', { name: 'Device', exact: true }).click()
-    await page.evaluate(() => { for (const part of document.querySelectorAll('details')) part.open = true })
+    await openNarrow(page, Object.assign(new UsbSigner(), { board, version: '0.18.0-beta.40' }), 'Device')
     await expect(page.getByRole('button', { name: /^Update to v.* over USB →$/ })).toBeVisible()
     expect(await spilt(page)).toEqual([])
     expect(await sideways(page)).toBeLessThanOrEqual(0)
   })
 }
+
+test('the forms on Identity fit', async ({ page }) => {
+  await openNarrow(page, new UsbSigner(), 'Identity')
+  await expect(page.getByPlaceholder(/^Persona name/)).toBeVisible()
+  expect(await spilt(page)).toEqual([])
+  expect(await sideways(page)).toBeLessThanOrEqual(0)
+})
+
+test('an error has room for its words', async ({ page }) => {
+  await enableAdminTestSeam(page)
+  await page.setViewportSize(NARROW)
+  await page.goto('/#/')
+  // Connected in name only, so what the page asks the signer first fails.
+  await page.evaluate((npub) => (window as unknown as { __sapwoodConnect: (o: unknown) => void }).__sapwoodConnect({
+    masters: [{ slot: 0, label: 'daily', mode: 0, npub }], slots: [], mode: 'serial',
+  }), 'c'.repeat(64))
+  await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+  await page.getByRole('button', { name: 'Identity', exact: true }).click()
+  const error = page.locator('.error-notice')
+  await expect(error.getByRole('button', { name: 'Reconnect' })).toBeVisible()
+  const [bar, words] = await Promise.all([error.boundingBox(), error.locator('.message').boundingBox()])
+  expect(words!.width / bar!.width).toBeGreaterThan(0.8)
+})
