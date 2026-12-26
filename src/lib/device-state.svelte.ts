@@ -1,5 +1,6 @@
 // The connected signer as every screen sees it: one reactive object, its log, its
-// activity, and the errors shown for it. What changes it is in device.svelte.ts.
+// activity, and the errors shown for it. It is changed by device.svelte.ts and the
+// files which that re-exports.
 import type { BridgeSigner } from './http.js'
 import type { ConnectSlot, MasterInfo } from './types.js'
 import { bridgeSignerLocked } from './locked.js'
