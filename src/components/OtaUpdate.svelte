@@ -147,6 +147,8 @@
   const otaCapable = $derived(!!available && updatesThroughFirmware(available, deviceBoard))
   const appUrl = $derived(otaCapable && boardKey && BOARD_DIR[boardKey] ? `${FIRMWARE_ASSETS}/${BOARD_DIR[boardKey]}/app.bin` : null)
   const usbBoard = $derived(BOARDS.find((board) => board.id === boardKey))
+  /** With one firmware slot, it refuses any image sent to it, a chosen file too. */
+  const oneSlot = $derived(!!latest && !!boardMeta && !otaCapable && (!!usbBoard || boardKey === 'esp8266'))
   // A locked signer refuses every image sent to its firmware. Re-flashing goes
   // round the firmware, so `quickUsbUpdate` works all the same.
   const locked = $derived(isLocked(device))
@@ -449,7 +451,7 @@
       <p class="hint">No bundled firmware was found. Use your own <code>.bin</code> below.</p>
     {/if}
 
-    {#if !lockedOut}
+    {#if !lockedOut && !oneSlot}
       <button class="advanced-toggle" onclick={() => (showAdvanced = !showAdvanced)}>
         {showAdvanced ? '▾' : '▸'} Advanced: install a firmware file
       </button>

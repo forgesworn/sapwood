@@ -93,10 +93,9 @@ describe('OtaUpdate, where nothing is paused', () => {
 })
 
 const settled = () => new Promise((done) => setTimeout(done, 50))
+const fileForm = () => screen.queryByRole('button', { name: /install a firmware file/ })
 
 describe('OtaUpdate over USB, on a locked signer', () => {
-  const fileForm = () => screen.queryByRole('button', { name: /install a firmware file/ })
-
   it.each([
     // The small print stays: a re-flash does not go through the locked firmware.
     ['an update', '0.18.0-beta.36', 'Update to v0.18.0-beta.39 →', ['Update over USB instead']],
@@ -119,24 +118,18 @@ describe('OtaUpdate over USB, on a locked signer', () => {
     expect(text()).not.toMatch(/locked|Check again/)
   })
 
-  it('still offers a board with one firmware slot its update, but takes no firmware file', async () => {
+  it('still offers a board with one firmware slot its update, but never a firmware file', async () => {
     lock(true)
     await showUsb({ version: '0.18.0-beta.50', board: 'tdisplay' })
     expect(offers()).toEqual(['Update to v0.18.0-beta.52 over USB →'])
     expect(text()).not.toContain('locked')
-    await fireEvent.click(fileForm()!)
-    // Not "until it is unlocked": with one slot it cannot take one then either.
-    expect(text()).toContain('Your signer is locked, so it refuses a firmware file.')
-    expect(document.querySelector('input[type=file]')).toBeNull()
-    await fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
-    expect(refreshMasters).toHaveBeenCalledTimes(1)
+    expect(fileForm()).toBeNull()
     lock(false)
     await settled()
-    expect(text()).not.toContain('locked')
-    expect(document.querySelector('input[type=file]')).toBeTruthy()
+    expect(fileForm()).toBeNull()
   })
 
-  it('takes no file for one behind heartwoodd either, until it is unlocked', async () => {
+  it('takes no file for one behind heartwoodd, until it is unlocked', async () => {
     Object.assign(device, { mode: 'http' })
     lock(true)
     render(OtaUpdate)
@@ -576,6 +569,7 @@ describe('OtaUpdate behind a bridge that names its board', () => {
     await shown()
     expect(offers()).toEqual([])
     expect(text()).toContain('This board cannot take an update through the bridge.')
+    expect(fileForm()).toBeNull()
     expect(text()).toContain('Plug the board into this computer and connect over USB.')
   })
 })
