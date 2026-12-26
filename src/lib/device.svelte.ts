@@ -392,6 +392,7 @@ function clearErrors(): void {
 function forgetCable(): void {
   device.slotUris = {}
   device.bridgeAuthed = false
+  sessionMayBeOpen = false
   device.usbPairingRefused = false
   device.usbMove = null
   device.usbProbing = false
@@ -518,7 +519,11 @@ function handleFrame(frame: { type: number; payload: Uint8Array }, masterSlot?: 
   switch (frame.type) {
     case FrameType.PROVISION_LIST_RESPONSE:
       try {
+        const isLocked = () => device.masters.some((m) => m.locked === true)
+        const wasLocked = isLocked()
         device.masters = dedupeIdentities(JSON.parse(decoder.decode(frame.payload)) as MasterInfo[])
+        // It has unlocked, or restarted and locked. Either ends the USB session.
+        if (isLocked() !== wasLocked) forgetBridgeAuth()
         // A selection carried over from another signer must not silently target
         // a different identity's slot table here.
         if (!device.masters.some((m) => m.slot === device.selectedSlot)) {
@@ -646,8 +651,9 @@ export async function releaseIdleSerial(now = Date.now()): Promise<boolean> {
  * inherits it. Bounded and best effort: older firmware NACKs the frame.
  */
 async function endBridgeSession(): Promise<void> {
-  if (device.mode !== 'serial' || !device.bridgeAuthed) return
+  if (device.mode !== 'serial' || !(device.bridgeAuthed || sessionMayBeOpen)) return
   device.bridgeAuthed = false
+  sessionMayBeOpen = false
   try {
     await serialTransport.sendAndReceive(buildSessionEnd(bridgeSecret()), [FrameType.ACK, FrameType.NACK], 2_000)
   } catch { /* the port is closing anyway */ }
@@ -3858,10 +3864,17 @@ async function presentUsbPairing(): Promise<'ok' | 'unpaired' | 'wrong'> {
 }
 
 /** Forget the cached bridge authentication, so the next ensureBridgeAuth asks
- *  the signer again (after a restore that may have replaced its secret). */
+ *  the signer again: after a restore that may have replaced its secret, and
+ *  after a restart or an unlock, which end the session without a word. */
 export function forgetBridgeAuth(): void {
+  if (device.bridgeAuthed) sessionMayBeOpen = true
   device.bridgeAuthed = false
 }
+
+/** A forgotten session may be one the signer still holds: a change can open it
+ *  after a phone has unlocked the signer, before any list says so. Ending one
+ *  that is already over does no harm. */
+let sessionMayBeOpen = false
 
 /**
  * Authenticate the bridge session so CONNSLOT create/update/revoke/uri are

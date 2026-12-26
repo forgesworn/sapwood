@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import VaultUnlock from './VaultUnlock.svelte'
-import { device, ensureBridgeAuth, sendVaultKeyOverRelay } from '../lib/device.svelte.js'
+import { device, ensureBridgeAuth, forgetBridgeAuth, refreshMasters, sendVaultKeyOverRelay } from '../lib/device.svelte.js'
 import { serialVaultUnlock, serialVaultLockedSlots, storeVaultKey, loadVaultKey } from '../lib/vault.js'
 
 const HEX = 'c'.repeat(64)
@@ -28,6 +28,7 @@ vi.mock('../lib/device.svelte.js', () => {
     device,
     serialTransport: { sendAndReceive: vi.fn() },
     ensureBridgeAuth: vi.fn().mockResolvedValue(undefined),
+    forgetBridgeAuth: vi.fn(),
     refreshMasters: vi.fn().mockResolvedValue(undefined),
     sendVaultKeyOverRelay: vi.fn().mockResolvedValue(undefined),
     vaultRelayDevicePub: () => device.relayDevicePub || device.vaultRelayTarget?.pubHex || '',
@@ -65,6 +66,8 @@ beforeEach(() => {
   state.vaultRelayTarget = null
   state.vaultReconnect = null
   vi.mocked(ensureBridgeAuth).mockClear()
+  vi.mocked(forgetBridgeAuth).mockReset()
+  vi.mocked(refreshMasters).mockReset()
   vi.mocked(serialVaultUnlock).mockClear()
   vi.mocked(serialVaultLockedSlots).mockClear().mockResolvedValue(1)
   vi.mocked(sendVaultKeyOverRelay).mockClear()
@@ -112,6 +115,29 @@ describe('VaultUnlock banner', () => {
     await fireEvent.click(screen.getByText('Unlock'))
     await vi.waitFor(() => expect(screen.getByText(/already unlocked/)).toBeTruthy())
     expect(vi.mocked(serialVaultUnlock)).not.toHaveBeenCalled()
+  })
+
+  it('drops the USB session as soon as the signer unlocks, before it reads the identities', async () => {
+    const order: string[] = []
+    vi.mocked(serialVaultUnlock).mockImplementationOnce(async () => { order.push('unlocked') })
+    vi.mocked(forgetBridgeAuth).mockImplementation(() => { order.push('session dropped') })
+    vi.mocked(refreshMasters).mockImplementation(async () => { order.push('identities read') })
+    state.masters = [{ slot: 0, label: 'master', npub: NPUB, locked: true }]
+    storeVaultKey(HEX, VAULT_KEY)
+    render(VaultUnlock)
+    await fireEvent.click(screen.getByText('Unlock'))
+    await vi.waitFor(() => expect(order).toContain('identities read'))
+    expect(order).toEqual(['unlocked', 'session dropped', 'identities read'])
+  })
+
+  it('keeps the USB session after a wrong key, which leaves the signer locked', async () => {
+    vi.mocked(serialVaultUnlock).mockRejectedValueOnce(new Error('That vault key did not unlock the signer.'))
+    state.masters = [{ slot: 0, label: 'master', npub: NPUB, locked: true }]
+    storeVaultKey(HEX, VAULT_KEY)
+    render(VaultUnlock)
+    await fireEvent.click(screen.getByText('Unlock'))
+    await vi.waitFor(() => expect(screen.getByText(/did not unlock the signer/)).toBeTruthy())
+    expect(vi.mocked(forgetBridgeAuth)).not.toHaveBeenCalled()
   })
 
   it('still unlocks (with the default wait) when the signer will not say what is sealed', async () => {

@@ -32,6 +32,7 @@ vi.mock('../lib/device.svelte.js', () => ({
   reconnectRelay: vi.fn().mockResolvedValue(undefined),
   // Pulled in by VaultUnlock (rendered only while the signer is locked).
   ensureBridgeAuth: vi.fn().mockResolvedValue(undefined),
+  forgetBridgeAuth: vi.fn(),
   sendVaultKeyOverRelay: vi.fn().mockResolvedValue(undefined),
   vaultRelayDevicePub: () => '',
 }))

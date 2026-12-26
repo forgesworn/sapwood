@@ -133,6 +133,11 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   also notices when an update leaves the signer locked again. Boards with one
   firmware slot still update while locked. `sapwood firmware update` reports the
   refusal at once.
+- **Changes go through after an unlock over USB.** A signer ends its USB session
+  when it unlocks. Sapwood went on as if that session were still open, so the
+  signer refused the next change, such as disconnecting an app, until you
+  reconnected. Sapwood now opens a new session by itself. It does the same once it
+  sees that a phone has unlocked the signer, or that a restart has locked it.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.
