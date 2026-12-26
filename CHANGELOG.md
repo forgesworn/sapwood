@@ -59,6 +59,10 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Fixed
 
+- **A network change no longer reaches into the next session.** Changing a signer's
+  WiFi or relays over WiFi can take two minutes. If the owner connected another signer
+  meanwhile, Sapwood ended up showing that one while sending its changes to the first.
+  The change still finishes, and leaves alone whatever was connected since.
 - **A signer is managed with the operator key it trusts.** A browser can hold several,
   and Sapwood took its main one for every signer. A locked WiFi signer that trusted
   another ignored the vault key it was sent, Home asked for the wrong recovery phrase to

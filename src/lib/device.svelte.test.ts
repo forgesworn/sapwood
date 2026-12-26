@@ -125,7 +125,7 @@ import {
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, removeIdentity,
-  sendVaultKeyOverRelay, cancelVaultReconnect,
+  sendVaultKeyOverRelay, cancelVaultReconnect, relaySetLogQuiet,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
@@ -1299,6 +1299,116 @@ describe('staged remote network management', () => {
     } finally {
       await disconnect()
     }
+  })
+
+  describe('a move that outlasts its session', () => {
+    const oldRelays = ['wss://home.example'], nextRelays = ['wss://away.example'], otherRelays = ['wss://other.example']
+    let moving: string, other: string
+    /** What the owner does while the signer is on its new network and the move is not committed. */
+    let meanwhile: () => Promise<void>
+    let commits: boolean
+    let asked: { devicePub: string; method: string }[]
+
+    beforeEach(() => {
+      moving = freshMaster().pubHex
+      other = freshMaster().pubHex
+      asked = []
+      let transactionId = '', activated = false, committed = false
+      resolveMock.mockResolvedValue(new Map())
+      relayRequestMock.mockImplementation(async function (
+        this: { devicePub: string; closed: boolean }, method: string, params: { transaction_id: string },
+      ) {
+        if (this.closed) throw new Error('transport closed')
+        asked.push({ devicePub: this.devicePub, method })
+        const moves = this.devicePub === moving
+        const relays = moves ? oldRelays : otherRelays
+        const done = { transaction_id: transactionId, revision: 13 }
+        switch (method) {
+          case 'get_status':
+            return { master_count: 1, master_npub_hex: this.devicePub, mode: 'wifi-standalone', relay: relays[0] }
+          case 'list_clients': return { clients: [] }
+          case 'get_network_config': {
+            if (!moves) return remoteNetworkResponse(otherRelays)
+            const active = { mode: 'wifi', ssid: 'Home', relays: oldRelays, password_set: true }
+            const next = { ...active, relays: nextRelays }
+            if (committed) return { revision: 13, active: next, trial: null, last_result: { ...done, outcome: 'committed' } }
+            if (!transactionId) return { revision: 12, active, trial: null }
+            const phase = activated ? { phase: 'trying', attempted: 1 } : { phase: 'staged', attempted: 0 }
+            return { revision: 13, active, trial: { ...next, transaction_id: transactionId, ...phase } }
+          }
+          case 'stage_network_config':
+            transactionId = params.transaction_id
+            return { transaction_id: transactionId, staged: true, revision: 13 }
+          case 'activate_network_config':
+            activated = true
+            return { ...done, rebooting: true }
+          case 'commit_network_config':
+            await meanwhile()
+            if (!commits) throw new Error('storage_full')
+            committed = true
+            return { ...done, committed: true }
+          case 'abort_network_config': return { ...done, aborted: true }
+          default: return { ok: true }
+        }
+      })
+    })
+    afterEach(disconnect)
+
+    async function move(): Promise<void> {
+      await connectRelay(moving, oldRelays, 'moving')
+      const moved = configureNetworkRemotely({ mode: 'wifi', ssid: 'Home', relays: nextRelays, password: { action: 'keep' } })
+      if (commits) await moved
+      else await expect(moved).rejects.toThrow('storage_full')
+      // A move that was given up on is settled by the next connection, which tries both.
+      const kept = listKnownDevices().find((known) => known.pubHex === moving)
+      expect(kept?.relays).toEqual(commits ? nextRelays : [...nextRelays, ...oldRelays])
+      expect(pendingNetworkHandoff(moving) !== null).toBe(!commits)
+    }
+    const open = () => relayInstances.filter((instance) => !instance.closed).map((instance) => instance.devicePub)
+
+    it('asks only the signer that holds a staged change to discard it', async () => {
+      await connectRelay(moving, oldRelays, 'moving')
+      relayRequestMock.mockImplementationOnce(async () => {
+        await connectRelay(other, otherRelays, 'other')
+        const trial = { mode: 'wifi', ssid: 'Home', relays: nextRelays, password_set: true }
+        return remoteNetworkResponse(oldRelays, {
+          trial: { ...trial, transaction_id: 'left-behind', phase: 'staged', attempted: 0 },
+        })
+      })
+      await expect(abortNetworkConfig('left-behind')).rejects.toThrow()
+      expect(asked).not.toContainEqual({ devicePub: other, method: 'abort_network_config' })
+    })
+
+    describe.each([['and is committed', true], ['and is refused', false]] as const)('%s', (_end, committed) => {
+      beforeEach(() => { commits = committed })
+
+      it('leaves alone a signer connected over WiFi since', async () => {
+        meanwhile = () => connectRelay(other, otherRelays, 'other')
+        await move()
+        expect(device.relayDevicePub).toBe(other)
+        asked = []
+        await relaySetLogQuiet(true)
+        expect(asked[0]).toEqual({ devicePub: other, method: 'set_log_level' })
+        expect(device.relays).toEqual(otherRelays)
+        expect(device.relayConfiguredRelays).toEqual(otherRelays)
+        expect(device.portInfo).toContain('other.example')
+        expect(open()).toEqual([other])
+      })
+
+      it('leaves alone a signer plugged in since', async () => {
+        meanwhile = async () => { for (const tell of serialMock.listeners) tell({ kind: 'connected', port: 'USB' }) }
+        await move()
+        expect([device.mode, device.connected, device.portInfo, device.relays]).toEqual(['serial', true, 'USB', []])
+        expect(open()).toEqual([])
+      })
+
+      it('does not connect again after the owner has disconnected', async () => {
+        meanwhile = disconnect
+        await move()
+        expect([device.mode, device.connected, device.portInfo, device.relays]).toEqual(['none', false, '', []])
+        expect(open()).toEqual([])
+      })
+    })
   })
 
   it.each([
