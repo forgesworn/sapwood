@@ -14,6 +14,8 @@ export class UsbSigner {
   locked = true
   board = 'tdisplay'
   version = '0.18.0-beta.53'
+  /** Frozen, with its cable still in. */
+  silent = false
   /** Frame types it refused because it was locked. */
   refused: number[] = []
   private received: number[] = []
@@ -50,6 +52,7 @@ export class UsbSigner {
   }
 
   private hear(chunk: number[]): number[] {
+    if (this.silent) return []
     this.received.push(...chunk)
     const answers: number[] = []
     for (;;) {
