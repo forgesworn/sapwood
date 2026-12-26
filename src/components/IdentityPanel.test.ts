@@ -122,6 +122,21 @@ describe('IdentityPanel naming a main identity', () => {
   })
 })
 
+it.each(['relay', 'http'] as const)('says where a persona is managed when it cannot be over %s', async (mode) => {
+  const hint = () => screen.queryByText('To add, rename or remove a persona, connect the signer to this computer by USB.')
+  const persona = { slot: 0, label: 'work', mode: 0, modeLabel: 'USB', npub: 'npub1persona', persona: true }
+  device.mode = mode
+  render(IdentityPanel)
+  expect(hint()).toBeNull()
+  device.masters = [...device.masters, persona]
+  await tick()
+  expect(hint()).toBeTruthy()
+  device.mode = 'serial'
+  await tick()
+  expect(hint()).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Rename…' })).toHaveLength(2)
+})
+
 describe('IdentityPanel for a signer over USB that is locked', () => {
   const rows = (locked: boolean) => [
     { slot: 0, label: 'default', mode: 0, modeLabel: 'USB', npub: NPUB, ...(locked ? { locked } : {}) },
