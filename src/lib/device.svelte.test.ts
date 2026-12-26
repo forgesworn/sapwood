@@ -125,7 +125,7 @@ import {
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, removeIdentity,
-  sendVaultKeyOverRelay, cancelVaultReconnect, relaySetLogQuiet,
+  sendVaultKeyOverRelay, cancelVaultReconnect, relaySetLogQuiet, forgetCable,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
@@ -211,6 +211,7 @@ function emitMasterList(masters: MasterInfo[]) {
 
 beforeEach(() => {
   localStorage.clear()
+  forgetCable()
   device.mode = 'none'
   device.connected = false
   device.masters = []
@@ -219,13 +220,8 @@ beforeEach(() => {
   device.relays = []
   device.relayConfiguredRelays = null
   device.relayStatus = null
-  device.slotUris = {}
   device.slots = []
   device.error = null
-  device.statusError = null
-  device.usbNetworkState = null
-  device.usbNetworkSupport = 'unknown'
-  device.maxClientSlots = null
   device.awaitingButton = null
   device.connectionGeneration = 1
   resolveMock.mockReset()
@@ -3989,6 +3985,7 @@ describe('per-device consent withdrawal over USB', () => {
   const reply = (text: string) => ({ type: FrameType.CONNSLOT_UPDATE_RESP, payload: new TextEncoder().encode(text) })
   beforeEach(() => {
     device.mode = 'serial'; device.connected = true; device.bridgeAuthed = true; device.selectedSlot = 0
+    device.maxClientSlots = 16 // read already
   })
   it('binds targeted withdrawal to credential and checks versioned acknowledgement', async () => {
     serialMock.sendAndReceive.mockResolvedValueOnce(reply('consent_withdrawn_v1'))
@@ -5106,7 +5103,7 @@ describe('switching identity while the signer is busy', () => {
     const asked: [number, number][] = []
     serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
       const { type, payload } = parseFrame(bytes)
-      const reads: number[] = [FrameType.CONNSLOT_LIST, FrameType.PROVISION_LIST]
+      const reads: number[] = [FrameType.CONNSLOT_LIST, FrameType.PROVISION_LIST, FrameType.FIRMWARE_INFO]
       if (!reads.includes(type)) asked.push([type, payload[0]!])
       if (type === FrameType.CONNSLOT_CREATE) {
         return { type: FrameType.CONNSLOT_CREATE_RESP, payload: new TextEncoder().encode('{"slot_index":3,"secret":"s"}') }
