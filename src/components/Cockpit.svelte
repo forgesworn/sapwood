@@ -113,9 +113,8 @@
       border-top: 2px solid var(--border);
       border-bottom: none;
       z-index: 20;
-      justify-content: space-around;
     }
-    nav button { padding: 0.9rem 0.85rem; border-bottom: none; border-top: 3px solid transparent; }
+    nav button { flex: 1 1 auto; padding: 0.9rem 0.25rem; border-bottom: none; border-top: 3px solid transparent; }
     nav button.active { border-bottom-color: transparent; border-top-color: var(--green); }
   }
 </style>

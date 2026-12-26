@@ -490,6 +490,7 @@
 <style>
   .ota { color: var(--text); }
   .ota a { color: var(--green); }
+  .ota .btn { white-space: normal; }
 
   .usb-steps { font-size: 0.88rem; }
   .steps-head { margin: 0 0 0.5rem; color: var(--text); font-weight: 600; }
