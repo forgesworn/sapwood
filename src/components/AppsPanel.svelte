@@ -10,7 +10,7 @@
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
     mgmtSetAwayApproval,
   } from '../lib/device.svelte.js'
-  import { signerLocked } from '../lib/locked.js'
+  import { signerLocked, unreadOverUsb } from '../lib/locked.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
   import { identityName } from '../lib/identity-names.svelte.js'
@@ -461,7 +461,11 @@
     </div>
   </div>
 
-  {#if noIdentityUsb}
+  {#if unreadOverUsb(device)}
+    <p class="empty centred">{device.usbSilent
+      ? 'The identities on this signer could not be read.'
+      : 'Reading this signer’s identities…'}</p>
+  {:else if noIdentityUsb}
     <section class="card card--warn no-identity">
       <h3 class="ni-title">This signer has no identity yet</h3>
       <p class="hint no-gap">An app connects to an identity, so add one first: open the

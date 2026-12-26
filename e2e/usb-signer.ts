@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { nip19 } from 'nostr-tools'
 import { FrameType, buildFrame, parseFrame } from '../src/lib/frame.js'
 
-const PUBKEY = 'c'.repeat(64)
+const PUBKEYS: Record<string, string> = { daily: 'c'.repeat(64), work: 'e'.repeat(64) }
 const bytes = (value: unknown) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value))
 
 /**
@@ -14,6 +14,8 @@ export class UsbSigner {
   locked = true
   board = 'tdisplay'
   version = '0.18.0-beta.53'
+  /** The identities it holds, in slot order. */
+  identities = ['daily']
   /** Frozen, with its cable still in. */
   silent = false
   /** Frame types it refused because it was locked. */
@@ -68,9 +70,9 @@ export class UsbSigner {
     const refusal: [number, Uint8Array] = [FrameType.NACK, bytes('')]
     switch (type) {
       case FrameType.PROVISION_LIST:
-        return [FrameType.PROVISION_LIST_RESPONSE, bytes([{
-          slot: 0, label: 'daily', mode: 0, npub: nip19.npubEncode(PUBKEY), locked: this.locked, ...(this.locked ? {} : { apps: 0 }),
-        }])]
+        return [FrameType.PROVISION_LIST_RESPONSE, bytes(this.identities.map((label, slot) => ({
+          slot, label, mode: 0, npub: nip19.npubEncode(PUBKEYS[label]!), locked: this.locked, ...(this.locked ? {} : { apps: 0 }),
+        })))]
       case FrameType.FIRMWARE_INFO:
         return [FrameType.FIRMWARE_INFO_RESPONSE, bytes({ version: this.version, board: this.board, at_rest: 'pin' })]
       case FrameType.SESSION_AUTH:
@@ -87,6 +89,12 @@ export class UsbSigner {
       return refusal
     }
     switch (type) {
+      case FrameType.PROVISION_REMOVE:
+        // It answers, then restarts, and hears nothing until it is back.
+        this.identities.splice(payload[0]!, 1)
+        this.silent = true
+        setTimeout(() => { this.silent = false }, 3_000)
+        return [FrameType.ACK, bytes('')]
       case FrameType.CONNSLOT_LIST:
         return [FrameType.CONNSLOT_LIST_RESP, bytes([])]
       case FrameType.GET_NET_CONFIG:

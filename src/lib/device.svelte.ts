@@ -3254,7 +3254,7 @@ export async function generateIdentity(label = 'default', words: 12 | 24 = 12): 
  * backup the key is gone for good. The device shows the slot and npub on its
  * OLED and waits for a physical hold before touching anything — a cable-only
  * request can never delete a key. The device reboots right after the ACK to
- * reload its slot-indexed state, so a follow-up read may briefly fail.
+ * reload its slot-indexed state.
  */
 export async function removeIdentity(slot: number): Promise<void> {
   if (device.mode !== 'serial') throw new Error('Removing an identity needs a USB connection')
@@ -3266,7 +3266,22 @@ export async function removeIdentity(slot: number): Promise<void> {
   if (resp.type !== FrameType.ACK) {
     throw new Error('Removal was cancelled on the device (or that slot is empty).')
   }
-  try { await refreshMasters() } catch { /* device rebooting after removal */ }
+  await readAfterRestart()
+}
+
+/**
+ * The signer has restarted with its port still open. That ended the USB session,
+ * and the identities it has left are numbered afresh, so drop everything read
+ * before. Anything still waiting to be sent goes by the old numbers: the new
+ * generation stops it.
+ */
+async function readAfterRestart(): Promise<void> {
+  device.connectionGeneration += 1
+  forgetCable()
+  device.masters = []
+  device.slots = []
+  device.selectedSlot = 0
+  await probeSerial()
 }
 
 /**

@@ -20,6 +20,8 @@ vi.mock('../lib/device.svelte.js', async () => ({
   device: (await import('../lib/reactive-mock.svelte.js')).reactive({
     mode: 'serial',
     connected: true,
+    usbProbing: false,
+    usbSilent: false,
     error: null,
     masters: [] as { slot: number; npub: string; label: string; mode: number }[],
     selectedSlot: 0,
@@ -104,6 +106,23 @@ beforeEach(() => {
   device.connectionGeneration = 0
   device.slots = []
   device.pendingClients = []
+})
+
+describe('AppsPanel with no identity on screen', () => {
+  const NONE = 'This signer has no identity yet'
+  const READING = 'Reading this signer’s identities…'
+  it.each([
+    ['has none', {}, NONE],
+    ['has yet to say', { usbProbing: true }, READING],
+    ['does not answer', { usbSilent: true }, 'The identities on this signer could not be read.'],
+  ])('says so when the signer %s', (_what, now, words) => {
+    Object.assign(device, { usbProbing: false, usbSilent: false }, now)
+    render(AppsPanel)
+    expect(screen.getByText(words)).toBeTruthy()
+    expect(screen.queryAllByText(NONE)).toHaveLength(words === NONE ? 1 : 0)
+    expect(screen.queryByText(/New connection/)).toBeNull()
+    Object.assign(device, { usbProbing: false, usbSilent: false })
+  })
 })
 
 describe('AppsPanel pairing QR', () => {

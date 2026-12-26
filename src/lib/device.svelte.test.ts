@@ -124,7 +124,7 @@ import {
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
-  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial,
+  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, removeIdentity,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
@@ -4248,6 +4248,84 @@ describe('a signer on the cable that stops answering', () => {
     vi.advanceTimersByTime(20_000)
     await askQuietSigner()
     expect(asked()).toEqual([])
+  })
+})
+
+describe('removing an identity over USB', () => {
+  const daily = freshMaster().master
+  const work = { ...freshMaster().master, slot: 1 }
+  const app = { slot_index: 3, label: 'Damus' } as ConnectSlot
+  const reply = (type: number, body: unknown = '') => ({
+    type, payload: new TextEncoder().encode(typeof body === 'string' ? body : JSON.stringify(body)),
+  })
+  let signer: { identities: MasterInfo[]; session: boolean; restarted: Promise<void> }
+  let sent: number[]
+
+  beforeEach(() => {
+    localStorage.setItem('heartwood.bridgeSecret', 'ab'.repeat(32))
+    resolveMock.mockResolvedValue(new Map())
+    signer = { identities: [daily, work], session: true, restarted: Promise.resolve() }
+    sent = []
+    serialMock.sendAndReceive.mockReset().mockImplementation(async (frame: Uint8Array) => {
+      const { type, payload } = parseFrame(frame)!
+      sent.push(type)
+      if (type === FrameType.PROVISION_REMOVE) {
+        // As the firmware: it answers, then restarts, which ends the session
+        // and numbers the identities it has left afresh.
+        signer.identities = signer.identities.filter((m) => m.slot !== payload[0]).map((m, slot) => ({ ...m, slot }))
+        signer.session = false
+        return reply(FrameType.ACK)
+      }
+      if (type === FrameType.PROVISION_LIST) {
+        await signer.restarted
+        emitMasterList(signer.identities)
+        return reply(FrameType.PROVISION_LIST_RESPONSE, signer.identities)
+      }
+      if (type === FrameType.SESSION_AUTH) {
+        signer.session = true
+        return { type: FrameType.SESSION_ACK, payload: new Uint8Array([0]) }
+      }
+      if (type === FrameType.CONNSLOT_LIST) return reply(FrameType.CONNSLOT_LIST_RESP, [app])
+      return reply(type === FrameType.CONNSLOT_REVOKE && signer.session ? FrameType.CONNSLOT_REVOKE_RESP : FrameType.NACK)
+    })
+    Object.assign(device, {
+      mode: 'serial', connected: true, bridgeAuthed: true, maxClientSlots: 16, masters: signer.identities, selectedSlot: 1, slots: [app],
+    })
+  })
+  afterEach(() => {
+    for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+    serialMock.sendAndReceive.mockReset()
+  })
+
+  it('shows what is left as the signer now numbers it, and can make the next change', async () => {
+    await removeIdentity(0)
+    expect(device.masters.map((m) => [m.slot, m.npub])).toEqual([[0, work.npub]])
+    expect(device.selectedSlot).toBe(0)
+    expect(await serialRevokeClient(3)).toBe(true)
+  })
+
+  it('shows none of the old numbers while it restarts', async () => {
+    let restarted = () => {}
+    signer.restarted = new Promise((resolve) => { restarted = resolve })
+    const removal = removeIdentity(0)
+    await vi.waitFor(() => expect(sent).toContain(FrameType.PROVISION_LIST))
+    expect([device.masters, device.slots, device.usbProbing]).toEqual([[], [], true])
+    restarted()
+    await removal
+    expect(device.usbProbing).toBe(false)
+  })
+
+  it('stops a change that began before it, which goes by the old numbers', async () => {
+    device.bridgeAuthed = false
+    let opened = () => {}
+    serialMock.sendAndReceive.mockImplementationOnce(() => new Promise((resolve) => {
+      opened = () => resolve({ type: FrameType.SESSION_ACK, payload: new Uint8Array([0]) })
+    }))
+    const stopped = expect(serialRevokeClient(3, 1)).rejects.toThrow(/connection changed/)
+    await removeIdentity(0)
+    opened()
+    await stopped
+    expect(sent).not.toContain(FrameType.CONNSLOT_REVOKE)
   })
 })
 
