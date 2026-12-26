@@ -321,7 +321,8 @@ export class VaultAnnouncementWatcher {
   constructor(
     private readonly relays: string[],
     operatorPubHex: string | string[],
-    private readonly onAnnouncement: (unlockPubHex: string) => void,
+    /** Told which operator the signer asks: it heeds no other. */
+    private readonly onAnnouncement: (unlockPubHex: string, operatorPubHex: string) => void,
     pool: Pool = new SimplePool(),
   ) {
     if (!relays.length) throw new Error('at least one relay is required')
@@ -345,7 +346,8 @@ export class VaultAnnouncementWatcher {
       {
         onevent: (ev) => {
           const unlockPub = parseVaultAnnouncement(ev)
-          if (unlockPub) this.onAnnouncement(unlockPub)
+          const asked = this.operatorPubsHex.find((pub) => ev.tags.some(([name, value]) => name === 'p' && value === pub))
+          if (unlockPub && asked) this.onAnnouncement(unlockPub, asked)
         },
       },
     )

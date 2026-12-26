@@ -225,11 +225,11 @@
 
   {#if pendingImport.link}
     <div class="import-confirm" role="alertdialog" aria-labelledby="import-confirm-title">
-      <h2 id="import-confirm-title">Replace your operator key?</h2>
+      <h2 id="import-confirm-title">Use a different operator key?</h2>
       <p>
-        This link wants to switch you to a different operator key. If you continue, the key
-        you currently manage signers with is <strong>replaced and lost</strong>, so any signer
-        set up with it would need re-flashing.
+        This link brings another operator key. Signers that you set up here from now on will
+        trust it, so continue only if the link is your own. This browser keeps your current key
+        too, for the signers that already trust it.
       </p>
       <dl class="key-compare">
         <div><dt>Current</dt><dd>{shortNpub(pendingImport.currentPubHex)}</dd></div>
@@ -237,7 +237,7 @@
       </dl>
       <div class="import-confirm-actions">
         <button class="btn btn-secondary" onclick={dismissPendingImport}>Keep my key</button>
-        <button class="btn btn-danger-solid" onclick={confirmPendingImport}>Replace it</button>
+        <button class="btn btn-primary" onclick={confirmPendingImport}>Use this one</button>
       </div>
     </div>
   {/if}
@@ -515,14 +515,11 @@
   }
   .import-confirm h2 { margin: 0 0 0.5rem; font-size: 1rem; color: #fff; }
   .import-confirm p { margin: 0 0 0.8rem; font-size: 0.85rem; color: var(--text-dim); line-height: 1.55; }
-  .import-confirm p strong { color: var(--red, #ef4444); }
   .key-compare { margin: 0 0 1rem; display: grid; gap: 0.35rem; }
   .key-compare div { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.82rem; }
   .key-compare dt { color: var(--text-muted); margin: 0; }
   .key-compare dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; word-break: break-all; }
   .import-confirm-actions { display: flex; gap: 0.6rem; justify-content: flex-end; }
-  .btn-danger-solid { background: var(--red, #ef4444); color: #150505; border-color: var(--red, #ef4444); }
-  .btn-danger-solid:hover:not(:disabled) { filter: brightness(1.1); }
 
   h1 {
     margin: 0;

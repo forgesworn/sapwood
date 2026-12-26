@@ -6,7 +6,6 @@ import { wordlist } from '@scure/bip39/wordlists/english.js'
 import {
   generateOperatorMnemonic,
   getOrCreateOperator,
-  getOperatorMnemonic,
   regenerateOperator,
   importOperatorMnemonic,
   importOperator,
@@ -79,26 +78,6 @@ describe('getOrCreateOperator', () => {
     // fallback candidate for relay connect (see getOperatorCandidates).
     expect(op.mnemonic).toBe(phrase)
     expect(op.skHex).not.toBe('b'.repeat(64))
-  })
-})
-
-describe('getOperatorMnemonic', () => {
-  it('returns the phrase for a phrase-backed key', () => {
-    const op = getOrCreateOperator()
-    expect(getOperatorMnemonic()).toBe(op.mnemonic)
-  })
-
-  it('returns null for a legacy raw-hex key', () => {
-    localStorage.setItem(LS_SK, 'c'.repeat(64))
-    getOrCreateOperator()
-    expect(getOperatorMnemonic()).toBeNull()
-  })
-
-  it('returns the phrase even when a legacy raw-hex key is also present', () => {
-    const phrase = generateOperatorMnemonic()
-    localStorage.setItem(LS_MNEMONIC, phrase)
-    localStorage.setItem(LS_SK, 'c'.repeat(64))
-    expect(getOperatorMnemonic()).toBe(phrase)
   })
 })
 
@@ -276,7 +255,6 @@ describe('importOperator (raw hex)', () => {
     expect(op.skHex).toBe(sk)
     expect(op.mnemonic).toBeUndefined()
     expect(localStorage.getItem(LS_MNEMONIC)).toBeNull()
-    expect(getOperatorMnemonic()).toBeNull()
     expect(getOperatorCandidates()).toEqual([op, prior])
     expect(findStoredOperatorByPubHex(prior.pubHex)).toEqual(prior)
   })
@@ -294,7 +272,6 @@ describe('pubkey-keyed operator keyring', () => {
 
     expect(getOrCreateOperator()).toEqual(third)
     expect(peekOperatorPubHex()).toBe(third.pubHex)
-    expect(getOperatorMnemonic()).toBe(third.mnemonic)
     expect(getOperatorCandidates()).toEqual([third, first, second])
     expect(findStoredOperatorByPubHex(first.pubHex)).toEqual(first)
     expect(findStoredOperatorByPubHex(second.pubHex)).toEqual(second)
@@ -309,7 +286,6 @@ describe('pubkey-keyed operator keyring', () => {
     // Selecting it must not discard the locally known recovery phrase.
     const selected = importOperator(phrase.skHex)
     expect(selected).toEqual(phrase)
-    expect(getOperatorMnemonic()).toBe(phrase.mnemonic)
     expect(getOperatorCandidates()).toEqual([phrase, raw])
   })
 

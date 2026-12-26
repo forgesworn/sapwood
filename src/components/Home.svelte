@@ -17,9 +17,8 @@
     npubShort, npubToHex, getDeviceLabel, setDeviceLabel,
     listKnownDevices, type KnownDevice,
   } from '../lib/known-devices.js'
-  import {
-    getOperatorMnemonic, getOrCreateOperator, isOperatorBackedUp, markOperatorBackedUp,
-  } from '../lib/op-mgmt.js'
+  import { isOperatorBackedUp, markOperatorBackedUp } from '../lib/op-mgmt.js'
+  import { operatorFor } from '../lib/signer-operator.js'
   import {
     PAIRING_BACKUP_EVENT, pairingBackupStatus, pairingBackupRelativeTime,
     type PairingBackupStatus,
@@ -170,19 +169,24 @@
   }
 
   // --- Operator-key backup nudge ---
-  // The one thing that locks people out: losing this browser's operator key.
-  // Shown until the user confirms they've written the phrase down; keyed to the
-  // key itself, so a new key asks again. "Later" hides it for this session.
-  let backupDone = $state(isOperatorBackedUp())
+  // The one thing that locks people out: losing the operator key that this
+  // signer trusts. Shown until the user confirms they've written its phrase
+  // down, so another signer's key asks again. "Later" hides it for this session.
+  let backedUp = $state('')
   let backupSnoozed = $state(false)
   let backupOpen = $state(false)
-  const opMnemonic = getOperatorMnemonic()
-  const showBackup = $derived(hasIdentity && !backupDone && !backupSnoozed)
-  const backupWords = $derived(opMnemonic ? opMnemonic.split(/\s+/) : null)
+  const operator = $derived(operatorFor(device))
+  const toBackUp = $derived(
+    hasIdentity && operator && !backupSnoozed
+      && backedUp !== operator.pubHex && !isOperatorBackedUp(operator.pubHex) ? operator : null,
+  )
+  const backupWords = $derived(toBackUp?.mnemonic?.split(/\s+/) ?? null)
 
   function confirmBackedUp() {
-    markOperatorBackedUp()
-    backupDone = true
+    if (!toBackUp) return
+    backedUp = toBackUp.pubHex
+    markOperatorBackedUp(backedUp)
+    backupOpen = false
   }
 
   // --- Pairing backup freshness ---
@@ -499,7 +503,7 @@
   </section>
 
   <!-- Back up the operator key — the one thing that locks people out -->
-  {#if showBackup}
+  {#if toBackUp}
     <section class="card card--warn backup">
       <div class="backup-head">
         <h3 class="backup-title">Back up your operator key</h3>
@@ -507,7 +511,7 @@
       </div>
       <p class="hint">
         This browser holds the key that manages this signer. If the browser's storage is lost,
-        so is your access: {opMnemonic ? 'write these words down once' : 'store this secret once'}
+        so is your access: {backupWords ? 'write these words down once' : 'store this secret once'}
         and keep them somewhere safe. You can see it again any time under
         Identity › Operator key in the Advanced console.
       </p>
@@ -518,7 +522,7 @@
       </p>
       {#if !backupOpen}
         <button class="btn btn-warn" onclick={() => (backupOpen = true)}>
-          {opMnemonic ? 'Show my recovery phrase' : 'Show my operator secret'}
+          {backupWords ? 'Show my recovery phrase' : 'Show my operator secret'}
         </button>
       {:else}
         {#if backupWords}
@@ -528,7 +532,7 @@
             {/each}
           </ol>
         {:else}
-          <div class="uri-box"><code>{getOrCreateOperator().skHex}</code></div>
+          <div class="uri-box"><code>{toBackUp.skHex}</code></div>
         {/if}
         <button class="btn btn-primary" onclick={confirmBackedUp}>I've written it down</button>
       {/if}

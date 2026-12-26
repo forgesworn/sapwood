@@ -89,8 +89,13 @@ time, and the secret into the bridge daemon as `NOSTR_SECRET_KEY`.
 
 > Operators created before recovery phrases existed are a raw 64-hex secret with no
 > phrase. They keep working, but there is nothing to write down; back up the 64-hex
-> secret instead, or **Regenerate** to a phrase-backed key (which needs a re-flash to
-> take effect on the signer).
+> secret instead, or **Regenerate** to a phrase-backed key and set it on the signer
+> over USB (**Set the main key here**).
+
+A browser can hold several operator keys: importing or regenerating one adds it and
+makes it the main key, which new signers are given. Older signers keep trusting the
+key they were set up with, and Sapwood uses that one with them. Back up each key that
+a signer trusts: with that signer connected, both places above show its own.
 
 ## 3. Derived (named) identities
 

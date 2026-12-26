@@ -45,6 +45,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
 
 ### Fixed
 
+- **A signer is managed with the operator key it trusts.** A browser can hold several,
+  and Sapwood took its main one for every signer. A locked WiFi signer that trusted
+  another ignored the vault key it was sent, Home asked for the wrong recovery phrase to
+  be written down, and over USB the Operator key page said that no key matched. Home
+  also asked for a backup of a key that the signer did not trust at all. Bringing in a
+  key no longer says that the current one is lost: this browser keeps both.
 - **A locked signer is called locked.** Over USB, Home said "Your signer is live"
   beside the banner asking to unlock it, showed a red "would not list its
   connections" error and called the app list empty. Unlocked there, it did not

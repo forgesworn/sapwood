@@ -2,20 +2,23 @@
   // The operator key — this browser's authority to manage signers over relays.
   // Extracted from the old Settings tab; lives under Identity in the console.
   import {
-    getOrCreateOperator,
-    regenerateOperator,
-    importOperator,
-    getOperatorMnemonic,
-    importOperatorMnemonic,
+    getOperatorCandidates, regenerateOperator, importOperator, importOperatorMnemonic, type Operator,
   } from '../lib/op-mgmt.js'
+  import { operatorFor } from '../lib/signer-operator.js'
   import { copyText } from '../lib/clipboard.js'
   import { device, setOperatorOverUsb } from '../lib/device.svelte.js'
   import { signerLocked } from '../lib/locked.js'
   import ConfirmButton from './ConfirmButton.svelte'
   import PasswordReveal from './PasswordReveal.svelte'
 
-  let operator = $state(getOrCreateOperator())
-  let opMnemonic = $state(getOperatorMnemonic())
+  /** All of this browser's keys. The first is its main one, which new signers are given. */
+  let keys = $state.raw(getOperatorCandidates())
+  const main = $derived(keys[0]!)
+  /** Whether the main one was made or brought in just now. */
+  let isNew = $state(false)
+  /** The key shown below: that one, or else the one that this signer trusts. */
+  const operator = $derived(isNew ? main : operatorFor(device) ?? main)
+  const opMnemonic = $derived(operator.mnemonic)
   let opReveal = $state(false)
   let opPhraseReveal = $state(false)
   let opImportValue = $state('')
@@ -29,7 +32,13 @@
       ? (device.usbNetworkState.op_mgmt ?? '')
       : '',
   )
-  const operatorMatchesSigner = $derived(!!signerOperator && signerOperator === operator.pubHex)
+  const operatorMatchesSigner = $derived(keys.some((key) => key.pubHex === signerOperator))
+
+  function show(added: Operator): Operator {
+    keys = getOperatorCandidates()
+    isNew = true
+    return added
+  }
 
   async function handleCopySecret() {
     opStatus = (await copyText(operator.skHex))
@@ -46,12 +55,11 @@
 
   function handleImport() {
     try {
-      operator = importOperator(opImportValue)
-      opMnemonic = getOperatorMnemonic()
+      const added = show(importOperator(opImportValue))
       opImportValue = ''
       opReveal = false
       opImportShow = false
-      opStatus = `Imported. Operator pubkey is now ${operator.pubHex.slice(0, 16)}… Reconnect over WiFi.`
+      opStatus = `Imported. Operator pubkey is now ${added.pubHex.slice(0, 16)}… Reconnect over WiFi.`
     } catch (e) {
       opStatus = e instanceof Error ? e.message : 'Import failed'
     }
@@ -59,20 +67,18 @@
 
   function handleImportPhrase() {
     try {
-      operator = importOperatorMnemonic(opPhraseImport)
-      opMnemonic = getOperatorMnemonic()
+      const added = show(importOperatorMnemonic(opPhraseImport))
       opPhraseImport = ''
       opPhraseReveal = false
       opPhraseImportShow = false
-      opStatus = `Restored from phrase. Operator pubkey is now ${operator.pubHex.slice(0, 16)}… Reconnect over WiFi.`
+      opStatus = `Restored from phrase. Operator pubkey is now ${added.pubHex.slice(0, 16)}… Reconnect over WiFi.`
     } catch (e) {
       opStatus = e instanceof Error ? e.message : 'Restore failed'
     }
   }
 
   function handleRegenerate() {
-    operator = regenerateOperator()
-    opMnemonic = getOperatorMnemonic()
+    show(regenerateOperator())
     opReveal = false
     opPhraseReveal = false
     opImportValue = ''
@@ -83,7 +89,7 @@
     settingOperator = true
     opStatus = null
     try {
-      await setOperatorOverUsb(operator.pubHex)
+      await setOperatorOverUsb(main.pubHex)
       opStatus = 'Confirmed after reboot. This signer now accepts this browser as its management operator.'
     } catch (e) {
       opStatus = e instanceof Error ? e.message : 'Operator change failed'
@@ -124,12 +130,17 @@
         <p class="hint-sm">No network/operator configuration is stored yet. Initial setup establishes it.</p>
       {:else}
         <p class="mono binding-key">{signerOperator || 'none configured'}</p>
-        {#if operatorMatchesSigner}
-          <p class="hint-sm success-text">This browser has the matching operator key.</p>
+        {#if !operatorMatchesSigner}
+          <p class="hint-sm error-text">This browser's key does not match. Restore the matching operator phrase below if you have it. Deliberately replacing it requires the signer in your hand.</p>
         {:else}
-          <p class="hint-sm error-text">This browser's key does not match. Restore the matching operator phrase above if you have it. Deliberately replacing it requires the signer in your hand.</p>
+          <p class="hint-sm success-text">This browser has the matching operator key.</p>
+          {#if main.pubHex !== signerOperator}
+            <p class="hint-sm">New signers are given this browser's main key instead. Set that one here too only if no phone or other browser depends on this one.</p>
+          {/if}
+        {/if}
+        {#if main.pubHex !== signerOperator}
           <ConfirmButton
-            label="Set this browser as operator"
+            label={operatorMatchesSigner ? 'Set the main key here' : 'Set this browser as operator'}
             question="Replace only this signer's management operator? Its WiFi password and relays are preserved."
             confirmLabel="Yes, show device confirmation"
             busyLabel="Waiting for the signer…"
@@ -161,7 +172,7 @@
             </div>
           {/if}
         {:else}
-          <span class="hint-sm">No phrase. This is a legacy key. <strong class="amber">Regenerate</strong> to create a phrase-backed key (needs a re-flash).</span>
+          <span class="hint-sm">No phrase. This is a legacy key. <strong class="amber">Regenerate</strong> to create a phrase-backed key, then set it on the signer over USB.</span>
         {/if}
       </td>
     </tr>
@@ -201,8 +212,8 @@
     <button class="btn btn-secondary btn-sm" disabled={opPhraseImport.trim().split(/\s+/).length < 12} onclick={handleImportPhrase}>Restore key</button>
     <ConfirmButton
       label="Regenerate"
-      question="Replace your operator key? Signers flashed with the current one will refuse this browser until re-flashed."
-      confirmLabel="Yes, replace it"
+      question="Make a new operator key? New signers are given it. This browser keeps the one it has, for signers that already trust it."
+      confirmLabel="Yes, make one"
       onconfirm={handleRegenerate}
     />
   </div>

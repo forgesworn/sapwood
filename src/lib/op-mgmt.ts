@@ -302,12 +302,6 @@ export function findStoredOperatorByPubHex(pubHex: string): Operator | null {
   return storedOperators().find((operator) => operator.pubHex === clean) ?? null
 }
 
-/** The recovery phrase backing the current operator, or `null` for a legacy
- *  raw-hex key (which has no phrase to write down). */
-export function getOperatorMnemonic(): string | null {
-  return storedOperators()[0]?.mnemonic ?? null
-}
-
 /** The current operator's x-only pubkey (hex), or `null` if none is stored.
  *  Read-only: unlike `getOrCreateOperator` it never mints a key — used to
  *  detect whether an incoming import would overwrite an existing operator. */
@@ -368,22 +362,18 @@ export function importOperator(skHex: string): Operator {
 /** localStorage key prefix recording that a given operator key was backed up. */
 const LS_BACKUP_PREFIX = 'heartwood.opBackup.'
 
-/**
- * Whether the CURRENT operator key has been backed up (the user confirmed they
- * wrote the phrase/secret down). Keyed by pubkey, so regenerating or importing
- * a different key asks again.
- */
-export function isOperatorBackedUp(): boolean {
+/** Whether the user confirmed that they wrote this operator key's phrase or secret down. */
+export function isOperatorBackedUp(pubHex: string): boolean {
   try {
-    return localStorage.getItem(LS_BACKUP_PREFIX + getOrCreateOperator().pubHex) === '1'
+    return localStorage.getItem(LS_BACKUP_PREFIX + pubHex) === '1'
   } catch {
     return false
   }
 }
 
-/** Record that the current operator key has been backed up. */
-export function markOperatorBackedUp(): void {
+/** Record that this operator key has been backed up. */
+export function markOperatorBackedUp(pubHex: string): void {
   try {
-    localStorage.setItem(LS_BACKUP_PREFIX + getOrCreateOperator().pubHex, '1')
+    localStorage.setItem(LS_BACKUP_PREFIX + pubHex, '1')
   } catch { /* storage unavailable — the card simply shows again */ }
 }
