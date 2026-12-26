@@ -91,7 +91,11 @@ for (const { board, bundled, upgrade, prefix } of [
     await page.getByText('Firmware', { exact: true }).click()
     const firmware = page.getByRole('region', { name: 'Update firmware' })
     await expect(firmware.getByRole('row', { name: /Bundled with this app/ })).toContainText(bundled)
-    await expect(firmware.getByText('Your signer is up to date.')).toHaveCount(upgrade ? 0 : 1)
+    await expect(firmware.getByText('Your signer is up to date.')).toHaveCount(0)
+    // The release above has no build for the V4, so the V4's newest is an older one.
+    await expect(page.getByText(upgrade ? `Update available: v${bundled}` : `Updates paused (v${bundled})`)).toBeVisible()
+    if (upgrade) await expect(firmware).not.toContainText('paused')
+    else await expect(firmware).toContainText(`Updates for this board are paused. Its newest firmware is v${bundled}. Release v0.18.0-beta.41 does not include this board.`)
   })
 }
 

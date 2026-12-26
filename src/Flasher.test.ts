@@ -125,6 +125,32 @@ describe('Flasher — happy path', () => {
     expect(screen.getByText('on your cable')).toBeTruthy()
   })
 
+  it('says on the card when the newest release leaves a board out', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      version: '0.18.0-beta.52',
+      boards: {
+        'heltec-v4': { version: '0.18.0-beta.39' },
+        tdisplay: { version: '0.18.0-beta.52' },
+        esp8266: { version: '0.18.0-beta.51' },
+      },
+    }))))
+    try {
+      render(Flasher)
+      await fireEvent.click(screen.getByText('Start'))
+      const card = (name: RegExp) => screen.getByRole('button', { name })
+      await vi.waitFor(() => expect(card(/Heltec WiFi LoRa 32 V4/).textContent).toContain('Updates paused at v0.18.0-beta.39'))
+      expect(card(/ESP8266/).textContent).toContain('Updates paused at v0.18.0-beta.51')
+      expect(card(/T-Display/).textContent).not.toContain('paused')
+      // Not in the manifest at all: nothing is known, so nothing is said.
+      expect(card(/Heltec WiFi LoRa 32 V3/).textContent).not.toContain('paused')
+      // It informs the choice and does not stop it.
+      await fireEvent.click(card(/Heltec WiFi LoRa 32 V4/))
+      expect((screen.getByText('Next') as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('flashes a USB-only (hardened) signer with the radio off and no WiFi details', async () => {
     render(Flasher)
     await fireEvent.click(screen.getByText('Start'))

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { checkForUpdate, firmwareBoardKey } from './update-check'
+import { checkForUpdate, firmwareBoardKey, releaseWithoutBoard } from './update-check'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -12,6 +12,7 @@ describe('checkForUpdate', () => {
       latest: '0.15.0',
       running: '0.14.0',
       upgrade: true,
+      releaseWithoutBoard: null,
     })
     expect(await checkForUpdate('0.15.0')).toMatchObject({ upgrade: false })
     // A signer ahead of the bundle must not be offered a downgrade.
@@ -42,7 +43,7 @@ describe('checkForUpdate', () => {
     expect(await checkForUpdate('0.18.0-beta.40', 'tdisplay'))
       .toMatchObject({ latest: '0.18.0-beta.41', upgrade: true })
     expect(await checkForUpdate('0.18.0-beta.39', 'heltec-v4'))
-      .toMatchObject({ latest: '0.18.0-beta.39', upgrade: false })
+      .toMatchObject({ latest: '0.18.0-beta.39', upgrade: false, releaseWithoutBoard: '0.18.0-beta.41' })
     expect(await checkForUpdate('0.18.0-beta.40', 'esp32c6'))
       .toMatchObject({ latest: '0.18.0-beta.41', upgrade: true })
     expect(await checkForUpdate('0.18.0-beta.39', 'heltec-v3')).toBeNull()
@@ -57,5 +58,41 @@ describe('checkForUpdate', () => {
     }))))
     expect(await checkForUpdate('0.18.0-beta.35', 'tdisplay'))
       .toMatchObject({ latest: '0.18.0-beta.36', upgrade: true })
+  })
+})
+
+describe('releaseWithoutBoard', () => {
+  const manifest = {
+    version: '0.18.0-beta.52',
+    boards: {
+      'heltec-v4': { version: '0.18.0-beta.39', ota: true },
+      'heltec-v3': { version: '0.18.0-beta.39', ota: true },
+      tdisplay: { version: '0.18.0-beta.52', ota: false },
+      c6: { version: '0.18.0-beta.52', ota: false },
+    },
+  }
+
+  it('names the release that left a board out', () => {
+    expect(releaseWithoutBoard(manifest, 'heltec-v4')).toBe('0.18.0-beta.52')
+    expect(releaseWithoutBoard(manifest, 'heltec-v3')).toBe('0.18.0-beta.52')
+  })
+
+  it('says nothing of a board the release covers', () => {
+    expect(releaseWithoutBoard(manifest, 'tdisplay')).toBeNull()
+    expect(releaseWithoutBoard(manifest, 'esp32c6')).toBeNull()
+    const back = { ...manifest, boards: { ...manifest.boards, 'heltec-v4': { version: '0.18.0-beta.52', ota: true } } }
+    expect(releaseWithoutBoard(back, 'heltec-v4')).toBeNull()
+  })
+
+  it('says nothing when the signer did not name its board', () => {
+    // The manifest lookup falls back to the V4 here, whichever board it is.
+    expect(firmwareBoardKey(manifest, null)).toBe('heltec-v4')
+    expect(releaseWithoutBoard(manifest, null)).toBeNull()
+  })
+
+  it('says nothing without a version of the board\'s own to compare', () => {
+    expect(releaseWithoutBoard(manifest, 'unheard-of')).toBeNull()
+    expect(releaseWithoutBoard({ version: '0.18.0-beta.36', boards: { 'heltec-v4': { ota: true } } }, 'heltec-v4')).toBeNull()
+    expect(releaseWithoutBoard({}, 'heltec-v4')).toBeNull()
   })
 })

@@ -9,6 +9,8 @@ export interface UpdateCheck {
   running: string | null
   /** True only when the running version is known and strictly older. */
   upgrade: boolean
+  /** The bundle's release, when it has no build for this board. */
+  releaseWithoutBoard: string | null
 }
 
 export function firmwareBoardKey(manifest: FirmwareManifest, reportedBoard: string | null): string | null {
@@ -26,12 +28,28 @@ export function bundledFirmwareVersion(manifest: FirmwareManifest, board: string
   return typeof version === 'string' && version ? version : null
 }
 
+/**
+ * The bundle's release, when it has no build for this board. A release can leave
+ * a board out, and the sync script then keeps the last build that board got.
+ * Null for a signer that did not name its board: `firmwareBoardKey` falls back
+ * to another board there, which says nothing about this one.
+ */
+export function releaseWithoutBoard(manifest: FirmwareManifest, board: string | null): string | null {
+  if (!board || !manifest.version) return null
+  return isUpgrade(bundledFirmwareVersion(manifest, board), manifest.version) ? manifest.version : null
+}
+
 export async function checkForUpdate(running: string | null, board: string | null = null): Promise<UpdateCheck | null> {
   try {
     const manifest = await fetchFirmwareManifest()
     const latest = bundledFirmwareVersion(manifest, board)
     if (!latest) return null
-    return { latest, running, upgrade: !!running && isUpgrade(running, latest) }
+    return {
+      latest,
+      running,
+      upgrade: !!running && isUpgrade(running, latest),
+      releaseWithoutBoard: releaseWithoutBoard(manifest, board),
+    }
   } catch {
     return null
   }

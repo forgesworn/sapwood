@@ -95,6 +95,12 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   them. They now sit below, as on an upright phone. The Apps page does the same
   in a narrow window, and "Set up a new device" no longer runs off the edge of
   the connect screen.
+- **A board whose updates are paused is no longer called up to date.** The Heltec
+  V3 and V4 have had no new firmware since 0.18.0-beta.39, yet Sapwood told their
+  owners "Your signer is up to date". It now says that updates for the board are
+  paused, which firmware is its newest and which release leaves it out. The
+  installer says so on the board's card. The notice goes when a release includes
+  the board again.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

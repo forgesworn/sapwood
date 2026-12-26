@@ -3,7 +3,10 @@
   // Desktop + USB only. Walks a newcomer from "plug it in" to "your signer is
   // live" in one calm flow. All decisions delegate to the pure wizard lib; the
   // flash itself goes through flashDevice (same path the old Flash tab used).
+  import { onMount } from 'svelte'
   import { flashDevice, BOARDS, type FlasherBackend } from './lib/flasher.js'
+  import { fetchFirmwareManifest, type FirmwareManifest } from './lib/firmware-assets.js'
+  import { bundledFirmwareVersion, releaseWithoutBoard } from './lib/update-check.js'
   import { boardCandidates, type BoardCandidates } from './lib/board-detect.js'
   import { findAttachedGrantedPort } from './lib/serial-ports.js'
   import { getOrCreateOperator, type Operator } from './lib/op-mgmt.js'
@@ -44,6 +47,13 @@
   function flashBackend(): FlasherBackend | undefined {
     return (globalThis as unknown as { __sapwoodFlashBackend?: FlasherBackend }).__sapwoodFlashBackend
   }
+
+  // Only for the note on a board whose updates are paused. Flashing fetches and
+  // checks the manifest itself, so losing this copy loses only the note.
+  let manifest = $state<FirmwareManifest | null>(null)
+  onMount(async () => {
+    try { manifest = await fetchFirmwareManifest() } catch { /* offline: no note */ }
+  })
 
   const board = $derived(BOARDS.find((b) => b.id === data.boardId))
   const netError = $derived(networkError(data))
@@ -183,6 +193,12 @@
   }
 </script>
 
+{#snippet pausedNote(id: string)}
+  {#if manifest && releaseWithoutBoard(manifest, id)}
+    <span class="board-sub board-paused">Updates paused at v{bundledFirmwareVersion(manifest, id)}</span>
+  {/if}
+{/snippet}
+
 <main>
   <header>
     <div class="brand">
@@ -263,6 +279,7 @@
                   {#if detected?.boardIds.includes(b.id)}<span class="detect-tag">on your cable</span>{/if}
                 </span>
                 <span class="board-sub">{boardHint(b.id)}</span>
+                {@render pausedNote(b.id)}
               </span>
             </span>
             <span class="board-tick">{data.boardId === b.id ? '●' : '○'}</span>
@@ -286,6 +303,7 @@
               </span>
               <span class="board-sub">{boardHint('esp8266')}. No WiFi on the signer. It stays plugged into an always-on
                 computer and the bridge daemon carries its traffic. Its own guided setup.</span>
+              {@render pausedNote('esp8266')}
             </span>
           </span>
           <span class="board-tick">→</span>
@@ -634,6 +652,7 @@
     color: var(--amber); border: 1px solid #5a4a20; border-radius: 3px; padding: 0.1rem 0.4rem;
   }
   .board-sub { font-size: 0.78rem; color: var(--text-dim); line-height: 1.5; }
+  .board-paused { color: var(--amber); }
 
   .mode-cards { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1.25rem; }
   .mode-card {

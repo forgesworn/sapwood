@@ -5,6 +5,7 @@ function base(overrides: Partial<DeviceSummaryInput> = {}): DeviceSummaryInput {
   return {
     updateAvailable: false,
     updateVersion: null,
+    updatesPaused: false,
     runningVersion: '0.18.0',
     unlockMode: 'sapwood',
     phoneCount: null,
@@ -44,6 +45,20 @@ describe('deviceSummaryRows', () => {
     expect(rows.find((r) => r.id === 'firmware')).toEqual({
       id: 'firmware', label: 'Firmware', dot: 'attention', text: 'Update available: v0.19.0',
     })
+  })
+
+  it('does not call a board up to date while its updates are paused', () => {
+    const rows = deviceSummaryRows(base({ updatesPaused: true }))
+    expect(rows.find((r) => r.id === 'firmware')).toEqual({
+      id: 'firmware', label: 'Firmware', dot: 'unknown', text: 'Updates paused (v0.18.0)',
+    })
+    // There is nothing to press, so it never becomes a card.
+    expect(attentionRows(base({ updatesPaused: true }))).toEqual([])
+  })
+
+  it('still offers a paused board the last build it got', () => {
+    const rows = deviceSummaryRows(base({ updatesPaused: true, updateAvailable: true, updateVersion: '0.19.0' }))
+    expect(rows.find((r) => r.id === 'firmware')?.text).toBe('Update available: v0.19.0')
   })
 
   it('describes phone unlock with a phone count', () => {

@@ -13,7 +13,7 @@
   import { isUpgrade, compareVersions } from '../lib/version.js'
   import { BOARDS } from '../lib/flasher'
   import { FIRMWARE_ASSETS, fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets'
-  import { bundledFirmwareVersion, firmwareBoardKey } from '../lib/update-check'
+  import { bundledFirmwareVersion, firmwareBoardKey, releaseWithoutBoard } from '../lib/update-check'
   import { usbUpdate, runUsbUpdate, usbUpdateBusy, clearUsbUpdate } from '../lib/usb-update.svelte.js'
   import ResetCallout from './ResetCallout.svelte'
 
@@ -71,6 +71,8 @@
     : usbInfo?.board ?? null)
   const boardKey = $derived(available ? firmwareBoardKey(available, deviceBoard) : null)
   const latest = $derived(available ? bundledFirmwareVersion(available, deviceBoard) : null)
+  // Set while updates for this board are paused: the release that left it out.
+  const missedRelease = $derived(available ? releaseWithoutBoard(available, deviceBoard) : null)
   // "Up to date" means the bundle has nothing newer, not that the versions
   // match exactly. A signer running a NEWER build than the bundled manifest — a
   // locally built image, or a manifest lagging a release — is up to date, and
@@ -243,6 +245,13 @@
   let { heading = true }: Props = $props()
 </script>
 
+{#snippet pausedNotice()}
+  <p class="hint">
+    <strong>Updates for this board are paused.</strong> Its newest firmware is v{latest}.
+    Release v{missedRelease} does not include this board.
+  </p>
+{/snippet}
+
 <section class="ota" aria-label="Update firmware">
   {#if heading}<h2 class="section-title">Update firmware</h2>{/if}
 
@@ -255,7 +264,9 @@
         <tr><td class="label">On your signer</td><td>{running ? `v${running}` : 'unknown (older firmware)'}</td></tr>
         <tr><td class="label">Bundled with this app</td><td>{latest ? `v${latest}` : '—'}</td></tr>
       </tbody></table>
-      {#if upToDate}
+      {#if missedRelease}
+        {@render pausedNotice()}
+      {:else if upToDate}
         <p class="success-text fw-ok">Your signer is up to date.</p>
       {/if}
     {/if}
@@ -278,6 +289,7 @@
       <tr><td class="label">On your signer</td><td>{running ? `v${running}` : 'unknown'}</td></tr>
       <tr><td class="label">Bundled with this app</td><td>{latest ? `v${latest}` : '—'}</td></tr>
     </tbody></table>
+    {#if missedRelease}{@render pausedNotice()}{/if}
 
     {#if upToDate}
       {#if runningAhead}
@@ -289,7 +301,7 @@
           undo whatever the newer build changed.
         </p>
       {:else}
-        <p class="success-text fw-ok">Your signer is up to date.</p>
+        {#if !missedRelease}<p class="success-text fw-ok">Your signer is up to date.</p>{/if}
         {#if appUrl}
           <button class="btn btn-secondary" disabled={busy} onclick={updateToLatest}>Re-install v{latest}</button>
         {/if}
