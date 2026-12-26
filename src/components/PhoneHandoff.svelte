@@ -252,6 +252,16 @@
         This signer did not report an active relay route, so pairing stays locked. Sapwood will not
         export cached relay addresses.
       </p>
+    {:else if device.mode === 'serial' && relays.length === 0}
+      <p class="warn-text">
+        Sapwood could not confirm which relays this signer uses, so it cannot pair a phone. Check its
+        network in Advanced, under Device.
+      </p>
+    {:else if device.mode === 'serial' && !ready}
+      <p class="warn-text">
+        A phone needs the operator key that this signer trusts, and this browser does not have it.
+        Restore or replace it in Advanced, under Identity.
+      </p>
     {:else if !ready}
       <p class="warn-text">
         Pairing is unavailable because this browser does not have the operator key that authenticated

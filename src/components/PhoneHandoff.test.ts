@@ -256,6 +256,27 @@ describe('PhoneHandoff authority selection', () => {
     expect(JSON.stringify(handoff.buildHandoffLink.mock.calls)).not.toContain('not-exported')
   })
 
+  it.each([
+    ['another operator', { op_mgmt: 'f'.repeat(64) }, /^A phone needs the operator key that this signer trusts, and this browser does not have it\./],
+    ['relays it cannot vouch for', { recovery_ok: false }, /^Sapwood could not confirm which relays this signer uses/],
+    ['no relays', { relays: [] }, /^Sapwood could not confirm which relays this signer uses/],
+  ])('says over USB what is missing, for a signer with %s', (_what, change, words) => {
+    const operator = getOrCreateOperator()
+    Object.assign(device, {
+      mode: 'serial', usbNetworkSupport: 'supported',
+      usbNetworkState: {
+        version: 1, configured: true, revision: 3, mode: 'wifi', ssid: 'Workshop', password_set: true,
+        relays: ['wss://exact.example'], op_mgmt: operator.pubHex, recovery_ok: true, trial: null, ...change,
+      },
+    })
+
+    render(PhoneHandoff)
+
+    expect(screen.getByText(words)).toBeTruthy()
+    expect(screen.queryByText(/WiFi session/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Pair a device' })).toBeNull()
+  })
+
   it('keeps USB phone pairing locked while a network trial is non-terminal', () => {
     const operator = getOrCreateOperator()
     ;(device as { mode: string }).mode = 'serial'
