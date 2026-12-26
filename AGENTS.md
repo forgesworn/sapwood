@@ -57,7 +57,10 @@ TypeScript port of `heartwood-common/src/frame.rs` in `src/lib/frame.ts`. Frame 
 
 `src/lib/serial.ts` wraps the Web Serial API. Event-based: components subscribe to frame and log events. Byte-stream splitting (frame magic hunting, log-line separation) lives in `src/lib/frame-stream.ts`, and UART write pacing in `src/lib/pacing.ts`; both are shared with the CLI.
 
-`src/lib/device.svelte.ts` is the session with a signer over any of the three transports, and what can be asked of it. Components import all of it from there. It re-exports what is kept in files of their own, which must not import from it: `device-state.svelte.ts` (the reactive `device` object, its log, activity and errors), `network-config.ts` (reading and checking network settings; pure) and `usb-pairing.ts` (the bridge secret, the USB session it opens, and how long to wait over the cable).
+`src/lib/device.svelte.ts` is the session with a signer over any of the three transports: connecting, reconnecting, reading its lists and its network settings. Components import that, and all of the below, from there; it re-exports them.
+
+- Below the session, so they must not import from it: `device-state.svelte.ts` (the reactive `device` object, its log, activity and errors), `network-config.ts` (reading and checking network settings; pure) and `usb-pairing.ts` (the bridge secret, the USB session it opens, and how long to wait over the cable).
+- Above it, so it must not use them itself, and they may use what they import from it only inside functions (the two load each other): `app-management.svelte.ts` (create, change and disconnect apps), `preset-permissions.ts` (give a paired app what its preset has gained), `identity-management.ts` (make, restore, import, derive and remove identities), `sapwood-pairing.ts` (Sapwood's own pairing, for personas) and `unlock-phones.ts` (the phones that can unlock the signer).
 
 ### Command line (`cli/`)
 

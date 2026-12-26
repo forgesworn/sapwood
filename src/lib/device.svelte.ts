@@ -1,7 +1,5 @@
-import { appIdentity, linkIdentity } from './app-identity.js'
-import { HOLD_MISSED, holdPrompt, holdRefusal, updateCard } from './button-prompt.js'
+
 import { parseClientApprovals } from './client-consent.js'
-import { awayApprovalNotApplied } from './away-approval.js'
 // The session with a signer: over the cable (Web Serial), through a bridge (HTTP)
 // or over relays, and what can be asked of the signer. Components import all of
 // it from here, including what is kept in the files re-exported below.
@@ -11,32 +9,14 @@ import { httpTransport, HttpTransport, type HttpEvent } from './http.js'
 import {
   buildSetNetConfig, FrameType, buildProvisionList, type NetConfig,
   buildGetNetConfig, buildPatchNetConfig, buildSetOperator, type LocalNetConfigPatch,
-  buildSessionEnd, buildGenerateIdentity, buildRestoreIdentity,
-  buildFirmwareInfo, buildWifiScan, buildDisplayFlip, buildPhoneUnlockCmd,
-  buildConnSlotCreate, buildConnSlotList, buildConnSlotRevoke, buildConnSlotUpdate, buildConnSlotUri,
-  buildDeriveIdentity, buildProvisionRemove, slotListRefusal,
-  type Frame,
-  type FrameTypeValue,
+  buildSessionEnd, buildFirmwareInfo, buildWifiScan, buildDisplayFlip, buildConnSlotList, slotListRefusal,
 } from './frame.js'
-import type { ConnectSlot, ExactClientPolicy, MasterInfo } from './types.js'
-import { policiesEqual, managerClientPolicy, MANAGER_METHODS, MANAGER_SLOT_LABEL } from './client-policy.js'
-import {
-  clientPubkeyHex as nip46UsbClientPubkeyHex,
-  connectWithSecret as nip46UsbConnect,
-  derivePersona as nip46UsbDerivePersona,
-  removePersona as nip46UsbRemovePersona,
-  renamePersona as nip46UsbRenamePersona,
-  decryptAsIdentity as nip46UsbDecrypt,
-  isUnpairedError,
-  type DerivedPersona,
-} from './nip46-usb.js'
+import type { ConnectSlot, MasterInfo } from './types.js'
 import { dedupeIdentities } from './identity-key.js'
 import { bridgeSignerLocked, signerLocked } from './locked.js'
-import { bunkerUriWithEndpoint } from './bunker.js'
 import { dedupeBy } from './dedupe.js'
 import { loadAvatarRungs, placeholderAvatar, buildSetIdentityMeta, type Avatar } from './avatar.js'
 import { PICTURE_LADDER, pickPictureStart, type PictureRung, type PictureSide } from './nvs-room.js'
-import { buildProvisionFrame, type ProvisionMode } from './provision.js'
 import { resolveProfiles, profileDisplayName } from './profiles.js'
 import { getProfileRelays } from './profile-relays.js'
 import {
@@ -51,25 +31,18 @@ import {
   rememberDevice, replaceDeviceRelays, savePendingNetworkHandoff, npubShort,
 } from './known-devices.js'
 import { VaultAnnouncementWatcher, publishVaultDelivery, loadVaultKey, serialVaultLockedSlots } from './vault.js'
-import {
-  PHONE_UNLOCK_CAPABILITY, RELAY_ENROL_CAPABILITY, parsePhoneList, type UnlockPhoneList,
-} from './phone-unlock.js'
-import { DEFAULT_SIGNER_RELAYS, defaultSignerRelays, storedLastRelays } from './wizard.js'
+import { RELAY_ENROL_CAPABILITY } from './phone-unlock.js'
 import { nip19 } from 'nostr-tools'
 import { SimplePool } from 'nostr-tools/pool'
 import {
   DEFAULT_MAX_CLIENT_SLOTS, LIST_CLIENTS_PAGED_CAPABILITY, LIST_TOO_LARGE, parseMaxClientSlots, relayListRefusal, relayPage,
-  slotsFullText, usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
+  usbPage, usbPagingApplies, walkSlotPages, SlotPageError,
 } from './slot-pages.js'
-import { assertLabelFits, clampLabel } from './slot-label.js'
 import { updatesPaused } from './update-check.js'
-import { identityName } from './identity-names.svelte.js'
 import { SlotCreateError } from './slot-create-error.js'
-import { plainReason, storageOutcome } from './storage-outcomes.js'
-import { permissionChanges, permissionSlotUnchanged, upgradeBlockedReason, type PresetPermissionReview } from './client-permission-upgrade.js'
 import {
-  type TransportMode, type ListedApp, type RelayStatus, type RelayAuditEntry, device, bridgeRead, clearErrors,
-  transportError, addLog, appendSignerActivity, relayAuditLine, signerActivityFromRelayAudit, notePairingBackupStale,
+  type TransportMode, type RelayStatus, type RelayAuditEntry, device, bridgeRead, clearErrors,
+  transportError, addLog, appendSignerActivity, relayAuditLine, signerActivityFromRelayAudit,
 } from './device-state.svelte.js'
 import {
   type RemoteNetworkState, type UsbNetworkState, type RemoteNetworkPatch, remoteNetworkState, cleanRelaySet,
@@ -78,9 +51,26 @@ import {
 } from './network-config.js'
 import {
   bridgeSecret, WRONG_USB_PAIRING, hasUsbPairing, presentUsbPairing, ensureBridgeAuth, SERIAL_RTT_MS, USB_READ_RETRY,
-  USB_READ_DEADLINE_MS, whileAwaitingHold, HOLD_TIMEOUT_MS,
+  USB_READ_DEADLINE_MS, whileAwaitingHold,
 } from './usb-pairing.js'
 
+export {
+  clientSlotLimit, relayCreateClient, relayApproveSigning, canRepeatDisconnect, repeatDisconnect, relayRevokeClient,
+  type ClientUpdate, relayUpdateClient, serialCreateClient, serialRevokeClient, serialUpdateClient, serialGetUri,
+  mgmtCanApproveSigning, mgmtCreateClient, mgmtNostrconnect, mgmtClientUri, mgmtRevokeClient, isRevokingAll,
+  mgmtRevokeAll, mgmtUpdateClient, mgmtSetAwayApproval, mgmtWithdrawConsent, mgmtApproveSigning,
+} from './app-management.svelte.js'
+export { mgmtApplyPresetPermissions } from './preset-permissions.js'
+export {
+  ensureSapwoodPairing, serialDerivePersona, serialRemovePersona, serialRenamePersona, serialDeviceDecrypt,
+} from './sapwood-pairing.js'
+export {
+  PhoneUnlockAuthRequired, listUnlockPhones, revokeUnlockPhone, setAnnounceOperator, enrolUnlockPhone,
+} from './unlock-phones.js'
+export {
+  generateRefusalMessage, generateIdentity, removeIdentity, restoreIdentity, provisionSecret, serialDeriveIdentity,
+  relayProvisionIdentity, relayDeriveIdentity,
+} from './identity-management.js'
 export {
   type RedactedNetworkConfig, type NetworkConfigTrial, type RemoteNetworkState, type UsbNetworkState,
   type RemotePasswordChange, type RemoteNetworkPatch,
@@ -97,7 +87,7 @@ export {
 const USB_NOT_ANSWERING = 'The signer is not answering over the cable. It may be waiting for its button, or joining WiFi. If this goes on, press RESET on the board. One with a PIN or vault key then needs unlocking.'
 
 /** What holds only for the cable session it was learnt in. */
-function forgetCable(): void {
+export function forgetCable(): void {
   device.statusError = null
   lastAskedAt = 0
   device.slotUris = {}
@@ -687,7 +677,7 @@ export function dismissApiTokenPrompt(): void {
 
 // --- Relay transport (wifi-standalone devices, kind 24134) ---
 
-let relayTransport: RelayTransport | null = null
+export let relayTransport: RelayTransport | null = null
 let lastRelayAuditSeq = 0
 
 // The signer's relay loop is single-threaded: a sign_event awaiting the physical
@@ -695,15 +685,12 @@ let lastRelayAuditSeq = 0
 // nip46_handler.rs) during which no other request is answered. Management writes
 // must outwait that window, or a create/update issued while a signature is
 // pending reports a spurious "timeout" (and a create loses its one-shot link).
-const MGMT_WRITE_TIMEOUT_MS = 35_000
-/** Pairing that may dial a new relay: TLS + WS handshake on the signer adds
- * up to ~10s of connect timeout on top of the normal management round trip. */
-const MGMT_DIAL_TIMEOUT_MS = 50_000
-const RELAY_STATUS_TIMEOUT_MS = 75_000
+export const MGMT_WRITE_TIMEOUT_MS = 35_000
+export const RELAY_STATUS_TIMEOUT_MS = 75_000
 const HANDOFF_STATUS_REPUBLISH_MS = 5_000
 const RELAY_POLL_MS = 4_000
 let lastRelayRefreshLog = ''
-const SLOT_FINGERPRINT_RE = /^[0-9a-f]{64}$/
+export const SLOT_FINGERPRINT_RE = /^[0-9a-f]{64}$/
 
 function stopRelayPoll(): void {
   if (pollTimer) {
@@ -1182,18 +1169,8 @@ function relaySupportsPagedList(): boolean {
   return device.relayStatus?.capabilities?.includes(LIST_CLIENTS_PAGED_CAPABILITY) ?? false
 }
 
-/** The pairings one identity can hold, as far as Sapwood knows: the board's own
- *  `max_client_slots` (16 when it answered without one), or null while the
- *  board has not been read. */
-export function clientSlotLimit(): number | null {
-  if (device.mode === 'relay') {
-    return device.relayStatus ? device.relayStatus.max_client_slots ?? DEFAULT_MAX_CLIENT_SLOTS : null
-  }
-  return device.maxClientSlots
-}
-
 /** Rethrow a failed `list_clients` in the owner's words, where there are any. */
-async function failRelayList(error: unknown): Promise<never> {
+export async function failRelayList(error: unknown): Promise<never> {
   const message = error instanceof Error ? error.message : String(error)
   const words = relayListRefusal(message, LIST_TOO_LARGE.test(message) && await updatesPaused(device.relayStatus?.board))
   throw words === message ? error : new Error(words)
@@ -1217,7 +1194,7 @@ async function walkRelayClients(
 /** One identity's whole app list. A board that advertises paging is walked page
  *  by page, and nothing is returned unless every page arrived; any other board
  *  gets the request it always did. */
-async function listRelayClients(
+export async function listRelayClients(
   transport: RelayTransport, target: string | undefined, stillCurrent: () => boolean,
 ): Promise<Array<Record<string, unknown>>> {
   if (relaySupportsPagedList()) {
@@ -1227,7 +1204,7 @@ async function listRelayClients(
   return (res.clients as Array<Record<string, unknown>>) ?? []
 }
 
-function relayLimitForWalk(): number | undefined {
+export function relayLimitForWalk(): number | undefined {
   return device.relayStatus?.max_client_slots
 }
 
@@ -1244,7 +1221,7 @@ function invalidateRelayAuthorityReads(): void {
 
 /** Read everything again after a change. A refresh already under way may have
  *  read the apps before it was made, so drop that one. */
-async function relayRefreshAfterChange(): Promise<void> {
+export async function relayRefreshAfterChange(): Promise<void> {
   invalidateRelayAuthorityReads()
   relayRefreshing = false
   await relayRefresh()
@@ -1555,7 +1532,7 @@ function appendRelayAudit(entries: RelayAuditEntry[]) {
  * the target from the request's #p tag, so every identity the signer serves is
  * manageable from one session; undefined addresses the primary.
  */
-function relayMgmtTarget(master = device.selectedSlot): string | undefined {
+export function relayMgmtTarget(master = device.selectedSlot): string | undefined {
   if (!relayTransport) return undefined
   const m = device.masters.find((x) => !x.persona && x.slot === master)
   if (!m) return undefined
@@ -1587,7 +1564,7 @@ export function supportsPhoneEnrolRelay(): boolean {
 
 /** The signer's capability list, probing `get_status` once when the
  *  background refresh has not populated it yet. */
-async function relayCapabilities(): Promise<string[]> {
+export async function relayCapabilities(): Promise<string[]> {
   if (device.relayStatus) return device.relayStatus.capabilities
   if (!relayTransport) return []
   try {
@@ -1598,254 +1575,6 @@ async function relayCapabilities(): Promise<string[]> {
   } catch {
     return []
   }
-}
-
-/**
- * Create a client over the relay with one exact, atomic policy. The versioned
- * method makes older firmware fail before mutation instead of ignoring fields.
- *
- * `identityHex` addresses the pairing to a persona the signer serves (D2).
- * Firmware with `pairing_identity_v1` mints it on-device (and defaults the
- * slot's `bound_identity`); older firmware gets the master-addressed URI
- * re-addressed locally — the slot is endpoint-agnostic either way.
- */
-export async function relayCreateClient(
-  label: string,
-  policy: ExactClientPolicy,
-  identityHex?: string,
-): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint: string }> {
-  if (!relayTransport) throw new Error('not connected over relay')
-  // Capture once so the create and any cleanup revoke address the SAME identity.
-  const target = relayMgmtTarget()
-  const identityOnDevice = Boolean(identityHex)
-    && (await relayCapabilities()).includes('pairing_identity_v1')
-  let res: Record<string, unknown>
-  try {
-    res = await relayTransport.request('create_client_v2', {
-      label,
-      policy,
-      ...(identityOnDevice ? { identity: identityHex } : {}),
-    }, MGMT_WRITE_TIMEOUT_MS, target)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (/unknown method.*create_client_v2/i.test(message)) {
-      throw new Error('This signer firmware is too old for safe scoped remote signing. Update the signer over USB, then try again.')
-    }
-    return rethrowAfterManagementConflict(error)
-  }
-  const slotIndex = Number(res.slot_index ?? -1)
-  const fingerprint = typeof res.secret_fingerprint === 'string'
-    ? res.secret_fingerprint.toLowerCase()
-    : ''
-  const validSlot = Number.isSafeInteger(slotIndex) && slotIndex >= 0 && slotIndex <= 255
-  const validFingerprint = SLOT_FINGERPRINT_RE.test(fingerprint)
-  // A device-side identity mint must echo the addressed identity back
-  // (`npub_hex` is the URI's endpoint) — fail closed like the policy echo.
-  const identityConfirmed = !identityOnDevice
-    || String(res.npub_hex ?? '').toLowerCase() === identityHex
-  if (Number(res.policy_version) !== 2 || !policiesEqual(policy, res) || !validSlot || !validFingerprint || !identityConfirmed) {
-    if (validSlot && validFingerprint) {
-      try {
-        await relayTransport.request('revoke_client', {
-          slot_index: slotIndex,
-          expected_secret_fingerprint: fingerprint,
-        }, MGMT_WRITE_TIMEOUT_MS, target)
-      }
-      catch { /* do not expose the credential when cleanup cannot be confirmed */ }
-    }
-    await relayRefreshAfterChange()
-    throw new Error('The signer did not confirm the exact app policy and slot credential, so the connection was not exposed.')
-  }
-  await relayRefreshAfterChange()
-  notePairingBackupStale()
-  const uri = String(res.bunker_uri ?? '')
-  return {
-    bunker_uri: identityHex && !identityOnDevice && uri
-      ? bunkerUriWithEndpoint(uri, identityHex)
-      : uri,
-    secret: String(res.secret ?? ''),
-    signing_approved: Boolean(res.signing_approved),
-    slot_index: slotIndex,
-    secret_fingerprint: fingerprint,
-  }
-}
-
-function isManagementConflict(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /Another phone or manager changed this signer first|slot.*(?:fingerprint|credential).*(?:mismatch|changed)|expected_secret_fingerprint/i.test(message)
-}
-
-function requireExpectedSlotFingerprint(slotIndex: number, expectedFingerprint?: string): string {
-  const clean = expectedFingerprint?.trim().toLowerCase() ?? ''
-  if (!SLOT_FINGERPRINT_RE.test(clean)) {
-    throw new Error(`App slot ${slotIndex} has no safe credential fingerprint. Refresh it; if the problem remains, update the signer over USB before changing remote apps.`)
-  }
-  return clean
-}
-
-async function rethrowAfterManagementConflict(error: unknown): Promise<never> {
-  if (isManagementConflict(error)) {
-    // An index-sensitive action must not be offered against the stale slot list:
-    // another manager may have revoked and reused that numeric slot. Refresh
-    // before returning control to the UI; the operation itself is never retried.
-    await relayRefreshAfterChange()
-  }
-  throw error
-}
-
-/** Grant a slot signing authority over the relay (operator-authorised). */
-export async function relayApproveSigning(slotIndex: number, expectedFingerprint?: string): Promise<void> {
-  if (!relayTransport) throw new Error('not connected over relay')
-  const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
-  try {
-    await relayTransport.request('approve_signing', {
-      slot_index: slotIndex,
-      expected_secret_fingerprint: fingerprint,
-    }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
-  } catch (error) {
-    return rethrowAfterManagementConflict(error)
-  }
-  await relayRefreshAfterChange()
-  notePairingBackupStale()
-}
-
-// --- Changes the signer makes but cannot save ---
-
-function identityNpub(master: number): string {
-  return device.masters.find((m) => !m.persona && m.slot === master)?.npub ?? ''
-}
-
-function listedApp(slotIndex: number, master = device.selectedSlot): ListedApp {
-  const slot = device.selectedSlot === master ? device.slots.find((s) => s.slot_index === slotIndex) : undefined
-  return {
-    npub: identityNpub(master),
-    slotIndex,
-    label: slot?.label || 'The app',
-    fingerprint: slot?.secret_fingerprint,
-    pubkey: slot?.current_pubkey,
-  }
-}
-
-/** Keep the signer's warning about a change it made but could not fully save.
- *  False when `reply` is an ordinary refusal, so nothing changed. */
-function noteUnsaved(reply: unknown, npub: string, change: string, repeat: ListedApp | null = null): boolean {
-  const outcome = storageOutcome(reply instanceof Error ? reply.message : String(reply), change)
-  if (!outcome) return false
-  device.storageNotice = { npub, message: outcome.message, repeat: outcome.repeatable ? repeat : null }
-  return true
-}
-
-/** The signer writes an identity's whole app list each time, so one clean
- *  save also saves an earlier change it could not. */
-function noteSaved(npub: string): void {
-  if (device.storageNotice?.npub === npub) device.storageNotice = null
-}
-
-/** Whether the disconnect in the notice can be asked for again from here. */
-export function canRepeatDisconnect(): boolean {
-  const app = device.storageNotice?.repeat
-  return !!app && device.connected && (device.mode === 'serial' || device.mode === 'relay')
-    && identityNpub(device.selectedSlot) === app.npub
-}
-
-/** Ask again for a disconnect the signer could not save. Throws, and keeps the
- *  notice, when that cannot be asked safely. */
-export async function repeatDisconnect(): Promise<void> {
-  const notice = device.storageNotice
-  const app = notice?.repeat
-  if (!app || !canRepeatDisconnect()) return
-  const master = device.selectedSlot
-  // The signer gives a freed slot to the next app, and over USB a disconnect
-  // names only the slot.
-  const slots = device.mode === 'serial' ? await serialFetchSlots(master) : device.slots
-  const holder = slots.find((s) => s.slot_index === app.slotIndex)
-  if (holder && !(app.fingerprint && holder.secret_fingerprint)) {
-    throw new Error('Sapwood cannot tell which app is in its place now. Check the app list, and disconnect it there if it is back.')
-  }
-  // Another app there means the list was saved since, without this one.
-  if (holder && holder.secret_fingerprint !== app.fingerprint) return noteSaved(app.npub)
-  try {
-    if (device.mode === 'relay') await relayRevokeClient(app.slotIndex, app.fingerprint, master, app)
-    else await serialRevokeClient(app.slotIndex, master, app)
-  } catch (error) {
-    if (!(error instanceof Error && /no such slot/i.test(error.message))) throw error
-  }
-  // Still this notice: the signer found no such app to save. A later change may
-  // have saved the list, but a list it cannot read gets the same answer.
-  if (device.storageNotice === notice) {
-    device.storageNotice = {
-      npub: app.npub,
-      message: `${app.label} is disconnected, and the signer found nothing more to save for it. Check the app list after the next restart.`,
-      repeat: null,
-    }
-  }
-}
-
-/** Revoke a client slot over the relay (operator-authorised). False when the
- *  app is off but the signer could not fully save that: see `storageNotice`. */
-export async function relayRevokeClient(
-  slotIndex: number, expectedFingerprint?: string, master = device.selectedSlot, app = listedApp(slotIndex, master),
-): Promise<boolean> {
-  if (!relayTransport) throw new Error('not connected over relay')
-  const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
-  let saved = true
-  try {
-    await relayTransport.request('revoke_client', {
-      slot_index: slotIndex,
-      expected_secret_fingerprint: fingerprint,
-    }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget(master))
-    noteSaved(app.npub)
-  } catch (error) {
-    if (!noteUnsaved(error, app.npub, `${app.label} is disconnected`, { ...app, fingerprint })) {
-      return rethrowAfterManagementConflict(error)
-    }
-    saved = false
-  }
-  await relayRefreshAfterChange()
-  notePairingBackupStale()
-  return saved
-}
-
-/** The fields a client update may carry. `escalate` is the owner's
- *  away-approval switch: a request that needs the button is held on the
- *  signer and can be answered from the owner's phone instead. */
-export type ClientUpdate = {
-  label?: string
-  allowed_methods?: string[]
-  allowed_kinds?: number[]
-  auto_approve?: boolean
-  escalate?: boolean
-  /** The persona this app uses (64 lowercase hex). Approves it for the app. */
-  bound_identity?: string
-}
-
-/** Update a client slot (label / kind perms / auto-approve) over the relay.
- *  False when it took hold but the signer could not fully save it. */
-export async function relayUpdateClient(
-  slotIndex: number,
-  changes: ClientUpdate,
-  expectedFingerprint?: string,
-): Promise<boolean> {
-  if (!relayTransport) throw new Error('not connected over relay')
-  const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
-  const app = listedApp(slotIndex)
-  let saved = true
-  try {
-    await relayTransport.request('update_client', {
-      slot_index: slotIndex,
-      expected_secret_fingerprint: fingerprint,
-      ...changes,
-    }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
-    noteSaved(app.npub)
-  } catch (error) {
-    if (!noteUnsaved(error, app.npub, `${app.label} has its new permissions`)) {
-      return rethrowAfterManagementConflict(error)
-    }
-    saved = false
-  }
-  await relayRefreshAfterChange()
-  notePairingBackupStale()
-  return saved
 }
 
 /**
@@ -1894,127 +1623,6 @@ export async function setDisplayFlip(flip: boolean): Promise<boolean> {
     throw new Error(`The signer did not change its screen: ${new TextDecoder().decode(resp.payload) || 'no reason given'}.`)
   }
   return resp.payload[0] === 1
-}
-
-// --- Phones that can unlock ---
-//
-// Phones enrolled with Cambium can unlock the signer after a restart
-// (src/lib/phone-unlock.ts). Listing, revoking and the operator-announcement
-// switch work over the cable (frame 0x64, authenticated bridge session) and
-// over the relay. Adding a phone always needs a press on the board; over the
-// relay it also needs firmware advertising RELAY_ENROL_CAPABILITY (older
-// firmware has no route to it and refuses the method outright), so that
-// firmware keeps the cable-only flow.
-
-/** The signer asked for the bridge session before answering. */
-export class PhoneUnlockAuthRequired extends Error {
-  constructor() { super('The signer wants this browser to authenticate over USB before it lists its phones.') }
-}
-
-// A card on the board waits 45 s for the press, and will not accept a hold
-// in its first 12 s; the frame must outlast a person reaching for it, and a
-// timeout closes the serial session.
-const PHONE_ENROL_TIMEOUT_MS = 90_000
-
-// Over the relay the request waits behind the deferred-card queue (up to 90 s
-// behind another card) and then up to 45 s on the board's own screen, which
-// will not accept a hold in its first 12 s; give it comfortably more than
-// both, and never retry it automatically (the signer refuses a reused
-// enrolment key, and a second card could not be raised until the first
-// resolves anyway).
-const PHONE_ENROL_RELAY_TIMEOUT_MS = 180_000
-
-async function usbPhoneCommand(command: Record<string, unknown>, timeoutMs = SERIAL_RTT_MS): Promise<unknown | null> {
-  const resp = await serialTransport.sendAndReceive(
-    buildPhoneUnlockCmd(command),
-    [FrameType.PHONE_UNLOCK_RESP, FrameType.NACK],
-    timeoutMs,
-  )
-  if (resp.type === FrameType.PHONE_UNLOCK_RESP) return JSON.parse(new TextDecoder().decode(resp.payload)) as unknown
-  const reason = new TextDecoder().decode(resp.payload).trim()
-  // Firmware older than 0.18.0-beta.17 NACKs the unknown frame with no reason.
-  if (!reason) return null
-  if (/bridge auth required/i.test(reason)) throw new PhoneUnlockAuthRequired()
-  throw new Error(`The signer refused: ${reason}.`)
-}
-
-/**
- * The phones this signer holds, or null when its firmware has no phone
- * unlock. Over the cable, `authenticate` opens the bridge session first (which
- * on a browser that never paired asks for a press); without it an
- * unauthenticated session throws PhoneUnlockAuthRequired, so a panel can show
- * a button instead of raising a card on its own.
- */
-export async function listUnlockPhones({ authenticate = false } = {}): Promise<UnlockPhoneList | null> {
-  if (device.mode === 'relay') {
-    if (!relayTransport) throw new Error('not connected over relay')
-    if (!(await relayCapabilities()).includes(PHONE_UNLOCK_CAPABILITY)) return null
-    return parsePhoneList(await relayTransport.request('list_unlock_phones', {}, MGMT_WRITE_TIMEOUT_MS))
-  }
-  if (device.mode !== 'serial') return null
-  if (authenticate) await ensureBridgeAuth()
-  const answer = await usbPhoneCommand({ op: 'list' })
-  return answer === null ? null : parsePhoneList(answer)
-}
-
-/** Remove a phone's authority to unlock. No press: removing authority is always allowed. */
-export async function revokeUnlockPhone(id: number): Promise<void> {
-  if (device.mode === 'relay') {
-    if (!relayTransport) throw new Error('not connected over relay')
-    await relayTransport.request('revoke_unlock_phone', { id }, MGMT_WRITE_TIMEOUT_MS)
-    return
-  }
-  if (device.mode !== 'serial') throw new Error('Connect to the signer first.')
-  await ensureBridgeAuth()
-  if (await usbPhoneCommand({ op: 'revoke', id }) === null) throw new Error('This firmware has no phone unlock.')
-}
-
-/** Whether a locked signer still posts the announcement tagged to the
- *  operator (the one stable tag on the wire), from its next locked boot. */
-export async function setAnnounceOperator(on: boolean): Promise<void> {
-  if (device.mode === 'relay') {
-    if (!relayTransport) throw new Error('not connected over relay')
-    await relayTransport.request('set_announce_operator', { on }, MGMT_WRITE_TIMEOUT_MS)
-    return
-  }
-  if (device.mode !== 'serial') throw new Error('Connect to the signer first.')
-  await ensureBridgeAuth()
-  if (await usbPhoneCommand({ op: 'set_announce_operator', on }) === null) throw new Error('This firmware has no phone unlock.')
-}
-
-/**
- * Ask the signer to add a phone: over USB, or over the relay when the signer
- * advertises RELAY_ENROL_CAPABILITY. Either way the board shows a card that
- * must be pressed, and this is sent exactly once with no automatic retry (the
- * signer refuses a reused enrolment key anyway, and a stray retry over the
- * relay would raise a second card behind the first, or be refused outright
- * while one is pending). Resolves with the board's raw answer, which holds
- * only the hand-off key and ciphertext sealed to the phone.
- */
-export async function enrolUnlockPhone(enrolPubkey: string, label: string, prompt?: string): Promise<unknown> {
-  if (device.mode === 'relay') {
-    if (!relayTransport) throw new Error('not connected over relay')
-    if (!(await relayCapabilities()).includes(RELAY_ENROL_CAPABILITY)) {
-      throw new Error('Adding a phone over the relay needs newer signer firmware. Use the USB cable, or update the signer.')
-    }
-    return await relayTransport.request(
-      'enrol_unlock_phone',
-      { enrol_pubkey: enrolPubkey, label },
-      PHONE_ENROL_RELAY_TIMEOUT_MS,
-    )
-  }
-  if (device.mode !== 'serial') throw new Error('Adding a phone needs the signer on the USB cable, or over the relay on newer firmware.')
-  // Authenticate first: a first-time pairing shows (and then clears) its own
-  // button prompt, which must not replace the one for the enrol card.
-  await ensureBridgeAuth()
-  if (prompt) device.awaitingButton = prompt
-  try {
-    const answer = await usbPhoneCommand({ op: 'enrol', enrol_pubkey: enrolPubkey, label }, PHONE_ENROL_TIMEOUT_MS)
-    if (answer === null) throw new Error('This firmware has no phone unlock. Update the signer first.')
-    return answer
-  } finally {
-    if (prompt) device.awaitingButton = null
-  }
 }
 
 export async function refreshRelayAudit(): Promise<void> {
@@ -2506,131 +2114,6 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
   }
 }
 
-/**
- * What to tell the owner when the signer refuses GENERATE_IDENTITY. The
- * firmware names its reason in the NACK payload: its RNG self-test (after a
- * fresh install's full erase it must restart once before it makes keys) or
- * at-rest encryption being on. Only an empty payload is a storage or frame
- * failure.
- */
-export function generateRefusalMessage(payload: Uint8Array): string {
-  const reason = new TextDecoder().decode(payload).trim()
-  if (!reason) return 'The device could not generate an identity (storage write failed). Try again.'
-  return `The signer refused to generate an identity: ${reason}.`
-}
-
-/**
- * Ask a USB-connected device to generate its OWN identity: it creates the seed
- * from its hardware RNG, shows the 12-word recovery phrase on its OWN screen,
- * and stores it. No phrase or secret crosses the cable — the ACK carries only
- * the public npub (returned here) so we can address it over the relay later.
- */
-export async function generateIdentity(label = 'default', words: 12 | 24 = 12): Promise<string> {
-  if (device.mode !== 'serial') throw new Error('Generating an identity needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
-    buildGenerateIdentity(label, words),
-    [FrameType.ACK, FrameType.NACK],
-    // The device first offers its entropy game (owner's button timing is
-    // stacked with the hardware RNG): up to 30 s on the intro screen plus a
-    // 90 s game cap, then PBKDF2 + derivation. 200 s covers the slowest path.
-    200_000,
-  )
-  if (resp.type !== FrameType.ACK) throw new Error(generateRefusalMessage(resp.payload))
-  const npub = new TextDecoder().decode(resp.payload).trim()
-  // Best-effort: the device reboots into WiFi right after a first provision, so
-  // a follow-up read may fail — the npub from the ACK is what we rely on.
-  try { await refreshMasters() } catch { /* USB may have dropped on the WiFi reboot */ }
-  return npub
-}
-
-/**
- * Ask a USB-connected device to REMOVE an identity. Destructive: without a
- * backup the key is gone for good. The device shows the slot and npub on its
- * OLED and waits for a physical hold before touching anything — a cable-only
- * request can never delete a key. The device reboots right after the ACK to
- * reload its slot-indexed state.
- */
-export async function removeIdentity(slot: number): Promise<void> {
-  if (device.mode !== 'serial') throw new Error('Removing an identity needs a USB connection')
-  const resp = await whileAwaitingHold(holdPrompt('REMOVE IDENTITY'), () => serialTransport.sendAndReceive(
-    buildProvisionRemove(slot),
-    [FrameType.ACK, FrameType.NACK],
-    90_000, // the owner needs time to read the OLED and hold the button
-  ))
-  if (resp.type !== FrameType.ACK) {
-    throw new Error('Removal was cancelled on the device (or that slot is empty).')
-  }
-  await readAfterRestart()
-}
-
-/**
- * The signer has restarted with its port still open. That ended the USB session,
- * and the identities it has left are numbered afresh, so drop everything read
- * before. Anything still waiting to be sent goes by the old numbers: the new
- * generation stops it.
- */
-async function readAfterRestart(): Promise<void> {
-  device.connectionGeneration += 1
-  forgetCable()
-  device.masters = []
-  device.slots = []
-  device.selectedSlot = 0
-  await probeSerial()
-}
-
-/**
- * Ask a USB-connected device to RESTORE an existing identity: the owner re-keys
- * their typed recovery words (or explicitly selected legacy BIP-39 words) on
- * the device's own screen, the device validates the type, checksum, and public
- * fingerprint, then stores it. The words are entered on the
- * device and never travels over the cable — we only learn the resulting npub
- * (from the ACK). The timeout is deliberately long: a careful one-button entry
- * of a long sequence can take several minutes, and the device never times out.
- */
-export async function restoreIdentity(
-  label = 'default',
-  words: 12 | 15 | 18 | 19 | 21 | 22 | 24 | 25 | 28 | 31 = 19,
-): Promise<string> {
-  if (device.mode !== 'serial') throw new Error('Restoring an identity needs a USB connection')
-  const resp = await serialTransport.sendAndReceive(
-    buildRestoreIdentity(label, words),
-    [FrameType.ACK, FrameType.NACK],
-    1_800_000, // up to 30 min — the owner may be hand-entering 31 words
-  )
-  if (resp.type !== FrameType.ACK) {
-    throw new Error('Restore was cancelled on the device, or the phrase did not check out. You can try again.')
-  }
-  const npub = new TextDecoder().decode(resp.payload).trim()
-  // Best-effort: a WiFi signer reboots straight after a first provision, so a
-  // follow-up read may fail — the npub from the ACK is what we rely on.
-  try { await refreshMasters() } catch { /* USB may have dropped on the WiFi reboot */ }
-  return npub
-}
-
-/**
- * Send a browser-derived 32-byte secret to a USB device as a PROVISION frame.
- * Unlike generateIdentity / restoreIdentity (where the secret is made or entered
- * on the device and never crosses the cable), this carries a key the owner typed
- * here — the guided restore-from-nsec / ncryptsec / pasted-phrase paths, and the
- * same thing Advanced › Provision does. The npub is already known client-side
- * from derivation, so this only confirms the write. The caller zeroizes `secret`.
- */
-export async function provisionSecret(secret: Uint8Array, label: string, mode: ProvisionMode): Promise<void> {
-  if (device.mode !== 'serial') throw new Error('Adding a key to the signer needs a USB connection')
-  const resp = await whileAwaitingHold(holdPrompt('Add identity?'), () => serialTransport.sendAndReceive(
-    buildProvisionFrame(secret, label, mode),
-    [FrameType.ACK, FrameType.NACK],
-    HOLD_TIMEOUT_MS,
-  ))
-  if (resp.type !== FrameType.ACK) {
-    if (/^denied$/i.test(new TextDecoder().decode(resp.payload).trim())) throw new Error(HOLD_MISSED)
-    throw new Error('The device rejected the key (CRC error or storage write failure). Try again.')
-  }
-  // Best-effort: a WiFi signer reboots straight after a first provision, so this
-  // follow-up read may fail — the caller already holds the npub from derivation.
-  try { await refreshMasters() } catch { /* USB may have dropped on the WiFi reboot */ }
-}
-
 export interface FirmwareInfo {
   version: string
   board: string
@@ -3028,7 +2511,7 @@ export async function scanWifi(): Promise<WifiNetwork[] | null> {
  * PROVISION_LIST_RESPONSE lands, handleFrame populates device.masters as a
  * side effect.
  */
-async function probeSerial() {
+export async function probeSerial() {
   device.usbProbing = true
   device.usbSilent = false
   try {
@@ -3055,7 +2538,7 @@ async function probeSerial() {
 
 /** A locked signer refuses with no reason, and so does older firmware. Asking
  *  for its identities tells them apart, and tells the screens that it is locked. */
-async function isLockedNow(): Promise<boolean> {
+export async function isLockedNow(): Promise<boolean> {
   return !!await serialVaultLockedSlots(serialTransport).catch(() => null)
 }
 
@@ -3130,129 +2613,7 @@ export function forgetBridgeAuth(): void {
  *  that is already over does no harm. */
 let sessionMayBeOpen = false
 
-// Which relays to embed in a bunker link built over USB. The firmware puts in
-// exactly what the host hands it (there is no read-back of the signer's own
-// config), so an empty list yields a relayless link a remote app can't use.
-// Current firmware proves its own exact relays over USB. Browser-global
-// fallbacks exist only for old firmware that cannot answer GET_NET_CONFIG.
-function lastRelays(): string[] {
-  // During a staged/trying boot the redacted `relays` field is committed A,
-  // not proof of the route currently serving candidate B. Never fall through
-  // to browser-global guesses and embed either stale route in a client URI.
-  if (device.mode === 'serial' && device.usbNetworkState?.trial) return []
-  const exact = device.mode === 'serial' && device.usbNetworkState?.configured
-    && device.usbNetworkState.mode === 'wifi' && device.usbNetworkState.trial === null
-    ? device.usbNetworkState.relays
-    : null
-  if (exact?.length) return [...exact]
-  const list = storedLastRelays()
-  if (list.length) return list
-  return [...DEFAULT_SIGNER_RELAYS]
-}
-
-/**
- * Derive a named child identity on the signer itself (USB, frame 0x60). The
- * device already holds the tree root, so no secret enters or leaves the
- * browser. Returns the new (or pre-existing, when re-derived) identity.
- */
-export async function serialDeriveIdentity(
-  parentSlot: number,
-  name: string,
-): Promise<{ slot: number; label: string; npub: string; existing: boolean }> {
-  const resp = await whileAwaitingHold(holdPrompt('Derive identity?'), () => serialTransport.sendAndReceive(
-    buildDeriveIdentity(parentSlot, name),
-    [FrameType.DERIVE_IDENTITY_RESPONSE, FrameType.NACK],
-    HOLD_TIMEOUT_MS,
-  ))
-  if (resp.type !== FrameType.DERIVE_IDENTITY_RESPONSE) {
-    const reason = new TextDecoder().decode(resp.payload)
-    // An older firmware replies NACK to any unknown frame type with no reason.
-    if (/^denied$/i.test(reason.trim())) throw new Error(HOLD_MISSED)
-    throw new Error(reason || 'This firmware cannot derive identities on-device. Update the signer, or enter the phrase or nsec instead.')
-  }
-  const info = JSON.parse(new TextDecoder().decode(resp.payload)) as {
-    slot: number; label: string; npub: string; existing: boolean
-  }
-  // Best-effort: a wifi-standalone signer reboots shortly after replying (to
-  // re-subscribe with the new master set), so the list refresh may not land.
-  try { await refreshMasters() } catch { /* device rebooting */ }
-  return info
-}
-
-/**
- * Provision a new identity over the relay (mgmt `provision_identity`). The
- * secret travels NIP-44 encrypted end-to-end under the operator⇄signer
- * conversation key — relays and every network hop carry only ciphertext. The
- * signer restarts about two seconds after replying to serve the new identity.
- */
-export async function relayProvisionIdentity(
-  secret: Uint8Array,
-  label: string,
-  mode: 'tree-mnemonic' | 'tree-nsec' | 'bunker' | 'named-child',
-): Promise<{ slot: number; label: string; npub: string; existing: boolean }> {
-  if (!relayTransport) throw new Error('Not connected over the relay')
-  const modeByte = mode === 'bunker' || mode === 'named-child' ? 0 : mode === 'tree-mnemonic' ? 1 : 2
-  const secretHex = Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join('')
-  const res = await relayTransport.request(
-    'provision_identity',
-    { mode: modeByte, label, secret_hex: secretHex },
-    MGMT_WRITE_TIMEOUT_MS,
-  )
-  const hex = String(res.npub_hex ?? '')
-  let npub = hex
-  try { npub = nip19.npubEncode(hex) } catch { /* keep hex */ }
-  const info = {
-    slot: Number(res.slot ?? -1),
-    label: String(res.label ?? label),
-    npub,
-    existing: res.existing === true,
-  }
-  if (!info.existing) {
-    rememberDevice(hex, device.relays.length ? device.relays : defaultSignerRelays(), info.label)
-  }
-  return info
-}
-
-/**
- * Derive a named child identity over the relay (mgmt `derive_identity`). Safe
- * over WiFi: no key material crosses the wire, only the name — the signer
- * already holds the tree root. The parent is the ADDRESSED identity, so
- * `parentHex` selects which master derives; omitted, the session's primary.
- * The signer restarts about two seconds after replying to serve the new one.
- */
-export async function relayDeriveIdentity(
-  name: string,
-  parentHex?: string,
-): Promise<{ slot: number; label: string; npub: string; existing: boolean }> {
-  if (!relayTransport) throw new Error('Not connected over the relay')
-  const res = await relayTransport.request('derive_identity', { name }, MGMT_WRITE_TIMEOUT_MS, parentHex)
-  const hex = String(res.npub_hex ?? '')
-  let npub = hex
-  try { npub = nip19.npubEncode(hex) } catch { /* keep hex */ }
-  const info = {
-    slot: Number(res.slot ?? -1),
-    label: String(res.label ?? name),
-    npub,
-    existing: res.existing === true,
-  }
-  if (!info.existing) {
-    // Make the new identity one-tap connectable once the signer is back.
-    rememberDevice(hex, device.relays.length ? device.relays : defaultSignerRelays(), info.label)
-  }
-  return info
-}
-
 export { SlotCreateError }
-
-/** Read the connection slots for a master and WAIT for the answer.
- *  `refreshSlots` fires CONNSLOT_LIST and lets the frame handler catch up
- *  later, which is fine for repainting a list but not for a decision taken on
- *  the result. Secrets are redacted in the response, so no session is needed. */
-async function serialFetchSlots(masterSlot: number): Promise<ConnectSlot[]> {
-  const slots = await serialListSlots(masterSlot) as ConnectSlot[]
-  if (device.selectedSlot === masterSlot) device.slots = slots
-  return slots
-}
 
 /** The USB pairing limit, reading FIRMWARE_INFO once per connection when it has
  *  not been read. Null when the board did not answer: treated as older firmware
@@ -3274,7 +2635,7 @@ class UnexplainedRefusal extends Error {}
  *  is above 16 is walked with `[master, from]`; any other board gets the
  *  `[master]` request it always did and must answer a bare array. Throws, and
  *  returns nothing, if any page fails. */
-async function serialListSlots(masterSlot: number): Promise<unknown[]> {
+export async function serialListSlots(masterSlot: number): Promise<unknown[]> {
   const limit = await usbClientSlotLimit()
   const ask = async (from?: number) => {
     const resp = await serialTransport.sendAndReceive(
@@ -3292,1027 +2653,6 @@ async function serialListSlots(masterSlot: number): Promise<unknown[]> {
   const page = await ask()
   if (!Array.isArray(page.clients) || 'next' in page) throw new SlotPageError('Malformed USB slot list payload')
   return page.clients
-}
-
-// The same slot numbers can name unrelated apps after a reconnect. Check
-// again after waiting for authentication, a reply or a button hold.
-function assertSameConnection(generation: number): void {
-  if (device.connectionGeneration !== generation) {
-    throw new Error('The signer connection changed. Check the app list before trying again.')
-  }
-}
-
-/** Send a change to an app, or a request for its link, and return the answer.
- *  Throws if the signer turns out to have restarted and locked. */
-async function sendSlotChange(
-  generation: number, frame: Uint8Array, expected: FrameTypeValue, timeoutMs = SERIAL_RTT_MS,
-): Promise<Frame> {
-  const resp = await serialTransport.sendAndReceive(frame, [expected, FrameType.NACK], timeoutMs)
-  assertSameConnection(generation)
-  if (resp.type === FrameType.NACK && !resp.payload.length) {
-    const locked = await isLockedNow()
-    assertSameConnection(generation)
-    if (locked) throw new Error('The signer is locked. Unlock it, then try again.')
-  }
-  return resp
-}
-
-/** Create a client slot over USB. Returns the bunker URI + secret (shown once). */
-export async function serialCreateClient(
-  label: string,
-  ms = device.selectedSlot,
-): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number }> {
-  const generation = device.connectionGeneration
-  await ensureBridgeAuth()
-  assertSameConnection(generation)
-  const resp = await sendSlotChange(generation, buildConnSlotCreate(ms, label), FrameType.CONNSLOT_CREATE_RESP)
-  if (resp.type !== FrameType.CONNSLOT_CREATE_RESP) throw new SlotCreateError(new TextDecoder().decode(resp.payload).trim())
-  const info = JSON.parse(new TextDecoder().decode(resp.payload)) as { slot_index: number; secret: string }
-  const bunker_uri = await serialGetUri(info.slot_index, ms).catch(() => '')
-  assertSameConnection(generation)
-  await refreshSlots()
-  assertSameConnection(generation)
-  notePairingBackupStale()
-  return { bunker_uri, secret: info.secret, signing_approved: false, slot_index: info.slot_index }
-}
-
-/** The signer's answer about a slot it does not hold comes in the success
- *  frame, but it wrote nothing, so it settles no earlier change. */
-const NOT_FOUND = 'not found'
-
-// `master` is fixed when each of these is called: slots are numbered per
-// identity, so one chosen while the signer is busy has a different app there.
-
-/** Revoke a client slot over USB. False when the app is off but the signer
- *  could not fully save that: `storageNotice` says what a restart means. */
-export async function serialRevokeClient(
-  slotIndex: number, master = device.selectedSlot, app = listedApp(slotIndex, master),
-): Promise<boolean> {
-  const generation = device.connectionGeneration
-  await ensureBridgeAuth()
-  assertSameConnection(generation)
-  const resp = await sendSlotChange(generation, buildConnSlotRevoke(master, slotIndex), FrameType.CONNSLOT_REVOKE_RESP)
-  const reply = new TextDecoder().decode(resp.payload).trim()
-  const saved = resp.type === FrameType.CONNSLOT_REVOKE_RESP
-  if (!saved && !noteUnsaved(reply, app.npub, `${app.label} is disconnected`, app)) throw disconnectRefused(reply)
-  if (saved && reply !== NOT_FOUND) noteSaved(app.npub)
-  await refreshSlots()
-  assertSameConnection(generation)
-  notePairingBackupStale()
-  return saved
-}
-
-/** Revoke a client slot over a bridge. False as for `serialRevokeClient`. */
-async function httpRevokeClient(slotIndex: number, master: number, app: ListedApp): Promise<boolean> {
-  const generation = device.connectionGeneration
-  /** Null while the list on screen is not this identity's. */
-  const listed = () => (device.connectionGeneration === generation && device.selectedSlot === master
-    ? device.slots.some((s) => s.slot_index === slotIndex) : null)
-  const wasListed = listed()
-  const resp = await sendOverBridge(() => httpTransport.revokeSlot(master, slotIndex, app.pubkey))
-  assertSameConnection(generation)
-  const reason = new TextDecoder().decode(resp.payload).trim()
-  const saved = resp.type === FrameType.ACK
-  const noted = !saved && noteUnsaved(reason, app.npub, `${app.label} is disconnected`, app)
-  if (saved) noteSaved(app.npub)
-  await refreshSlots()
-  if (!saved && !noted) {
-    // An app that has left the list is off all the same.
-    if (reason || !wasListed || listed() !== false) throw disconnectRefused(reason)
-    noteUnexplained(app.npub, `${app.label} is disconnected`, app)
-  }
-  return saved
-}
-
-/** Update a client slot over a bridge. False as for `serialUpdateClient`. */
-async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promise<boolean> {
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const app = listedApp(slotIndex)
-  const listed = () => device.slots.find((s) => s.slot_index === slotIndex)
-  const asAsked = (slot?: ConnectSlot) => !!slot && Object.entries(changes)
-    .every(([field, value]) => JSON.stringify(slot[field as keyof ClientUpdate]) === JSON.stringify(value))
-  const before = listed()
-  const resp = await sendOverBridge(() => whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), () =>
-    httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey)))
-  assertSameConnection(generation)
-  const reason = new TextDecoder().decode(resp.payload).trim()
-  const saved = resp.type === FrameType.ACK
-  const change = `${app.label} has its new ${changes.label === undefined ? 'permissions' : 'name'}`
-  const noted = !saved && noteUnsaved(reason, app.npub, change)
-  if (saved) noteSaved(app.npub)
-  await refreshSlots()
-  if (!saved && !noted) {
-    // An app now listed as asked was changed all the same.
-    const sameList = device.connectionGeneration === generation && device.selectedSlot === master
-    const tookHold = sameList && !asAsked(before) && asAsked(listed())
-    if (reason || !tookHold) throw new Error(holdRefusal(resp.payload))
-    noteUnexplained(app.npub, change)
-  }
-  return saved
-}
-
-/** A change that fails without the signer's answer may still have been made, so
- *  read what it holds now. */
-async function sendOverBridge(send: () => Promise<Frame>): Promise<Frame> {
-  try {
-    return await send()
-  } catch (error) {
-    await refreshSlots()
-    throw error
-  }
-}
-
-/** Older bridges keep the signer's reason to themselves, so only the app list
- *  shows that a change took hold, and nothing says whether it was saved. */
-function noteUnexplained(npub: string, change: string, repeat: ListedApp | null = null): void {
-  device.storageNotice = {
-    npub,
-    message: `${change}, but the bridge did not say whether the signer saved that. Check the app list after the next restart.`,
-    repeat,
-  }
-}
-
-function disconnectRefused(reason: string): Error {
-  return new Error(reason
-    ? `The signer did not disconnect the app: ${plainReason(reason)}.`
-    : 'The signer did not disconnect the app.')
-}
-
-/** Update a client slot (label / kinds / auto-approve) over USB. Button-confirmed on device.
- *  False when it took hold but the signer could not fully save it. */
-export async function serialUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<boolean> {
-  const name = label ?? device.slots.find((s) => s.slot_index === slotIndex)?.label ?? `slot ${slotIndex}`
-  const generation = device.connectionGeneration
-  await ensureBridgeAuth()
-  assertSameConnection(generation)
-  const resp = await whileAwaitingHold(holdPrompt(updateCard(name)), () =>
-    sendSlotChange(generation, buildConnSlotUpdate(master, { slot_index: slotIndex, ...changes }), FrameType.CONNSLOT_UPDATE_RESP, HOLD_TIMEOUT_MS))
-  const npub = identityNpub(master)
-  const reply = new TextDecoder().decode(resp.payload).trim()
-  const saved = resp.type === FrameType.CONNSLOT_UPDATE_RESP
-  if (!saved && !noteUnsaved(reply, npub, `${name} has its new permissions`)) throw new Error(holdRefusal(resp.payload))
-  if (saved && reply !== NOT_FOUND) noteSaved(npub)
-  await refreshSlots()
-  assertSameConnection(generation)
-  notePairingBackupStale()
-  return saved
-}
-
-/** Fetch the bunker URI for a slot over USB (relays from the last wifi flash). */
-export async function serialGetUri(slotIndex: number, master = device.selectedSlot): Promise<string> {
-  const generation = device.connectionGeneration
-  await ensureBridgeAuth()
-  assertSameConnection(generation)
-  const resp = await sendSlotChange(generation, buildConnSlotUri(master, slotIndex, lastRelays()), FrameType.CONNSLOT_URI_RESP)
-  if (resp.type !== FrameType.CONNSLOT_URI_RESP) throw new Error('URI fetch failed')
-  return new TextDecoder().decode(resp.payload)
-}
-
-// --- Sapwood's own NIP-46 pairing (persona management over the cable) ---
-//
-// Registry personas are created/removed/renamed through the signer's NIP-46
-// extensions, carried over the same ENCRYPTED_REQUEST path the bridge pumps.
-// Sapwood pairs once per master as a normal client slot: create (bridge
-// auth), install the manager ceiling (button-confirmed on the device), then
-// NIP-46 connect with the slot secret. The pairing record lives in
-// localStorage next to the client key; a signer that has forgotten the slot
-// (factory reset, revoke) surfaces as a NACK and the pairing self-repairs.
-
-const NIP46_PAIRING_STORAGE = 'heartwood_nip46_usb_pairing'
-
-function pairingKey(masterHex: string): string {
-  return `${NIP46_PAIRING_STORAGE}:${masterHex}`
-}
-
-/** Hex pubkey of the selected master (persona rows share the owner's slot,
- *  so persona management always addresses the owning master). */
-function selectedMasterHex(): string {
-  const master = device.masters.find((m) => m.slot === device.selectedSlot && !m.persona)
-  if (!master) throw new Error('No identity selected')
-  const decoded = nip19.decode(master.npub)
-  if (decoded.type !== 'npub') throw new Error('Unexpected identity encoding')
-  return decoded.data
-}
-
-/** Mint the manager slot, reclaiming Sapwood's own abandoned pairings when the
- *  identity's connection slots (16, or the board's own `max_client_slots`) are full.
- *
- *  A manager slot bound to a client key this browser no longer holds (storage
- *  cleared, another machine, another profile) can never be used from here
- *  again: the slot secret is shown once at creation and redacted in every
- *  listing thereafter. Left alone they accumulate, and once the table fills,
- *  every persona action fails at the pairing step — including removing a
- *  persona to make room, which is the one action that should still work. */
-async function createManagerSlot(client: string, masterSlot: number): Promise<{ secret: string; slot_index: number }> {
-  try {
-    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
-  } catch (error) {
-    if (!(error instanceof SlotCreateError) || !error.full) throw error
-    // Confirm the table really is full before revoking anything: a bare NACK
-    // is ambiguous on older firmware, and a sweep is not the answer to some
-    // other refusal.
-    const slots = await serialFetchSlots(masterSlot)
-    // The signer's own `slots full` is final. A bare NACK is ambiguous, so the
-    // count settles it against the board's cap (16 unless it says otherwise).
-    const cap = device.maxClientSlots ?? DEFAULT_MAX_CLIENT_SLOTS
-    if (!/\bslots full\b/i.test(error.reason) && slots.length < cap) throw error
-    const stale = slots.filter(
-      (slot) => slot.label === MANAGER_SLOT_LABEL && slot.current_pubkey !== client,
-    )
-    if (stale.length === 0) {
-      throw new Error(
-        `This identity has no free connection slot (${slotsFullText(device.maxClientSlots)}), and Sapwood needs one to manage personas. Revoke an app under Apps and try again.`,
-      )
-    }
-    for (const slot of stale) {
-      try { await serialRevokeClient(slot.slot_index, masterSlot) } catch { /* best effort */ }
-    }
-    return await serialCreateClient(MANAGER_SLOT_LABEL, masterSlot)
-  }
-}
-
-/** Ensure the Sapwood manager pairing exists for the selected master; returns
- *  the master's hex pubkey. One button press on the device the first time. */
-export async function ensureSapwoodPairing(): Promise<string> {
-  const masterHex = selectedMasterHex()
-  const master = device.selectedSlot
-  // The encrypted request path (0x10) needs the per-boot bridge session even
-  // when the pairing itself already exists — without this, the first persona
-  // action after reopening Sapwood (or rebooting the signer) is refused.
-  await ensureBridgeAuth()
-  const client = nip46UsbClientPubkeyHex()
-  const stored = localStorage.getItem(pairingKey(masterHex))
-  if (stored) {
-    try {
-      const record = JSON.parse(stored) as { client?: string }
-      if (record.client === client) return masterHex
-    } catch { /* fall through to adoption, then a fresh pairing */ }
-  }
-  // A lost localStorage record does not un-pair the device: the signer still
-  // holds a slot bound to this browser's client key, and the binding is by
-  // pubkey, not by the (once-only) secret. Adopt it rather than minting a
-  // second slot — an identity holds a limited number, and a full table is exactly
-  // what turns "remove this persona" into a create failure.
-  const existing = (await serialFetchSlots(master)).find(
-    (slot) => slot.current_pubkey === client,
-  )
-  if (existing) {
-    if (!MANAGER_METHODS.every((method) => existing.allowed_methods.includes(method))) {
-      await serialUpdateClient(existing.slot_index, managerClientPolicy(), existing.label, master)
-    }
-    localStorage.setItem(
-      pairingKey(masterHex),
-      JSON.stringify({ slotIndex: existing.slot_index, client }),
-    )
-    return masterHex
-  }
-  const created = await createManagerSlot(client, master)
-  try {
-    const saved = await serialUpdateClient(created.slot_index, managerClientPolicy(), MANAGER_SLOT_LABEL, master)
-    if (!saved) throw new Error('The signer could not save the permissions of Sapwood’s own connection, so it was not kept.')
-    await nip46UsbConnect(masterHex, created.secret)
-  } catch (error) {
-    // Leave no half pairing behind: a slot without its ceiling (or without a
-    // bound client) is dead weight the operator would have to clean up.
-    try { await serialRevokeClient(created.slot_index, master) } catch { /* best effort */ }
-    throw error
-  }
-  localStorage.setItem(
-    pairingKey(masterHex),
-    JSON.stringify({ slotIndex: created.slot_index, client }),
-  )
-  return masterHex
-}
-
-/** Run a persona-management call under the manager pairing, rebuilding the
- *  pairing once if the signer no longer honours it.
- *
- *  The localStorage record is a cache of what the DEVICE holds, and the device
- *  can drop its side without telling us: a revoked slot, a factory reset, a
- *  restored backup, or another browser reclaiming the slot out of a full table.
- *  All of those surface as one NACK, and without this the operator is stuck
- *  with "Sapwood is not paired" and no way back short of clearing site data. */
-async function withSapwoodPairing<T>(run: (masterHex: string) => Promise<T>): Promise<T> {
-  const masterHex = await ensureSapwoodPairing()
-  try {
-    return await run(masterHex)
-  } catch (error) {
-    if (!isUnpairedError(error)) throw error
-    localStorage.removeItem(pairingKey(masterHex))
-    await ensureSapwoodPairing()
-    return run(masterHex)
-  }
-}
-
-/** Decode a persona npub to hex, rejecting anything that is not an npub. */
-function personaHex(personaNpub: string): string {
-  const decoded = nip19.decode(personaNpub)
-  if (decoded.type !== 'npub') throw new Error('Unexpected persona encoding')
-  return decoded.data
-}
-
-/** Create a registry persona on the signer (derive-by-name, reserved
- *  `nostr:persona:` namespace, C2). Refreshes the identity list so the new
- *  persona row appears with its own bunker addressability. */
-export async function serialDerivePersona(name: string, index = 0): Promise<DerivedPersona> {
-  const persona = await withSapwoodPairing((masterHex) =>
-    nip46UsbDerivePersona(masterHex, name, index),
-  )
-  await refreshMasters()
-  return persona
-}
-
-/** Remove a registry persona. Registry-only: the derivation tree is
- *  untouched, so re-deriving the same name reproduces the identity. */
-export async function serialRemovePersona(personaNpub: string): Promise<void> {
-  const hex = personaHex(personaNpub)
-  await withSapwoodPairing((masterHex) => nip46UsbRemovePersona(masterHex, hex))
-  await refreshMasters()
-}
-
-/** Rename a registry persona's display label (empty clears it). */
-export async function serialRenamePersona(personaNpub: string, name: string): Promise<void> {
-  const hex = personaHex(personaNpub)
-  await withSapwoodPairing((masterHex) => nip46UsbRenamePersona(masterHex, hex, name))
-  await refreshMasters()
-}
-
-/** Widen a pre-recovery manager pairing to the current ceiling in place.
- *  Pairings created before the recovery wizard lack nip44_decrypt; the update
- *  is one button-confirmed CONNSLOT_UPDATE rather than a re-pair. A missing
- *  slot is left to the NACK self-repair path in the request itself. */
-async function ensureManagerCeiling(masterHex: string): Promise<void> {
-  const stored = localStorage.getItem(pairingKey(masterHex))
-  if (!stored) return
-  let slotIndex: number | undefined
-  try { slotIndex = (JSON.parse(stored) as { slotIndex?: number }).slotIndex } catch { return }
-  if (typeof slotIndex !== 'number') return
-  const master = device.selectedSlot
-  await refreshSlots()
-  if (device.selectedSlot !== master) return // the list is another identity's
-  const slot = device.slots.find((s) => s.slot_index === slotIndex)
-  if (!slot) return
-  if (MANAGER_METHODS.every((method) => slot.allowed_methods.includes(method))) return
-  await serialUpdateClient(slotIndex, managerClientPolicy())
-}
-
-/** Decrypt a NIP-44 ciphertext on the signer as `targetHex`, an identity it
- *  serves, with `peerHex` as the conversation partner. The recovery wizard
- *  uses this on the enrolment manifest (target = peer = the natural-person
- *  key); the plaintext crosses the cable, the key never does. */
-export async function serialDeviceDecrypt(
-  targetHex: string,
-  peerHex: string,
-  ciphertext: string,
-): Promise<string> {
-  return withSapwoodPairing(async (masterHex) => {
-    await ensureManagerCeiling(masterHex)
-    return nip46UsbDecrypt(targetHex, peerHex, ciphertext)
-  })
-}
-
-// --- Mode-dispatching client management (serial OR relay) ---
-// One Clients view drives both transports; the ESP32 supports the same set over
-// USB (CONNSLOT_*) and over relays (kind 24134). The one asymmetry: signing
-// approval is a software op over relays (operator authority) but a physical
-// button press over USB — so `mgmtCanApproveSigning` is relay-only.
-
-export function mgmtCanApproveSigning(): boolean {
-  return device.mode === 'relay'
-}
-
-export async function mgmtCreateClient(
-  label: string,
-  policy: ExactClientPolicy,
-  identityHex?: string,
-): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }> {
-  let res: { bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number; secret_fingerprint?: string }
-  assertLabelFits(label)
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  if (device.mode === 'relay') {
-    res = await relayCreateClient(label, policy, identityHex)
-  } else if (device.mode === 'serial') {
-    res = await serialCreateClient(label, master)
-    assertSameConnection(generation)
-    try {
-      // USB remains legacy TOFU: install the non-signing ceiling and kinds now;
-      // the first sign_event still needs the device button.
-      // A persona is recorded on the slot under the same hold, as the relay
-      // path does, or nothing could later say which one the app uses.
-      const saved = await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
-      // After a restart the app would be back on the signer's wider defaults.
-      if (!saved) throw new Error('The signer could not save this app’s permissions, so the app was not connected.')
-    } catch (error) {
-      // A refused hold can only be rolled back on the original signer.
-      assertSameConnection(generation)
-      try { await serialRevokeClient(res.slot_index, master) } catch { /* leave no visible credential */ }
-      throw error
-    }
-    // Persona-addressed pairing over the cable (D2): the slot is
-    // endpoint-agnostic, so re-address the link locally — works on any
-    // firmware, exactly the hand-built URI the CP2 bench proved.
-    if (identityHex && res.bunker_uri) {
-      res = { ...res, bunker_uri: bunkerUriWithEndpoint(res.bunker_uri, identityHex) }
-    }
-  }
-  else throw new Error('not connected')
-  assertSameConnection(generation)
-  if (device.selectedSlot !== master) {
-    throw new Error('The identity changed while the connection was being created. Check the original identity’s app list.')
-  }
-  // USB can use its same-session cache as a compatibility fallback. Relay URI
-  // reissue must always round-trip with a current credential fingerprint; never
-  // cache a bearer URI under a compactable numeric slot index.
-  if (device.mode === 'serial' && res.bunker_uri && res.slot_index >= 0) {
-    device.slotUris[res.slot_index] = res.bunker_uri
-  }
-  return res
-}
-
-/**
- * Pair a nostrconnect app: bind a slot to the app's pubkey and have the signer
- * publish the connect ACK on the relay the app listens on. Relay-only — the
- * signer must be online to publish. When the app's relay is not one the signer
- * already serves, pass it as `relay` and the signer dials and keeps it as a
- * pinned session (capacity permitting; it answers `relay_capacity` when full).
- * The device has no clock, so we hand it our current time for the ACK's created_at.
- */
-export async function mgmtNostrconnect(params: {
-  clientPubkey: string
-  secret: string
-  label: string
-  policy: ExactClientPolicy
-  /** The app's relay, when it is not already in the signer's relay set. */
-  relay?: string
-  /** Persona endpoint (D2). Device-side only: the connect ACK must be
-   *  AUTHORED by the persona, which no local rewrite can do — so this
-   *  requires `pairing_identity_v1` firmware. */
-  identityHex?: string
-}): Promise<{ slot_index: number; joined_relay: boolean }> {
-  if (device.mode !== 'relay' || !relayTransport) {
-    throw new Error('Pairing a nostrconnect app needs the signer connected over WiFi, so it can publish the connect reply. Connect over WiFi and try again.')
-  }
-  if (params.identityHex && !(await relayCapabilities()).includes('pairing_identity_v1')) {
-    throw new Error('This signer firmware cannot pair an app to a persona yet. Update the signer, or pair without choosing a persona.')
-  }
-  let res: Record<string, unknown>
-  try {
-    res = await relayTransport.request('nostrconnect_v2', {
-      client_pubkey: params.clientPubkey,
-      secret: params.secret,
-      created_at: Math.floor(Date.now() / 1000),
-      // The app names itself; the signer refuses a label over 64 bytes.
-      label: clampLabel(params.label),
-      policy: params.policy,
-      ...(params.relay ? { relay: params.relay } : {}),
-      ...(params.identityHex ? { identity: params.identityHex } : {}),
-    }, MGMT_DIAL_TIMEOUT_MS, relayMgmtTarget())
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (/unknown method.*nostrconnect_v2/i.test(message)) {
-      throw new Error('This signer firmware is too old to pair this app with exact permissions. Update the signer over USB, then try again.')
-    }
-    return rethrowAfterManagementConflict(error)
-  }
-  const slotIndex = Number(res.slot_index ?? -1)
-  const fingerprint = typeof res.secret_fingerprint === 'string'
-    ? res.secret_fingerprint.toLowerCase()
-    : ''
-  const validSlot = Number.isSafeInteger(slotIndex) && slotIndex >= 0 && slotIndex <= 255
-  const validFingerprint = SLOT_FINGERPRINT_RE.test(fingerprint)
-  // A persona pairing must be confirmed as addressed to that persona — the
-  // firmware echoes the endpoint as `identity`. Fail closed like the policy.
-  const identityConfirmed = !params.identityHex
-    || String(res.identity ?? '').toLowerCase() === params.identityHex
-  if (Number(res.policy_version) !== 2 || !policiesEqual(params.policy, res) || !validSlot || !validFingerprint || !identityConfirmed) {
-    if (validSlot && validFingerprint) {
-      try {
-        await relayTransport.request('revoke_client', {
-          slot_index: slotIndex,
-          expected_secret_fingerprint: fingerprint,
-        }, MGMT_WRITE_TIMEOUT_MS)
-      }
-      catch { /* fail closed in the UI even if cleanup cannot be confirmed */ }
-    }
-    await relayRefreshAfterChange()
-    throw new Error('The signer did not confirm the app’s exact requested permissions and slot credential, so pairing was revoked.')
-  }
-  await relayRefreshAfterChange()
-  notePairingBackupStale()
-  return {
-    slot_index: slotIndex,
-    joined_relay: Boolean(res.joined_relay ?? false),
-  }
-}
-
-/**
- * Re-fetch a slot's bunker link. Over USB/HTTP the signer or bridge re-issues it
- * directly. Over WiFi, always ask firmware with a current credential
- * fingerprint; a numeric slot index can be compacted/reused by another phone.
- * A slot URI is reusable and the signer remembers multiple client keys for it.
- */
-export async function mgmtClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
-  const slot = device.slots.find((s) => s.slot_index === slotIndex)
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const uri = await reissueClientUri(slotIndex, expectedFingerprint)
-  // The link carries the old identity's app secret. Naming the identity now
-  // selected would pair the two, so a link overtaken by a switch is discarded.
-  if (device.connectionGeneration !== generation || device.selectedSlot !== master) {
-    throw new Error('The identity changed while the link was being fetched, so the link was discarded. Try again.')
-  }
-  // The signer reissues every link addressed to the main identity. Name the
-  // app's own identity instead, or it would reconnect as the wrong one.
-  const identity = slot && linkIdentity(appIdentity(slot, device.masters, device.selectedSlot))
-  return identity && /^bunker:\/\/[0-9a-f]{64}\?/i.test(uri) ? bunkerUriWithEndpoint(uri, identity.hex) : uri
-}
-
-async function reissueClientUri(slotIndex: number, expectedFingerprint?: string): Promise<string> {
-  // The signer's refusal is kept so that, with no cached copy to fall back on,
-  // the owner sees why (a different USB pairing, say) instead of a generic
-  // "could not fetch" that sends them off to create a connection that would
-  // be refused the same way.
-  let refusal: unknown = null
-  try {
-    if (device.mode === 'serial') return await serialGetUri(slotIndex)
-    if (device.mode === 'http') return await httpTransport.getSlotUri(device.selectedSlot, slotIndex)
-  } catch (error) { refusal = error }
-  if (device.mode === 'relay' && relayTransport) {
-    const fingerprint = requireExpectedSlotFingerprint(slotIndex, expectedFingerprint)
-    let res: Record<string, unknown>
-    try {
-      res = await relayTransport.request('client_uri', {
-        slot_index: slotIndex,
-        expected_secret_fingerprint: fingerprint,
-      }, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
-    } catch (error) {
-      return rethrowAfterManagementConflict(error)
-    }
-    if (Number(res.slot_index) !== slotIndex
-      || typeof res.secret_fingerprint !== 'string'
-      || res.secret_fingerprint.toLowerCase() !== fingerprint) {
-      await relayRefreshAfterChange()
-      throw new Error('The signer did not reissue the expected app credential; the link was not shown.')
-    }
-    const uri = String(res.bunker_uri ?? '')
-    if (uri) {
-      return uri
-    }
-  }
-  const cached = device.slotUris[slotIndex]
-  if (cached) return cached
-  if (refusal instanceof Error && refusal.message) throw refusal
-  throw new Error('Could not fetch this connection link from the signer. Refresh the signer or create a fresh connection.')
-}
-
-/** Disconnect an app: the one in that slot of the identity on screen, unless
- *  told which. False when it is off but the signer could not fully save that;
- *  `device.storageNotice` then says what a restart means. */
-export async function mgmtRevokeClient(
-  slotIndex: number, expectedFingerprint?: string, master = device.selectedSlot, app = listedApp(slotIndex, master),
-): Promise<boolean> {
-  if (device.mode === 'relay') return relayRevokeClient(slotIndex, expectedFingerprint, master, app)
-  if (device.mode === 'serial') return serialRevokeClient(slotIndex, master, app)
-  if (device.mode === 'http') return httpRevokeClient(slotIndex, master, app)
-  throw new Error('not connected')
-}
-
-/** The identities whose apps are all being disconnected, by npub. */
-let revokingAll = $state<string[]>([])
-
-/** Whether the identity on screen is one of them. */
-export function isRevokingAll(): boolean {
-  return revokingAll.includes(identityNpub(device.selectedSlot))
-}
-
-/** Disconnect every app of the identity on screen, and say how that went. The
- *  owner may close the page or choose another identity before it is done, so
- *  every disconnect names the identity and app it began with, and a run that
- *  has to stop is also kept in `device.revokeAllStopped`. */
-export async function mgmtRevokeAll(): Promise<string> {
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const npub = identityNpub(master)
-  const identities = device.masters.filter((m) => !m.persona)
-  const identity = identities.length > 1 ? identities.find((m) => m.slot === master) : undefined
-  const from = identity ? ` from ${identityName(identity) || `slot ${master}`}` : ''
-  // Highest slot first, so indices stay stable as the list shrinks.
-  const apps = device.slots.map((s) => listedApp(s.slot_index)).sort((a, b) => b.slotIndex - a.slotIndex)
-  if (apps.length === 0) return 'No apps are connected.'
-  let done = 0
-  let saved = true
-  let stopped = ''
-  if (device.revokeAllStopped?.npub === npub) device.revokeAllStopped = null
-  revokingAll = [...revokingAll, npub]
-  try {
-    // Only the Pi's bridge has a bulk clear; the others refuse it unsent.
-    if (device.mode === 'http' && (await httpTransport.clearClients(master)).type === FrameType.ACK) {
-      done = apps.length
-    } else {
-      for (const app of apps) {
-        assertSameConnection(generation)
-        if (identityNpub(master) !== npub) throw new Error('The signer’s identities changed. Check the app list before trying again.')
-        saved = await mgmtRevokeClient(app.slotIndex, app.fingerprint, master, app)
-        done++
-        // The signer may need a restart, or some room, before another change.
-        if (!saved) { stopped = 'The signer could not save everything.'; break }
-      }
-    }
-  } catch (e) {
-    stopped = e instanceof Error ? e.message : 'failed'
-  } finally {
-    revokingAll = revokingAll.filter((n) => n !== npub)
-  }
-  const count = (n: number) => `${n} app${n === 1 ? '' : 's'}`
-  if (done === apps.length) return `Disconnected ${count(done)}${saved ? '' : ', but the signer could not save everything'}.`
-  const message = `Disconnected ${done} of ${count(apps.length)}${from}, then stopped: ${stopped}`
-  device.revokeAllStopped = { npub, message }
-  return message
-}
-
-export async function mgmtUpdateClient(slotIndex: number, changes: ClientUpdate, expectedFingerprint?: string): Promise<boolean> {
-  if (typeof changes.label === 'string') assertLabelFits(changes.label)
-  if (device.mode === 'relay') return relayUpdateClient(slotIndex, changes, expectedFingerprint)
-  if (device.mode === 'serial') return serialUpdateClient(slotIndex, changes)
-  if (device.mode === 'http') return httpUpdateClient(slotIndex, changes)
-  throw new Error('not connected')
-}
-
-/**
- * Turn away approval on or off for one app, then read the signer back and
- * fail unless the flag really moved. Over USB the change is a button-confirmed
- * CONNSLOT_UPDATE; over WiFi it is the operator's update_client. Firmware
- * before the away-approval switch ignores `escalate` on an older pairing over
- * WiFi, so the read-back is what tells the owner the truth.
- */
-export async function mgmtSetAwayApproval(slotIndex: number, on: boolean, expectedFingerprint?: string): Promise<void> {
-  // Slots are numbered per identity, and the owner may choose another meanwhile.
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const transport = relayTransport
-  const target = relayMgmtTarget()
-  await mgmtUpdateClient(slotIndex, { escalate: on }, expectedFingerprint)
-  assertSameConnection(generation)
-  const slots = device.mode === 'serial' ? await serialFetchSlots(master)
-    : device.selectedSlot === master || !transport ? device.slots
-    : await listRelayClients(transport, target, () => device.connectionGeneration === generation)
-  const slot = slots.find((s) => s.slot_index === slotIndex)
-  if (!slot || Boolean(slot.escalate) !== on) throw new Error(awayApprovalNotApplied(on, device.mode))
-}
-
-/** Withdraw consent without changing the pairing's capabilities or credential. */
-export async function mgmtWithdrawConsent(snapshot: ConnectSlot, client?: string, identity?: string): Promise<void> {
-  const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const mode = device.mode
-  const current = relayTransport
-  const fingerprint = snapshot.secret_fingerprint
-  const npub = identityNpub(master)
-  const contextCurrent = () => device.connected && device.connectionGeneration === generation
-    && device.selectedSlot === master && device.mode === mode && relayTransport === current
-  if (!contextCurrent() || (mode !== 'serial' && mode !== 'relay')) throw new Error('Connect with management access')
-  if (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || !Array.isArray(snapshot.client_approvals)) {
-    throw new Error('Refresh the signer to read per-device consent')
-  }
-  if (client !== undefined && (!/^[0-9a-f]{64}$/.test(client) || !snapshot.client_approvals.some(c => c.client_pubkey === client))) {
-    throw new Error('Device credential changed; refresh the signer')
-  }
-  if (identity !== undefined && !/^(?:[0-9a-f]{16}|[0-9a-f]{64})$/.test(identity)) throw new Error('Invalid persona')
-  const params = {
-    slot_index: snapshot.slot_index, expected_secret_fingerprint: fingerprint,
-    ...(client === undefined ? {} : { client_pubkey: client }),
-    ...(identity === undefined ? {} : { identity }),
-  }
-  if (mode === 'relay') {
-    if (!current || !(await relayCapabilities()).includes('per_client_identity_consent_v1')) {
-      throw new Error('This signer does not support per-device consent management')
-    }
-    if (!contextCurrent()) throw new Error('Connection changed before withdrawal')
-    try {
-      await current.request(identity === undefined ? 'clear_client_identities' : 'revoke_client_identity', params, MGMT_WRITE_TIMEOUT_MS, relayMgmtTarget())
-      noteSaved(npub)
-    } catch (error) {
-      if (!noteUnsaved(error, npub, 'The consent is withdrawn')) throw error
-    }
-  } else {
-    await ensureBridgeAuth()
-    if (!contextCurrent()) throw new Error('Connection changed before withdrawal')
-    const response = await serialTransport.sendAndReceive(buildConnSlotUpdate(master, {
-      slot_index: snapshot.slot_index, expected_secret_fingerprint: fingerprint,
-      withdraw_consent_v1: { ...(client === undefined ? {} : { client_pubkey: client }), ...(identity === undefined ? {} : { identity }) },
-    }), [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK], SERIAL_RTT_MS)
-    const reply = new TextDecoder().decode(response.payload)
-    if (response.type === FrameType.CONNSLOT_UPDATE_RESP && reply === 'consent_withdrawn_v1') noteSaved(npub)
-    else if (response.type !== FrameType.NACK || !noteUnsaved(reply, npub, 'The consent is withdrawn')) {
-      throw new Error('The signer did not confirm consent withdrawal; refresh before retrying')
-    }
-  }
-  if (!contextCurrent()) throw new Error('Withdrawal sent; connection changed before verification. Refresh the signer.')
-  if (mode === 'serial') await serialFetchSlots(master)
-  else await relayRefreshAfterChange()
-  if (!contextCurrent()) throw new Error('Withdrawal sent; reconnect to check the signer')
-  notePairingBackupStale()
-}
-
-// --- Additive preset permission upgrade adapter --------------------------
-let mgmtPresetWriteInFlight = false
-
-export async function mgmtApplyPresetPermissions(review: PresetPermissionReview): Promise<void> {
-  const preset = review.preset
-  const what = `${preset.label} permission update`
-  if (mgmtPresetWriteInFlight) throw new Error(`${what} already in flight`)
-  mgmtPresetWriteInFlight = true
-  try {
-    if (!device.connected || device.mode !== review.mode || device.selectedSlot !== review.masterSlot || device.connectionGeneration !== review.connectionGeneration) {
-      throw new Error('Connection context changed since review was opened')
-    }
-    permissionChanges(review.slot, preset) // Reject malformed review arrays before snapshot normalisation.
-    const source = review.slot
-    const snapshot: ConnectSlot = {
-      slot_index: source.slot_index,
-      label: source.label,
-      secret: '',
-      current_pubkey: source.current_pubkey,
-      authorized_pubkeys: Array.isArray(source.authorized_pubkeys) ? [...source.authorized_pubkeys] : [],
-      allowed_methods: Array.isArray(source.allowed_methods) ? [...source.allowed_methods] : [],
-      allowed_kinds: Array.isArray(source.allowed_kinds) ? [...source.allowed_kinds] : [],
-      auto_approve: source.auto_approve,
-      signing_approved: source.signing_approved,
-      strict_permissions: source.strict_permissions ?? false,
-      secret_fingerprint: source.secret_fingerprint,
-      ids: source.ids ?? '',
-      wb: source.wb ?? false,
-      client_approvals: parseClientApprovals(source.client_approvals),
-      approved_identities: Array.isArray(source.approved_identities) ? [...source.approved_identities] : [],
-      bound_identity: source.bound_identity ?? null,
-      escalate: Boolean(source.escalate),
-      petition_on_deny: Boolean(source.petition_on_deny),
-      audit_child_wrap: Boolean(source.audit_child_wrap),
-      guardian_notice_wrap: Boolean(source.guardian_notice_wrap),
-    }
-
-    const blocked = upgradeBlockedReason(snapshot, preset)
-    if (blocked !== null) throw new Error(blocked)
-
-    const ctx = {
-      connected: device.connected,
-      mode: device.mode,
-      selectedSlot: device.selectedSlot,
-      generation: device.connectionGeneration,
-      transport: relayTransport,
-      target: relayMgmtTarget(),
-    }
-
-    const assertContext = () => {
-      if (
-        device.connected !== ctx.connected ||
-        device.mode !== ctx.mode ||
-        device.selectedSlot !== ctx.selectedSlot ||
-        device.connectionGeneration !== ctx.generation ||
-        relayTransport !== ctx.transport ||
-        relayMgmtTarget() !== ctx.target
-      ) {
-        throw new Error(`Connection context changed during ${what}`)
-      }
-    }
-
-    const is64Hex = (value: string): boolean => /^[0-9a-f]{64}$/i.test(value)
-
-    const requireExpectedSlotFingerprint = (slotIndex: number, fingerprint: string | undefined): string => {
-      if (typeof fingerprint !== 'string' || !is64Hex(fingerprint)) {
-        throw new Error(`Slot ${slotIndex} secret_fingerprint is required and must be 64 hex for relay update`)
-      }
-      return fingerprint
-    }
-
-    const parseSlotEntry = (entry: unknown, mode: 'serial' | 'relay'): ConnectSlot => {
-      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-        throw new Error('Malformed slot entry')
-      }
-      const rec = entry as Record<string, unknown>
-
-      const slot_index = rec.slot_index
-      if (typeof slot_index !== 'number' || !Number.isInteger(slot_index) || slot_index < 0) {
-        throw new Error('Malformed slot_index')
-      }
-
-      const label = rec.label
-      if (typeof label !== 'string') throw new Error('Malformed slot label')
-
-      const rawMethods = rec.allowed_methods
-      if (!Array.isArray(rawMethods)) throw new Error('Malformed allowed_methods')
-      const allowed_methods: string[] = []
-      for (const m of rawMethods) {
-        if (typeof m !== 'string') throw new Error('Malformed allowed_methods')
-        allowed_methods.push(m)
-      }
-
-      const rawKinds = rec.allowed_kinds
-      if (!Array.isArray(rawKinds)) throw new Error('Malformed allowed_kinds')
-      const allowed_kinds: number[] = []
-      for (const k of rawKinds) {
-        if (typeof k !== 'number' || !Number.isSafeInteger(k) || k < 0) {
-          throw new Error('Malformed allowed_kinds')
-        }
-        allowed_kinds.push(k)
-      }
-
-      const auto_approve = rec.auto_approve
-      if (typeof auto_approve !== 'boolean') throw new Error('Malformed auto_approve')
-      const signing_approved = rec.signing_approved
-      if (typeof signing_approved !== 'boolean') throw new Error('Malformed signing_approved')
-
-      const current_pubkey = rec.current_pubkey === undefined ? null : rec.current_pubkey
-      if (current_pubkey !== null && typeof current_pubkey !== 'string') throw new Error('Malformed current_pubkey')
-
-      const rawPubkeys = rec.authorized_pubkeys === undefined ? [] : rec.authorized_pubkeys
-      if (!Array.isArray(rawPubkeys)) throw new Error('Malformed authorized_pubkeys')
-      const authorized_pubkeys: string[] = []
-      for (const k of rawPubkeys) {
-        if (typeof k !== 'string') throw new Error('Malformed authorized_pubkeys')
-        authorized_pubkeys.push(k)
-      }
-
-      const rawIdentities = rec.approved_identities === undefined ? [] : rec.approved_identities
-      if (!Array.isArray(rawIdentities)) throw new Error('Malformed approved_identities')
-      const approved_identities: string[] = []
-      for (const i of rawIdentities) {
-        if (typeof i !== 'string') throw new Error('Malformed approved_identities')
-        approved_identities.push(i)
-      }
-
-      const strict_permissions = rec.strict_permissions === undefined ? false : rec.strict_permissions
-      if (typeof strict_permissions !== 'boolean') throw new Error('Malformed strict_permissions')
-
-      const bound_identity = rec.bound_identity === undefined || rec.bound_identity === null ? null : rec.bound_identity
-      if (bound_identity !== null && (typeof bound_identity !== 'string' || !is64Hex(bound_identity))) {
-        throw new Error('Malformed bound_identity')
-      }
-
-      const escalate = rec.escalate === undefined ? false : rec.escalate
-      if (typeof escalate !== 'boolean') throw new Error('Malformed escalate')
-      const petition_on_deny = rec.petition_on_deny === undefined ? false : rec.petition_on_deny
-      if (typeof petition_on_deny !== 'boolean') throw new Error('Malformed petition_on_deny')
-      const audit_child_wrap = rec.audit_child_wrap === undefined ? false : rec.audit_child_wrap
-      if (typeof audit_child_wrap !== 'boolean') throw new Error('Malformed audit_child_wrap')
-      const guardian_notice_wrap = rec.guardian_notice_wrap === undefined ? false : rec.guardian_notice_wrap
-      if (typeof guardian_notice_wrap !== 'boolean') throw new Error('Malformed guardian_notice_wrap')
-
-      const ids = rec.ids === undefined ? '' : rec.ids
-      if (typeof ids !== 'string') throw new Error('Malformed ids')
-      const wb = rec.wb === undefined ? false : rec.wb
-      if (typeof wb !== 'boolean') throw new Error('Malformed wb')
-
-      let secret_fingerprint: string | undefined
-      const rawFingerprint = rec.secret_fingerprint
-      if (mode === 'relay') {
-        if (typeof rawFingerprint !== 'string' || !is64Hex(rawFingerprint)) {
-          throw new Error('Relay slot missing valid secret_fingerprint')
-        }
-        secret_fingerprint = rawFingerprint
-      } else if (rawFingerprint !== undefined) {
-        if (typeof rawFingerprint !== 'string' || !is64Hex(rawFingerprint)) {
-          throw new Error('Malformed secret_fingerprint')
-        }
-        secret_fingerprint = rawFingerprint
-      } else {
-        secret_fingerprint = snapshot.secret_fingerprint
-      }
-
-      return {
-        slot_index,
-        label,
-        secret: typeof rec.secret === 'string' ? rec.secret : '',
-        current_pubkey,
-        authorized_pubkeys,
-        allowed_methods,
-        allowed_kinds,
-        auto_approve,
-        signing_approved,
-        strict_permissions,
-        secret_fingerprint,
-        ids,
-        wb,
-        approved_identities,
-        client_approvals: parseClientApprovals(rec.client_approvals),
-        bound_identity,
-        escalate,
-        petition_on_deny,
-        audit_child_wrap,
-        guardian_notice_wrap,
-      }
-    }
-
-    const parseSlotList = (value: unknown, mode: 'serial' | 'relay'): ConnectSlot[] => {
-      if (!Array.isArray(value)) throw new Error('Slot list must be an array')
-      return value.map((entry) => parseSlotEntry(entry, mode))
-    }
-
-    const readSlots = async (): Promise<ConnectSlot[]> => {
-      assertContext()
-      if (ctx.mode === 'serial') {
-        await ensureBridgeAuth()
-        assertContext()
-        const root = await serialListSlots(ctx.selectedSlot)
-        assertContext()
-        return parseSlotList(root, 'serial')
-      } else if (ctx.mode === 'relay') {
-        const transport = ctx.transport
-        if (!transport) throw new Error('Relay transport missing')
-        if ((await relayCapabilities()).includes(LIST_CLIENTS_PAGED_CAPABILITY)) {
-          assertContext()
-          const clients = await walkSlotPages(async (from) => {
-            const page = await transport.request('list_clients', { from }, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
-            assertContext()
-            return relayPage(page)
-          }, relayLimitForWalk())
-          return parseSlotList(clients, 'relay')
-        }
-        const raw = await transport.request('list_clients', {}, RELAY_STATUS_TIMEOUT_MS, ctx.target).catch(failRelayList)
-        assertContext()
-        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-          throw new Error('Malformed list_clients response')
-        }
-        const clients = (raw as Record<string, unknown>).clients
-        return parseSlotList(clients, 'relay')
-      } else {
-        throw new Error(`${what} requires serial or relay connection`)
-      }
-    }
-
-    const freshBefore = await readSlots()
-    assertContext()
-    const index = freshBefore.findIndex((s) => s.slot_index === snapshot.slot_index)
-    if (index === -1) throw new Error('Reviewed slot no longer exists')
-    const before = freshBefore[index]
-    if (!permissionSlotUnchanged(snapshot, before)) {
-      throw new Error('Slot changed since review was opened')
-    }
-
-    const changes = permissionChanges(snapshot, preset)
-
-    const relayUpdateParams =
-      ctx.mode === 'relay'
-        ? {
-            slot_index: snapshot.slot_index,
-            expected_secret_fingerprint: requireExpectedSlotFingerprint(snapshot.slot_index, snapshot.secret_fingerprint),
-            ...changes,
-          }
-        : undefined
-
-    let refused: Error | null = null
-    try {
-      if (ctx.mode === 'serial') {
-        const resp = await whileAwaitingHold(holdPrompt(updateCard(snapshot.label)), () => serialTransport.sendAndReceive(
-          buildConnSlotUpdate(ctx.selectedSlot, { slot_index: snapshot.slot_index, ...changes }),
-          [FrameType.CONNSLOT_UPDATE_RESP, FrameType.NACK],
-          HOLD_TIMEOUT_MS,
-        ))
-        assertContext()
-        if (resp.type === FrameType.NACK) {
-          refused = new Error(`${what}: ${holdRefusal(resp.payload)}`)
-          throw refused
-        }
-      } else if (ctx.mode === 'relay') {
-        const transport = ctx.transport
-        if (!transport) throw new Error('Relay transport missing')
-        if (!relayUpdateParams) throw new Error('Missing relay update params')
-        await transport.request('update_client', relayUpdateParams, MGMT_WRITE_TIMEOUT_MS, ctx.target)
-        assertContext()
-      } else {
-        throw new Error(`${what} requires serial or relay connection`)
-      }
-    } catch (err) {
-      if (refused) throw refused
-      throw new Error(`${what} may have applied; refresh review before retrying`)
-    }
-
-    try {
-      notePairingBackupStale()
-      // Fresh read guard is NOT atomic remote policy CAS; a concurrent remote change between read and write may remain undetected.
-      const freshAfter = await readSlots()
-      const afterIndex = freshAfter.findIndex((s) => s.slot_index === snapshot.slot_index)
-      if (afterIndex === -1) throw new Error('Slot missing after update')
-      const after = freshAfter[afterIndex]
-      const expectedAfter: ConnectSlot = { ...snapshot, ...changes }
-      if (!permissionSlotUnchanged(expectedAfter, after)) {
-        throw new Error('Slot mismatch after update')
-      }
-      assertContext()
-      device.slots = freshAfter
-    } catch (err) {
-      throw new Error(`${what} may have applied; refresh review before retrying`)
-    }
-  } finally {
-    mgmtPresetWriteInFlight = false
-  }
-}
-
-export async function mgmtApproveSigning(slotIndex: number, expectedFingerprint?: string): Promise<void> {
-  if (device.mode === 'relay') return relayApproveSigning(slotIndex, expectedFingerprint)
-  throw new Error('Over USB, approve signing with a physical PRG press on the next sign.')
 }
 
 export async function bridgeRestart() {
