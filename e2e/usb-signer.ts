@@ -91,6 +91,8 @@ export class UsbSigner {
           version: 1, configured: true, revision: 3, mode: 'wifi', ssid: 'HOMENET', relays: ['wss://relay.example'],
           password_set: true, op_mgmt: 'd'.repeat(64), recovery_ok: true, trial: null,
         })]
+      case FrameType.PHONE_UNLOCK_CMD:
+        return [FrameType.PHONE_UNLOCK_RESP, bytes({ phones: [], max: 4, announce_operator: true })]
       case FrameType.DISPLAY_FLIP:
         return [FrameType.DISPLAY_FLIP_RESP, new Uint8Array([0])]
     }
