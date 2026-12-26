@@ -612,6 +612,7 @@
 
   .connect-buttons {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.75rem;
     margin-top: 0;
   }

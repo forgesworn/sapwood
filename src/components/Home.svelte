@@ -884,7 +884,9 @@
     .footer-link { padding: 0.6rem 0; }
   }
 
-  @media (max-width: 640px) {
+  /* Below desktop width there is no room for an app's details beside its
+     buttons, so the buttons take a line of their own. */
+  @media (max-width: 1023px) {
     .app-row { flex-wrap: wrap; }
     /* The actions must wrap too: three no-wrap buttons overflow a phone-width
        card and poke out of its left edge when forced onto one line. */

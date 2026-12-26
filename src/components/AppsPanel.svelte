@@ -903,9 +903,13 @@
     .head { flex-wrap: wrap; }
     .create-form { flex-direction: column; align-items: stretch; }
     .create-form .btn { width: 100%; }
-    .app-row { flex-wrap: wrap; }
-    .app-actions { width: 100%; }
     .uri-box { flex-direction: column; }
     .uri-box .btn { width: 100%; }
+  }
+
+  /* An app's details need room beside its buttons, or a line of their own. */
+  @media (max-width: 767px) {
+    .app-row { flex-wrap: wrap; }
+    .app-actions { width: 100%; }
   }
 </style>

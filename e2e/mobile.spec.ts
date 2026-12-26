@@ -164,3 +164,60 @@ test.describe('desktop width', () => {
     }
   })
 })
+
+// Between the two, the action row had no room beside an app's details: the text
+// shrank to nothing and the buttons covered it. The page itself did not
+// overflow, so these check the text and the buttons, not the page.
+test.describe('between phone and desktop width', () => {
+  test('an app keeps room for its details on Home and in Advanced', async ({ page }) => {
+    await enableAdminTestSeam(page)
+    await page.goto('/#/')
+    await fakeConnect(page)
+    await expect(page.getByText('Connected apps')).toBeVisible()
+
+    for (const where of ['Home', 'Advanced']) {
+      if (where === 'Advanced') {
+        await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+        await page.getByRole('button', { name: 'Apps', exact: true }).click()
+      }
+      await expect(page.locator('.app-row')).toHaveCount(SLOTS.length)
+      for (const width of [641, 700, 820, 960]) {
+        await page.setViewportSize({ width, height: 900 })
+        const rows = await page.locator('.app-row').evaluateAll((all) => all.map((row) => {
+          const [details, actions] = [...row.children].map((c) => c.getBoundingClientRect())
+          return { width: details.width, apart: actions.top >= details.bottom - 1 || actions.left >= details.right - 1 }
+        }))
+        for (const row of rows) {
+          expect(row.apart, `buttons clear of the details on ${where} at ${width}`).toBe(true)
+          expect(row.width, `details width on ${where} at ${width}`).toBeGreaterThanOrEqual(120)
+        }
+      }
+    }
+  })
+
+  test.describe('with a mouse', () => {
+    // A touch screen gets the phone's connect screen up to 1024 px.
+    test.use({ isMobile: false, hasTouch: false, viewport: { width: 820, height: 900 } })
+
+    test('the connect buttons stay inside their row', async ({ page }) => {
+      // A remembered signer adds the third button, "Set up a new device".
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'serial', {
+          value: Object.assign(new EventTarget(), { getPorts: async () => [] }), configurable: true,
+        })
+        localStorage.setItem('heartwood.knownDevices', JSON.stringify([
+          { pubHex: 'd'.repeat(64), relays: ['wss://relay.example.com'], label: 'daily', lastSeen: '2026-01-01T00:00:00Z' },
+        ]))
+      })
+      await page.goto('/#/')
+      await expect(page.locator('.connect-buttons .btn')).toHaveCount(3)
+      for (const width of [641, 700, 820]) {
+        await page.setViewportSize({ width, height: 900 })
+        const past = await page.locator('.connect-buttons').evaluate((row) => Math.max(
+          ...[...row.children].map((b) => b.getBoundingClientRect().right - row.getBoundingClientRect().right),
+        ))
+        expect(past, `furthest button past the row at ${width}`).toBeLessThanOrEqual(1)
+      }
+    })
+  })
+})
