@@ -634,6 +634,7 @@
   const summaryInput = $derived<DeviceSummaryInput>({
     updateAvailable: !!updateInfo?.upgrade,
     updateVersion: updateInfo?.latest ?? null,
+    updatesPaused: !!updateInfo?.releaseWithoutBoard,
     runningVersion,
     unlockMode: currentMode,
     // The firmware's own count (available even while locked) beats the

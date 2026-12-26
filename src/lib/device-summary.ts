@@ -38,6 +38,8 @@ export interface DeviceSummaryInput {
   /** A newer firmware build than the one running. */
   updateAvailable: boolean
   updateVersion: string | null
+  /** The newest release has no build for this board, so "up to date" would mislead. */
+  updatesPaused: boolean
   runningVersion: string | null
   /** The after-a-power-cut mode: read from the firmware's own `at_rest`
    *  report when it sends one, otherwise inferred from side effects; null
@@ -79,6 +81,9 @@ function formatDate(at: number): string {
 function firmwareRow(input: DeviceSummaryInput): SummaryRow {
   if (input.updateAvailable && input.updateVersion) {
     return { id: 'firmware', label: 'Firmware', dot: 'attention', text: `Update available: v${input.updateVersion}` }
+  }
+  if (input.runningVersion && input.updatesPaused) {
+    return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: `Updates paused (v${input.runningVersion})` }
   }
   if (input.runningVersion) {
     return { id: 'firmware', label: 'Firmware', dot: 'ok', text: `Up to date (v${input.runningVersion})` }
