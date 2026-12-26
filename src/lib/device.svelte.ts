@@ -899,7 +899,10 @@ export async function syncIdentityMeta(): Promise<IdentityCardSync | null> {
         lastReason = reason
         if (reason === 'bridge auth required') {
           // No pairing in this browser: the signer belongs to another one.
-          if (!hasUsbPairing()) throw new IdentityCardRefused(WRONG_USB_PAIRING)
+          if (!hasUsbPairing()) {
+            device.usbPairingRefused = true
+            throw new IdentityCardRefused(WRONG_USB_PAIRING)
+          }
           if (reopened) {
             throw new IdentityCardRefused(
               'The signer refused the identity card although it accepted this browser\'s USB pairing. Unplug the signer, plug it back in and connect again. Signing is not affected.',
@@ -3927,7 +3930,8 @@ export function isThisBrowsersUsbPairing(secretHex: string): boolean {
   return /^[0-9a-f]{64}$/.test(ours) && secretHex.toLowerCase() === ours
 }
 
-export const WRONG_USB_PAIRING = 'This signer is managed over USB from another browser or bridge, so it refused this one. Do not factory-reset it. Use that browser, or make this computer the USB manager: the signer asks for its button.'
+/** Goes with `usbPairingRefused`, which puts UsbHandover at the top of every page. */
+const WRONG_USB_PAIRING = 'This signer is managed over USB from another browser or bridge, so it refused this one. Do not factory-reset it. Use that browser, or make this computer the USB manager at the top of this page: the signer asks for its button.'
 
 /** Make `secretHex` this browser's USB pairing, after it was written to the
  *  signer some other way (the Advanced bridge-secret box). Without this the
@@ -4018,8 +4022,8 @@ export async function ensureBridgeAuth(): Promise<void> {
     }
     return
   }
-  device.usbPairingRefused = true // UsbHandover, on every page, now offers it.
-  throw new Error(`${WRONG_USB_PAIRING} You can do that at the top of this page.`)
+  device.usbPairingRefused = true
+  throw new Error(WRONG_USB_PAIRING)
 }
 
 /** How long the signer refuses SESSION_AUTH after a wrong one (firmware

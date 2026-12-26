@@ -1672,9 +1672,13 @@ describe('syncIdentityMeta over USB', () => {
 
     it('makes no pairing in a browser that has none, and names the other pairing on refusal', async () => {
       paired([], [nackWith('bridge auth required')], { stored: false })
+      device.usbPairingRefused = false
       await expect(syncIdentityMeta()).rejects.toThrow(/managed over USB from another browser or bridge/)
       expect(sent).toEqual(['ping', 'card'])
       expect(localStorage.getItem('heartwood.bridgeSecret')).toBeNull()
+      // Which offers to make this computer the USB manager, as the message says.
+      expect(device.usbPairingRefused).toBe(true)
+      device.usbPairingRefused = false
     })
 
     it('never tells the owner to sign in', async () => {
