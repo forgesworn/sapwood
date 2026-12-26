@@ -374,6 +374,21 @@ describe('resent reads (a WiFi signer between join attempts)', () => {
     await expect(next).resolves.toMatchObject({ type: FrameType.ACK })
   })
 
+  it.each([
+    ['nothing', 1],
+    ['something else', 0],
+  ])('says the signer is silent if it ran out of time and %s came back', async (what, times) => {
+    const t = transportWith(makeFakePort().port)
+    const silent = vi.fn()
+    t.on((event) => { if (event.kind === 'silent') silent() })
+    const read = t.sendAndReceive(new Uint8Array([7]), [LIST], 60, { resendMs: 20 })
+    if (what === 'something else') {
+      (t as unknown as { processBytes: (bytes: Uint8Array) => void }).processBytes(buildFrame(FrameType.NACK))
+    }
+    await expect(read).rejects.toThrow(/no response/i)
+    expect(silent).toHaveBeenCalledTimes(times)
+  })
+
   it('refuses to resend a request that accepts ACK', async () => {
     const fake = makeFakePort()
     const t = transportWith(fake.port)

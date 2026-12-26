@@ -15,6 +15,8 @@ export type SerialEvent =
   | { kind: 'frame'; frame: Frame }
   | { kind: 'log'; line: string }
   | { kind: 'error'; message: string }
+  /** A resent read ran out of time without a frame of any kind arriving. */
+  | { kind: 'silent' }
 
 export type SerialListener = (event: SerialEvent) => void
 
@@ -64,13 +66,15 @@ export class SerialTransport {
   private requestDraining = false
   /** When a frame was last written or received (ms since epoch). */
   lastActivityAt = 0
+  /** When a frame was last received (ms since epoch). */
+  lastHeardAt = 0
 
   // Splits the raw byte stream into frames and log lines.
   private stream = new FrameStream({
     // Frames, not log lines: a WiFi signer logs all the time, and its chatter
     // must not count as someone using the cable.
     onFrame: (frame) => {
-      this.lastActivityAt = Date.now()
+      this.lastActivityAt = this.lastHeardAt = Date.now()
       this.emit({ kind: 'frame', frame })
     },
     onLog: (line) => this.emit({ kind: 'log', line }),
@@ -384,6 +388,7 @@ export class SerialTransport {
    *  open: the replies it might still draw are of a read's own type, never an
    *  ACK. */
   private runResentRead(request: SerialRequest): Promise<Frame> {
+    const askedAt = Date.now()
     return new Promise<Frame>((resolve, reject) => {
       let copies = 0
       let answer: Frame | null = null
@@ -411,7 +416,10 @@ export class SerialTransport {
       }
 
       const deadline = setTimeout(() => {
-        if (!answer) end({ error: new Error('No response from the device.') })
+        if (answer) return
+        end({ error: new Error('No response from the device.') })
+        // Older firmware ignores some reads, but answers the others.
+        if (this.lastHeardAt < askedAt) this.emit({ kind: 'silent' })
       }, request.timeoutMs)
       const resend = setInterval(() => {
         if (!answer) send()

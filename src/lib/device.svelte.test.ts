@@ -124,7 +124,7 @@ import {
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
-  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
+  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectSerial,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
 import { httpTransport } from './http.js'
@@ -3980,6 +3980,91 @@ describe('letting go of an idle cable', () => {
     localStorage.setItem('heartwood.bridgeSecret', secret)
     expect(isThisBrowsersUsbPairing(secret.toUpperCase())).toBe(true)
     expect(isThisBrowsersUsbPairing('cd'.repeat(32))).toBe(false)
+  })
+})
+
+describe('a signer on the cable that stops answering', () => {
+  const { master } = freshMaster()
+  const mock = serialMock as typeof serialMock & { busy?: boolean; lastHeardAt?: number }
+  const tell = (event: object) => { for (const listener of serialMock.listeners) listener(event) }
+  const hear = () => {
+    mock.lastHeardAt = Date.now()
+    tell({ kind: 'frame', frame: { type: FrameType.ACK, payload: new Uint8Array() } })
+  }
+  const act = () => { vi.advanceTimersByTime(1); window.dispatchEvent(new Event('pointerdown')) }
+  const asked = () => serialMock.sendAndReceive.mock.calls.map((call) => parseFrame(call[0] as Uint8Array)!.type)
+
+  beforeEach(async () => {
+    vi.useFakeTimers() // or the idle watch that this starts would tick during other tests
+    serialMock.sendAndReceive.mockReset().mockRejectedValue(new Error('No response from the device.'))
+    await connectSerial()
+    Object.assign(device, { mode: 'serial', connected: true, masters: [master], statusError: null })
+    mock.busy = false
+    hear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.assign(device, { mode: 'serial', awaitingButton: null })
+    tell({ kind: 'disconnected' })
+    serialMock.sendAndReceive.mockReset()
+    delete mock.busy
+    delete mock.lastHeardAt
+  })
+
+  it('is said not to be, until it is heard from or the cable goes', () => {
+    tell({ kind: 'silent' })
+    expect(device.statusError).toContain('is not answering over the cable')
+    hear()
+    expect(device.statusError).toBeNull()
+    tell({ kind: 'silent' })
+    tell({ kind: 'disconnected' })
+    expect(device.statusError).toBeNull()
+  })
+
+  it.each([
+    ['one that has shown no identity', { masters: [] }],
+    ['the one WiFi has taken over', { mode: 'relay' as const }],
+  ])('says nothing of %s', (_what, now) => {
+    Object.assign(device, now)
+    tell({ kind: 'silent' })
+    expect(device.statusError).toBeNull()
+  })
+
+  it('is asked for its identities once it has been quiet for a while', async () => {
+    act()
+    vi.advanceTimersByTime(14_000)
+    await askQuietSigner()
+    expect(asked()).toEqual([])
+    vi.advanceTimersByTime(1_000)
+    await askQuietSigner()
+    expect(asked()).toEqual([FrameType.PROVISION_LIST])
+  })
+
+  it('is not asked again until the owner does something, so that an idle port is let go', async () => {
+    vi.advanceTimersByTime(20_000)
+    await askQuietSigner()
+    expect(asked()).toEqual([])
+    act()
+    await askQuietSigner()
+    vi.advanceTimersByTime(20_000)
+    await askQuietSigner()
+    expect(asked()).toHaveLength(1)
+    act()
+    await askQuietSigner()
+    expect(asked()).toHaveLength(2)
+  })
+
+  it.each([
+    ['a request is waiting', () => { mock.busy = true }],
+    ['the signer is waiting for its button', () => { device.awaitingButton = 'Hold the button' }],
+    ['it is being asked whether it is there', () => { device.usbProbing = true }],
+    ['WiFi is in charge', () => { device.mode = 'relay' }],
+  ])('is left alone while %s', async (_what, begin) => {
+    act()
+    begin()
+    vi.advanceTimersByTime(20_000)
+    await askQuietSigner()
+    expect(asked()).toEqual([])
   })
 })
 

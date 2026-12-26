@@ -391,8 +391,12 @@ function clearErrors(): void {
   bridgeReads.identities = bridgeReads.apps = null
 }
 
+const USB_NOT_ANSWERING = 'The signer is not answering over the cable. It may be waiting for its button, or joining WiFi. If this goes on, press RESET on the board. One with a PIN or vault key then needs unlocking.'
+
 /** What holds only for the cable session it was learnt in. */
 function forgetCable(): void {
+  device.statusError = null
+  lastAskedAt = 0
   device.slotUris = {}
   device.bridgeAuthed = false
   sessionMayBeOpen = false
@@ -448,7 +452,14 @@ serialTransport.on((event: SerialEvent) => {
       break
     case 'frame':
       // Closing the port takes a moment, and WiFi may be in charge by then.
-      if (device.mode === 'serial') handleFrame(event.frame)
+      if (device.mode !== 'serial') break
+      device.statusError = null
+      handleFrame(event.frame)
+      break
+    case 'silent':
+      // With no identity on screen nothing calls it live, and Home has a card
+      // of its own for a port that never answered.
+      if (device.mode === 'serial' && device.masters.length) device.statusError = USB_NOT_ANSWERING
       break
     case 'log':
       addLog(event.line)
@@ -639,7 +650,7 @@ function startIdleRelease(): void {
   const touch = () => { lastUserActivityAt = Date.now() }
   window.addEventListener('pointerdown', touch, { capture: true, passive: true })
   window.addEventListener('keydown', touch, { capture: true, passive: true })
-  idleWatcher = setInterval(() => { void releaseIdleSerial() }, 5_000)
+  idleWatcher = setInterval(async () => { if (!await releaseIdleSerial()) await askQuietSigner() }, 5_000)
 }
 
 /** Close an idle serial session (exported for tests). Returns true if it did. */
@@ -652,6 +663,26 @@ export async function releaseIdleSerial(now = Date.now()): Promise<boolean> {
   await disconnect()
   device.idleReleased = true
   return true
+}
+
+// --- Noticing a signer that has stopped answering ---
+//
+// Nothing arrives over the cable unless Sapwood asks, so a signer that freezes
+// looks no different from an idle one.
+const SERIAL_QUIET_MS = 15_000
+let lastAskedAt = 0
+
+/** Ask a signer that has been quiet for its identities, which every firmware
+ *  answers. The transport says if nothing comes back. Only after the owner has
+ *  done something since: asking by itself would keep an idle port open.
+ *  Exported for tests. */
+export async function askQuietSigner(now = Date.now()): Promise<void> {
+  if (device.mode !== 'serial' || !device.connected || device.usbProbing) return
+  if (serialTransport.busy || device.awaitingButton) return
+  const last = Math.max(serialTransport.lastHeardAt, lastAskedAt)
+  if (now - last < SERIAL_QUIET_MS || lastUserActivityAt <= last) return
+  lastAskedAt = now
+  await isLockedNow()
 }
 
 /**
