@@ -97,6 +97,66 @@ describe('DevicePanel errors on WiFi', () => {
   })
 })
 
+describe('DevicePanel summary: the firmware row', () => {
+  const running = (version: string, board = 'heltec-v4') => {
+    ;(device as { relayStatus: unknown }).relayStatus = { version, board }
+  }
+  const row = (container: HTMLElement) => [...container.querySelectorAll('.section-row > summary')]
+    .find((s) => s.textContent?.startsWith('Firmware'))!
+  const state = (container: HTMLElement) => {
+    const el = row(container).querySelector('.section-row-state')!
+    return [el.querySelector('.dot')!.className.match(/dot-(\w+)/)![1], el.textContent]
+  }
+  const bundle = (v4: string) => ({ ok: true, json: async () => ({ version: v4, boards: { 'heltec-v4': { version: v4 } } }) })
+  // The update panel inside the row reads the same file, so every read is
+  // answered. Each is held until the test lets it go.
+  function hold() {
+    const reads: Array<(answer: unknown) => void> = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { reads.push(resolve) })))
+    return (answer: unknown) => { for (const read of reads.splice(0)) read(answer) }
+  }
+
+  it('is up to date only once the check says so', async () => {
+    const answer = hold()
+    running('0.18.0')
+    const { container } = render(DevicePanel)
+    expect(state(container)).toEqual(['unknown', 'Checking for updates (v0.18.0)'])
+    answer(bundle('0.18.0'))
+    await waitFor(() => expect(state(container)).toEqual(['ok', 'Up to date (v0.18.0)']))
+  })
+
+  it.each([
+    ['the check fails', () => Promise.reject(new Error('offline'))],
+    ['the page host answers with something else', async () => ({ ok: true, json: async () => JSON.parse('<!doctype html>') })],
+    ['the bundle has no firmware for this board', async () => ({ ok: true, json: async () => ({ version: '0.18.0', boards: { c6: { version: '0.18.0' } } }) })],
+  ])('says it could not check when %s', async (_when, read) => {
+    vi.stubGlobal('fetch', vi.fn(read))
+    running('0.18.0')
+    const { container } = render(DevicePanel)
+    await waitFor(() => expect(state(container)).toEqual(['unknown', 'Could not check for updates (v0.18.0)']))
+  })
+
+  it('checks again for another version, and ignores the answer about the last one', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => bundle('0.18.0')))
+    running('0.18.0')
+    const { container } = render(DevicePanel)
+    await waitFor(() => expect(state(container)).toEqual(['ok', 'Up to date (v0.18.0)']))
+
+    const answerSecond = hold()
+    running('0.17.0')
+    await waitFor(() => expect(state(container)).toEqual(['unknown', 'Checking for updates (v0.17.0)']))
+    const answerThird = hold()
+    running('0.18.0')
+    await waitFor(() => expect(state(container)).toEqual(['unknown', 'Checking for updates (v0.18.0)']))
+    // v0.17.0 was behind. That answer is late, and not about this signer.
+    answerSecond(bundle('0.18.0'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(state(container)).toEqual(['unknown', 'Checking for updates (v0.18.0)'])
+    answerThird(bundle('0.18.0'))
+    await waitFor(() => expect(state(container)).toEqual(['ok', 'Up to date (v0.18.0)']))
+  })
+})
+
 describe('DevicePanel summary: locked signer with phones', () => {
   it('reports the firmware-known phone count, not the (unlisted) enumerated one', async () => {
     // Locked: UnlockPhones cannot authenticate to list phones, so its own

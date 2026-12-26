@@ -3,6 +3,7 @@ import { deviceSummaryRows, attentionRows, type DeviceSummaryInput } from './dev
 
 function base(overrides: Partial<DeviceSummaryInput> = {}): DeviceSummaryInput {
   return {
+    updateCheck: 'done',
     updateAvailable: false,
     updateVersion: null,
     updatesPaused: false,
@@ -38,6 +39,23 @@ describe('deviceSummaryRows', () => {
     const row = rows.find((r) => r.id === 'firmware')!
     expect(row.dot).toBe('unknown')
     expect(row.text).toBe('Version unknown')
+  })
+
+  it.each([
+    ['checking', 'Checking for updates (v0.18.0)'],
+    ['failed', 'Could not check for updates (v0.18.0)'],
+  ] as const)('is not up to date while the check is %s', (updateCheck, text) => {
+    const input = base({ updateCheck })
+    expect(deviceSummaryRows(input).find((r) => r.id === 'firmware')).toEqual({
+      id: 'firmware', label: 'Firmware', dot: 'unknown', text,
+    })
+    // There is nothing to press, so it never becomes a card.
+    expect(attentionRows(input)).toEqual([])
+  })
+
+  it('has nothing to check for a signer that has not said its version', () => {
+    const rows = deviceSummaryRows(base({ updateCheck: 'checking', runningVersion: null }))
+    expect(rows.find((r) => r.id === 'firmware')?.text).toBe('Version unknown')
   })
 
   it('flags an available update on the firmware row', () => {

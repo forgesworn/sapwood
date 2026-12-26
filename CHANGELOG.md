@@ -112,6 +112,9 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   first if asked to. It now compares the chip with the board you chose and stops
   before anything is erased or written if they differ. A Heltec V3 and V4 have
   the same chip, so this cannot tell them apart.
+- **Firmware is "Up to date" only once that has been checked.** The Device page
+  said so while it was still checking, and went on saying it when the check
+  failed. It now says that it is checking, or that it could not check.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

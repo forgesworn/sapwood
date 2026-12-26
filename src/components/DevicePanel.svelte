@@ -121,7 +121,9 @@
   // Update nudge: firmware updating shouldn't rely on the owner scrolling to
   // the Firmware section unprompted. When the bundle is newer than what the
   // connected signer reports, a Needs-attention card points them there.
-  let updateInfo = $state<UpdateCheck | null>(null)
+  // Undefined until the check for this version and board answers, null if it
+  // could not tell.
+  let updateInfo = $state<UpdateCheck | null | undefined>(undefined)
   let firmwareSection = $state<HTMLElement | null>(null)
   const runningVersion = $derived(device.mode === 'relay'
     ? device.relayStatus?.version ?? null
@@ -132,10 +134,8 @@
   $effect(() => {
     const running = runningVersion
     const board = firmwareBoard
-    if (!device.connected || !running) {
-      updateInfo = null
-      return
-    }
+    updateInfo = undefined
+    if (!device.connected || !running) return
     let active = true
     void checkForUpdate(running, board).then((check) => {
       if (active) updateInfo = check
@@ -632,6 +632,7 @@
   const locked = $derived(overUsb && device.masters.some((m) => m.locked === true))
 
   const summaryInput = $derived<DeviceSummaryInput>({
+    updateCheck: updateInfo === undefined ? 'checking' : updateInfo ? 'done' : 'failed',
     updateAvailable: !!updateInfo?.upgrade,
     updateVersion: updateInfo?.latest ?? null,
     updatesPaused: !!updateInfo?.releaseWithoutBoard,
