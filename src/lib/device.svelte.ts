@@ -1732,14 +1732,16 @@ export async function abortNetworkConfig(transactionId: string): Promise<RemoteN
   if (device.mode !== 'relay' || !relayTransport) {
     throw new Error('Remote network settings need a WiFi management connection.')
   }
-  const before = await getNetworkConfigFrom(relayTransport)
+  const transport = relayTransport
+  const generation = device.connectionGeneration
+  const before = await getNetworkConfigFrom(transport)
   if (!before.trial || before.trial.transaction_id !== transactionId) {
     throw new Error('That staged network transaction is no longer pending.')
   }
   if (before.trial.phase !== 'staged') {
     throw new Error('This network change is already being tried. Wait for it to commit or roll back.')
   }
-  const response = await relayTransport.request('abort_network_config', {
+  const response = await transport.request('abort_network_config', {
     transaction_id: transactionId,
     revision: before.revision,
   }, MGMT_WRITE_TIMEOUT_MS)
@@ -1748,8 +1750,8 @@ export async function abortNetworkConfig(transactionId: string): Promise<RemoteN
     || response.aborted !== true) {
     throw new Error('The signer did not confirm that the staged network change was discarded.')
   }
-  const after = await getNetworkConfigFrom(relayTransport)
-  if (!after.trial) device.relayConfiguredRelays = [...after.active.relays]
+  const after = await getNetworkConfigFrom(transport)
+  if (!after.trial && device.connectionGeneration === generation) device.relayConfiguredRelays = [...after.active.relays]
   return after
 }
 
@@ -1781,6 +1783,11 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
     ?? (operators.length === 1 ? operators[0] : undefined)
   if (!operator) throw new Error('The operator key for this signer is no longer available in this browser.')
 
+  // This can take two minutes. If the owner disconnects or connects another signer
+  // meanwhile, it still runs to its end, but leaves alone whatever came since.
+  const generation = device.connectionGeneration
+  const stillConnected = () => device.connectionGeneration === generation
+
   stopRelayPoll()
   let before: RemoteNetworkState
   let originalRelays: string[]
@@ -1792,7 +1799,7 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
     // authenticated active config is the exact committed A route and the
     // default candidate relay set for a password/SSID-only patch.
     originalRelays = cleanRelaySet(before.active.relays)
-    device.relayConfiguredRelays = before.trial ? null : [...originalRelays]
+    if (stillConnected()) device.relayConfiguredRelays = before.trial ? null : [...originalRelays]
     nextRelays = safePatch.relays ?? originalRelays
     validateRemoteCandidateSerializedSize(
       { ...before.active, relays: originalRelays },
@@ -1814,6 +1821,7 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
   // phone has re-subscribed on the new route.
   const handoff = new RelayTransport(originalTransport.devicePub, candidateRelays, operator.skHex)
   const candidateProof = new RelayTransport(originalTransport.devicePub, nextRelays, operator.skHex)
+  const closeAll = () => { for (const transport of [handoff, candidateProof, originalTransport]) transport.close() }
   const transactionId = newNetworkTransactionId()
   let acceptedRevision = 0
   let stageAttempted = false
@@ -1905,8 +1913,10 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
     // asks firmware to try the candidate and schedule a reboot after replying.
     // From this point either route may become current, so phone pairing stays
     // locked until commit/rollback proves one exact terminal relay set.
-    invalidateRelayAuthorityReads()
-    device.relayConfiguredRelays = null
+    if (stillConnected()) {
+      invalidateRelayAuthorityReads()
+      device.relayConfiguredRelays = null
+    }
     try {
       const activation = await originalTransport.request(
         'activate_network_config',
@@ -1930,9 +1940,11 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
       if (!/timeout waiting for device|failed to publish/i.test(message)) throw error
     }
 
-    relayTransport = handoff
     switched = true
-    resetRelayRefreshGuard()
+    if (stillConnected()) {
+      relayTransport = handoff
+      resetRelayRefreshGuard()
+    }
     // Keep the original old-relays-only transport subscribed but idle until
     // commit. It is the clean rollback route if the candidate cannot prove
     // itself; the union handoff is used only to issue the abort.
@@ -2031,6 +2043,10 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
     // never overwrite the last known-good route in local storage.
     const routeRemembered = replaceDeviceRelays(originalTransport.devicePub, nextRelays) !== null
     if (routeRemembered) clearPendingNetworkHandoff(originalTransport.devicePub)
+    if (!stillConnected()) {
+      closeAll()
+      return terminalState
+    }
 
     // Candidate proof was scoped to the new relays from the start; promote it
     // as the final live transport and drop the temporary old+new union.
@@ -2054,16 +2070,16 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
       // The signer has promoted the candidate, so abort/rollback is no longer
       // valid. If the final relay subscription itself failed, disconnect cleanly
       // and leave the newly committed relay set remembered for a manual retry.
-      handoff.close()
-      candidateProof.close()
-      originalTransport.close()
-      relayTransport = null
-      device.connected = false
-      device.mode = 'none'
-      device.relayDevicePub = ''
-      device.portInfo = ''
-      device.relays = []
-      device.relayConfiguredRelays = null
+      closeAll()
+      if (stillConnected()) {
+        relayTransport = null
+        device.connected = false
+        device.mode = 'none'
+        device.relayDevicePub = ''
+        device.portInfo = ''
+        device.relays = []
+        device.relayConfiguredRelays = null
+      }
       throw new Error(`The network change was committed, but Sapwood could not reopen its final relay connection: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (stageAttempted) {
@@ -2080,6 +2096,11 @@ export async function configureNetworkRemotely(patch: RemoteNetworkPatch): Promi
           clearPendingNetworkHandoff(originalTransport.devicePub)
         }
       } catch { /* firmware's own trial deadline remains the final rollback */ }
+    }
+    if (!stillConnected()) {
+      // An unresolved move stays in the journal for the next connection to settle.
+      closeAll()
+      throw error
     }
     const unresolvedHandoff = journaled
       && pendingNetworkHandoff(originalTransport.devicePub) !== null
