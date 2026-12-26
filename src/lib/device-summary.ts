@@ -35,6 +35,9 @@ export interface AttentionRow {
 }
 
 export interface DeviceSummaryInput {
+  /** Whether the running firmware has been compared with the bundled one.
+   *  'failed' includes a board the bundle has no firmware for. */
+  updateCheck: 'checking' | 'failed' | 'done'
   /** A newer firmware build than the one running. */
   updateAvailable: boolean
   updateVersion: string | null
@@ -82,14 +85,20 @@ function firmwareRow(input: DeviceSummaryInput): SummaryRow {
   if (input.updateAvailable && input.updateVersion) {
     return { id: 'firmware', label: 'Firmware', dot: 'attention', text: `Update available: v${input.updateVersion}` }
   }
-  if (input.runningVersion && input.updatesPaused) {
+  // Unknown must never read green (F7): only a finished check confirms up to date.
+  if (!input.runningVersion) {
+    return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: 'Version unknown' }
+  }
+  if (input.updateCheck === 'checking') {
+    return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: `Checking for updates (v${input.runningVersion})` }
+  }
+  if (input.updateCheck === 'failed') {
+    return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: `Could not check for updates (v${input.runningVersion})` }
+  }
+  if (input.updatesPaused) {
     return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: `Updates paused (v${input.runningVersion})` }
   }
-  if (input.runningVersion) {
-    return { id: 'firmware', label: 'Firmware', dot: 'ok', text: `Up to date (v${input.runningVersion})` }
-  }
-  // Unknown must never read green (F7): nothing here has been confirmed up to date.
-  return { id: 'firmware', label: 'Firmware', dot: 'unknown', text: 'Version unknown' }
+  return { id: 'firmware', label: 'Firmware', dot: 'ok', text: `Up to date (v${input.runningVersion})` }
 }
 
 function powerCutRow(input: DeviceSummaryInput): SummaryRow {
