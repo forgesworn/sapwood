@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
-import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip } from '../lib/device.svelte.js'
+import { tick } from 'svelte'
+import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip, usbDisplayFlip } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
@@ -306,6 +307,29 @@ describe('DevicePanel boot PIN', () => {
     const { container } = render(DevicePanel)
     await fireEvent.click(summaryRow(container, 'After a power cut'))
     expect(container.querySelectorAll('.boot-pin')).toHaveLength(sections)
+  })
+})
+
+describe('DevicePanel over USB: a signer that is locked', () => {
+  it('offers no backup, screen or network change, and does not disconnect every app, until it has unlocked', async () => {
+    const becomes = (locked: boolean) => Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked, npub: NPUB }] })
+    Object.assign(device, { slots: [{ slot_index: 1, label: 'Damus' }] })
+    vi.mocked(usbDisplayFlip).mockClear().mockResolvedValue(false)
+    becomes(true)
+    render(DevicePanel)
+    const all = () => screen.getByRole('button', { name: 'Disconnect all 1', hidden: true }) as HTMLButtonElement
+    const locked = () => (document.body.textContent?.match(/The signer is locked\. Unlock it above/g) ?? []).length
+    await tick()
+    expect(usbDisplayFlip).not.toHaveBeenCalled()
+    expect(all().disabled).toBe(true)
+    expect(locked()).toBe(3)
+
+    becomes(false)
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Screen orientation', hidden: true })).toBeTruthy())
+    expect(usbDisplayFlip).toHaveBeenCalledTimes(1)
+    expect(all().disabled).toBe(false)
+    expect(locked()).toBe(0)
+    Object.assign(device, { slots: [] })
   })
 })
 

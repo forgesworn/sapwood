@@ -10,6 +10,7 @@
   } from '../lib/op-mgmt.js'
   import { copyText } from '../lib/clipboard.js'
   import { device, setOperatorOverUsb } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import ConfirmButton from './ConfirmButton.svelte'
   import PasswordReveal from './PasswordReveal.svelte'
 
@@ -113,7 +114,9 @@
   {#if device.mode === 'serial'}
     <div class="card operator-binding" class:operator-binding--ok={operatorMatchesSigner}>
       <strong>Operator trusted by this signer</strong>
-      {#if device.usbNetworkSupport === 'unknown'}
+      {#if signerLocked(device)}
+        <p class="hint-sm">The signer is locked. Unlock it on Home to see which operator it trusts.</p>
+      {:else if device.usbNetworkSupport === 'unknown'}
         <p class="hint-sm">Reading the public operator binding from the device…</p>
       {:else if device.usbNetworkSupport === 'unsupported'}
         <p class="hint-sm">This firmware cannot expose or rotate the operator safely. Update it over USB first; Sapwood will not rewrite the network as a workaround.</p>

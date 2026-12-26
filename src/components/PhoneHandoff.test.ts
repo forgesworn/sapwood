@@ -170,6 +170,17 @@ describe('PhoneHandoff authority selection', () => {
     expect(JSON.stringify(handoff.buildHandoffLink.mock.calls)).not.toContain('stale.example')
   })
 
+  it('is not offered over USB until the signer has unlocked', async () => {
+    const before = { ...device }
+    Object.assign(device, { mode: 'serial', masters: [{ npub: DEVICE_HEX, locked: true }] })
+    render(PhoneHandoff)
+    expect(document.body.textContent?.trim()).toBe('')
+    Object.assign(device, { masters: [{ npub: DEVICE_HEX }] })
+    await tick()
+    expect(screen.getByText(/Manage from your phone/)).toBeTruthy()
+    Object.assign(device, before)
+  })
+
   it('keeps relay pairing locked until active configured relays are authenticated', () => {
     const operator = getOrCreateOperator()
     ;(device as { operatorPub: string }).operatorPub = operator.pubHex

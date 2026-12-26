@@ -2,6 +2,7 @@
   import { device, serialTransport, refreshMasters, serialDeriveIdentity, relayDeriveIdentity, relayProvisionIdentity, generateIdentity, getFirmwareVersion, whileAwaitingHold } from '../lib/device.svelte.js'
   import { HOLD_MISSED, holdPrompt } from '../lib/button-prompt.js'
   import { FrameType } from '../lib/frame.js'
+  import { signerLocked } from '../lib/locked.js'
   import {
     deriveFromMnemonic,
     deriveNamedFromMnemonic,
@@ -392,6 +393,8 @@
       </p>
     {/if}
     <button class="btn btn-secondary" onclick={handleCancel}>Add another</button>
+  {:else if signerLocked(device)}
+    <p class="hint">The signer is locked. Unlock it on Home first.</p>
   {:else if device.mode !== 'serial' && device.mode !== 'relay'}
     <div class="card card--warn usb-gate">
       <p class="usb-gate-lead">🔌 Plug in a USB cable to set up this device.</p>

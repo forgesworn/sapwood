@@ -10,6 +10,7 @@
     mgmtCanApproveSigning, mgmtClientUri, mgmtApplyPresetPermissions, mgmtWithdrawConsent,
     mgmtSetAwayApproval,
   } from '../lib/device.svelte.js'
+  import { signerLocked } from '../lib/locked.js'
   import { kindLabelPlain as kindLabel } from '../lib/kinds.js'
   import KindPermissions from './KindPermissions.svelte'
   import { identityName } from '../lib/identity-names.svelte.js'
@@ -198,7 +199,7 @@
   )
 
   // A locked signer refuses its app list, and is asked as soon as it has unlocked.
-  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
+  const usbLocked = $derived(signerLocked(device))
   $effect(() => { if (device.connected && !usbLocked) refreshSlots() })
 
   // Resolve display names for the connected app pubkeys.
@@ -484,8 +485,8 @@
     </section>
   {/if}
 
-  <!-- New connection -->
-  {#if !noIdentityUsb}
+  <!-- New connection. A locked signer refuses one, but a link just made stays. -->
+  {#if !noIdentityUsb && (!usbLocked || created)}
   <section class="card card--raised new-connection">
     {#if created}
       <div class="created-head">

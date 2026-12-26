@@ -122,7 +122,7 @@ import {
   mgmtApplyPresetPermissions, mgmtWithdrawConsent, releaseIdleSerial, isThisBrowsersUsbPairing,
   usbDisplayFlip, setDisplayFlip, mgmtSetAwayApproval, generateRefusalMessage,
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
-  ensureBridgeAuth, forgetBridgeAuth, serialRevokeClient,
+  ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
   setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR,
 } from './device.svelte.js'
@@ -550,6 +550,65 @@ describe('USB redacted network and operator recovery', () => {
     })
     expect(listKnownDevices().find((known) => known.pubHex === pubHex)?.relays)
       .toEqual(['wss://remembered-candidate.example'])
+  })
+
+  describe('from a locked signer', () => {
+    const refusal = { type: FrameType.NACK, payload: new Uint8Array() }
+    let signer = { locked: true, changed: false }
+    let generation = 0
+    const rows = () => [{ slot: 0, label: 'master', npub: nip19.npubEncode('cd'.repeat(32)), ...(signer.locked ? { locked: true } : {}) }]
+
+    beforeEach(() => {
+      signer = { locked: true, changed: false }
+      device.mode = 'serial'
+      device.connected = true
+      device.usbNetworkSupport = 'unknown'
+      resolveMock.mockResolvedValue(new Map())
+      generation = device.connectionGeneration
+      emitMasterList(rows())
+      serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+        const { type } = parseFrame(bytes)
+        if (type === FrameType.PROVISION_LIST) {
+          emitMasterList(rows())
+          return { type: FrameType.PROVISION_LIST_RESPONSE, payload: new TextEncoder().encode(JSON.stringify(rows())) }
+        }
+        if (type === FrameType.PATCH_NET_CONFIG || type === FrameType.SET_OPERATOR) {
+          signer = { locked: true, changed: true }
+          return ACK
+        }
+        return type === FrameType.GET_NET_CONFIG && !signer.locked ? stateResponse() : refusal
+      })
+    })
+    afterEach(() => {
+      for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+      device.connectionGeneration = generation
+    })
+
+    it('a refusal does not stand for old firmware', async () => {
+      expect(await refreshUsbNetworkState()).toBeNull()
+      expect(device.usbNetworkSupport).toBe('unknown')
+    })
+
+    it('is asked for again once it has unlocked', async () => {
+      await refreshUsbNetworkState()
+      device.usbMove = { required: false } as typeof device.usbMove
+      signer.locked = false
+      emitMasterList(rows())
+      await vi.waitFor(() => expect(device.usbNetworkSupport).toBe('supported'))
+      expect(device.usbNetworkState).toMatchObject({ ssid: 'Home' })
+      expect(device.usbMove).toBeNull()
+    })
+
+    it.each([
+      ['network', () => patchNetworkOverUsb({ relays: ['wss://new.example'] }), /network change, then restarted locked\. Unlock it to see its network\./],
+      ['operator', () => setOperatorOverUsb('22'.repeat(32)), /operator change, then restarted locked\. Unlock it to see its operator\./],
+    ])('a restart after a new %s is not called a change that did not take', async (_what, change, message) => {
+      signer.locked = false
+      emitMasterList(rows())
+      await vi.waitFor(() => expect(device.usbNetworkState).not.toBeNull())
+      await expect(change()).rejects.toThrow(message)
+      expect(signer.changed).toBe(true)
+    })
   })
 
   it('distinguishes an old-firmware NACK from a temporary timeout', async () => {
@@ -5415,10 +5474,9 @@ describe('the USB session of a signer that locks and unlocks', () => {
   })
 
   it('is opened again before the identity card is sent', async () => {
-    becomes(true) // no profile found yet, so no card
-    await ensureBridgeAuth()
-    await vi.waitFor(() => expect(device.logs.join()).toContain('identity card not synced'))
     resolveMock.mockResolvedValue(new Map([[pubHex, { name: 'zed' }]]))
+    becomes(true)
+    await ensureBridgeAuth()
     becomes(false)
     await vi.waitFor(() => expect(device.logs.join()).toContain('identity card synced to signer: zed'))
     expect(sent).toEqual(['auth', 'auth', 'card'])
@@ -5458,6 +5516,10 @@ describe.each([16, 32])('the app list of a signer over USB that is locked, with 
         if (!signer.answers) throw new Error('No answer from the signer')
         emitMasterList(rows())
         return reply(FrameType.PROVISION_LIST_RESPONSE, JSON.stringify(rows()))
+      }
+      if (type === FrameType.GET_NET_CONFIG) {
+        sent.push('network')
+        throw new Error('No answer from the signer')
       }
       if (type !== FrameType.CONNSLOT_LIST) return reply(FrameType.NACK)
       sent.push('apps')
@@ -5513,7 +5575,7 @@ describe.each([16, 32])('the app list of a signer over USB that is locked, with 
     await refreshSlots()
     expect(device.slots).toEqual([app])
     expect(device.masters[0]?.locked).toBeFalsy()
-    expect(sent).toEqual(['apps', 'identities'])
+    expect(sent).toEqual(['apps', 'identities', 'network'])
   })
 
   it('is asked for alone when the signer was never locked', async () => {
@@ -5521,5 +5583,51 @@ describe.each([16, 32])('the app list of a signer over USB that is locked, with 
     emitMasterList(rows())
     await refreshSlots()
     expect(sent).toEqual(['apps'])
+  })
+})
+
+describe('a change to the apps of a signer over USB that has restarted and locked', () => {
+  const nack = (why = '') => ({ type: FrameType.NACK, payload: new TextEncoder().encode(why) })
+  const LOCKED = 'The signer is locked. Unlock it, then try again.'
+  let signer = { locked: true, refusal: '' }
+
+  beforeEach(() => {
+    const { master } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    signer = { locked: true, refusal: '' }
+    device.mode = 'serial'
+    device.connected = true
+    device.bridgeAuthed = true
+    device.selectedSlot = 0
+    device.slots = [{ slot_index: 3, label: 'Damus' } as ConnectSlot]
+    emitMasterList([master]) // as last heard, before it restarted
+    serialMock.sendAndReceive.mockImplementation(async (bytes: Uint8Array) => {
+      if (parseFrame(bytes).type !== FrameType.PROVISION_LIST) return nack(signer.refusal)
+      const rows = [signer.locked ? { ...master, locked: true } : master]
+      emitMasterList(rows)
+      return { type: FrameType.PROVISION_LIST_RESPONSE, payload: new TextEncoder().encode(JSON.stringify(rows)) }
+    })
+  })
+  afterEach(() => {
+    for (const fn of serialMock.listeners) fn({ kind: 'disconnected' })
+  })
+
+  const changes: [string, () => Promise<unknown>, RegExp][] = [
+    ['a new app', () => serialCreateClient('Gossip', 0), /^The signer refused the connection\.$/],
+    ['new permissions', () => serialUpdateClient(3, { allowed_kinds: [1] }), /./],
+    ['disconnecting one', () => serialRevokeClient(3), /^The signer did not disconnect the app\.$/],
+    ['the link of one', () => serialGetUri(3), /^URI fetch failed$/],
+  ]
+
+  it.each(changes)('%s: says to unlock it, and shows the lock', async (_what, change) => {
+    await expect(change()).rejects.toThrow(LOCKED)
+    expect(device.masters[0]?.locked).toBe(true)
+  })
+
+  it.each(changes)('%s: an unlocked signer that gives no reason is not called locked', async (_what, change, message) => {
+    signer.locked = false
+    const refused = await change().then(() => '', (e: Error) => e.message)
+    expect(refused).toMatch(message)
+    expect(refused).not.toContain('locked')
   })
 })

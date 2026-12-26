@@ -6,6 +6,7 @@
     type WifiNetwork,
   } from '../lib/device.svelte.js'
   import { joinedSsid } from '../lib/joined-network.js'
+  import { signerLocked } from '../lib/locked.js'
   import { getOrCreateOperator } from '../lib/op-mgmt.js'
   import type { NetConfig } from '../lib/frame'
   import {
@@ -498,6 +499,9 @@
     {/if}
   {/if}
 
+  {#if signerLocked(device)}
+    <p class="hint">The signer is locked. Unlock it above to see or change its network.</p>
+  {:else}
   <div class="form">
     <label class="field">
       <span class="field-label">Mode</span>
@@ -659,6 +663,7 @@
       {loading ? 'Loading…' : status === 'sending' ? (overRelay ? 'Testing network…' : 'Sending…') : overRelay ? 'Test & save network' : 'Save to device'}
     </button>
   </div>
+  {/if}
 
   {#if message}
     <p class:error-text={status === 'error'} class:success-text={status === 'done'}>{message}</p>

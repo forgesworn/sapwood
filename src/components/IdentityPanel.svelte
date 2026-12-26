@@ -7,6 +7,7 @@
     serialDerivePersona, serialRemovePersona, serialRenamePersona,
   } from '../lib/device.svelte.js'
   import { httpTransport } from '../lib/http.js'
+  import { signerLocked } from '../lib/locked.js'
   import { identityKey } from '../lib/identity-key.js'
   import { identityName, localIdentityName, setIdentityName, IDENTITY_NAME_MAX } from '../lib/identity-names.svelte.js'
   import Provision from './Provision.svelte'
@@ -14,6 +15,9 @@
   import OperatorKey from './OperatorKey.svelte'
   import ProfileRelays from './ProfileRelays.svelte'
   import Nip05Card from './Nip05Card.svelte'
+
+  // It lists its identities, and refuses any change to them.
+  const locked = $derived(signerLocked(device))
 
   const MODE_LABELS: Record<number, string> = {
     0: 'BUNKER',
@@ -218,6 +222,9 @@
     {:else if device.masters.length === 0}
       <p class="empty">No identities yet. Add one below, or use the guided setup on Home.</p>
     {:else}
+      {#if locked}
+        <p class="hint">The signer is locked. Unlock it on Home to change its identities.</p>
+      {/if}
       <!-- Keyed by identityKey: neither slot nor npub is unique on its own
            (personas carry their owner's slot; one secret can fill two slots). -->
       {#each device.masters as master (identityKey(master))}
@@ -247,7 +254,7 @@
                heartwoodd — and in Hard mode the signer itself shows this npub and
                waits for a physical hold, so a cable request alone can never
                delete a key. -->
-          {#if master.persona && device.mode === 'serial'}
+          {#if master.persona && device.mode === 'serial' && !locked}
             {#if confirmingPersona === master.npub}
               <div class="remove-confirm">
                 <p class="hint-sm">
@@ -285,7 +292,7 @@
               </div>
             {/if}
           {/if}
-          {#if !master.persona && (device.mode === 'serial' || device.mode === 'http')}
+          {#if !master.persona && (device.mode === 'serial' || device.mode === 'http') && !locked}
             {#if confirmingSlot === master.slot}
               <div class="remove-confirm">
                 <p class="hint-sm">
@@ -320,7 +327,7 @@
        from "Add an identity" below, which fills a whole master slot: a persona
        shares its owner's tree, is addressable by its own bunker URI, and is
        removable without touching the tree. -->
-  {#if device.mode === 'serial' && device.masters.some((m) => !m.persona)}
+  {#if device.mode === 'serial' && !locked && device.masters.some((m) => !m.persona)}
     <section>
       <details class="disclosure">
         <summary>Add a persona to this identity</summary>
@@ -347,7 +354,7 @@
   {/if}
 
   <!-- Identity card sync -->
-  {#if (device.mode === 'serial' || device.mode === 'relay') && device.masters.length > 0}
+  {#if (device.mode === 'serial' || device.mode === 'relay') && device.masters.length > 0 && !locked}
     <section>
       <h2 class="section-title">Identity card</h2>
       <p class="hint">

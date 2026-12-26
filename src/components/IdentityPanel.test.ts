@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen } from '@testing-library/svelte'
+import { tick } from 'svelte'
 
 const { syncMock } = vi.hoisted(() => ({ syncMock: vi.fn() }))
 vi.mock('../lib/device.svelte.js', async (orig) => {
@@ -118,5 +119,32 @@ describe('IdentityPanel naming a main identity', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save name' }))
     expect(shown()).toBe('default')
     expect(screen.queryByText(/Named in this browser/)).toBeNull()
+  })
+})
+
+describe('IdentityPanel for a signer over USB that is locked', () => {
+  const rows = (locked: boolean) => [
+    { slot: 0, label: 'default', mode: 0, modeLabel: 'USB', npub: NPUB, ...(locked ? { locked } : {}) },
+    { slot: 0, label: 'work', mode: 0, modeLabel: 'USB', npub: 'npub1persona', persona: true, ...(locked ? { locked } : {}) },
+  ] as typeof device.masters
+  const actions = () => ['Remove…', 'Re-sync profile to signer', 'Start recovery', 'Create on my signer']
+    .filter((name) => screen.queryAllByRole('button', { name }).length)
+
+  it('names its identities and offers no change until it has unlocked', async () => {
+    device.masters = rows(true)
+    render(IdentityPanel)
+    expect(screen.getByText('The signer is locked. Unlock it on Home to change its identities.')).toBeTruthy()
+    expect([...document.querySelectorAll('.id-label')].map((label) => label.textContent)).toEqual(['default', 'work'])
+    // The name shown here is this browser's, so the signer has no say in it.
+    expect(screen.getAllByRole('button', { name: 'Rename…' })).toHaveLength(1)
+    expect(actions()).toEqual([])
+    expect(screen.queryByText('Add a persona')).toBeNull()
+
+    device.masters = rows(false)
+    await tick()
+    expect(screen.queryByText(/The signer is locked/)).toBeNull()
+    expect(actions()).toContain('Re-sync profile to signer')
+    expect(actions()).toContain('Remove…')
+    expect(actions()).toContain('Start recovery')
   })
 })
