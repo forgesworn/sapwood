@@ -1,22 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import OtaUpdate from './OtaUpdate.svelte'
-import { device, getFirmwareVersion } from '../lib/device.svelte.js'
-import { OtaError, OtaStatus, streamOta } from '../lib/ota.js'
+import { device, forgetBridgeAuth, getFirmwareVersion, refreshMasters } from '../lib/device.svelte.js'
+import { OtaError, OtaRefused, OtaStatus, streamOta } from '../lib/ota.js'
 import { clearUsbUpdate, usbUpdate } from '../lib/usb-update.svelte.js'
 
 vi.mock('../lib/ota.js', async (real) => ({ ...(await real<typeof import('../lib/ota.js')>()), streamOta: vi.fn() }))
 
-// Reactive, as in DevicePanel.test.ts, so a test can change the connection.
+// Reactive one property at a time, like the real one, so a test can change the
+// connection or the identity list and only what reads it runs again.
 vi.mock('../lib/device.svelte.js', async () => {
-  const { createSubscriber } = await import('svelte/reactivity')
-  let notify = () => {}
-  const subscribe = createSubscriber((update) => { notify = update; return () => { notify = () => {} } })
-  const device = new Proxy({ connected: true, mode: 'serial', relayStatus: null, awaitingButton: null } as Record<string, unknown>, {
-    get(target, key) { subscribe(); return Reflect.get(target, key) },
-    set(target, key, value) { const changed = Reflect.get(target, key) !== value; const ok = Reflect.set(target, key, value); if (changed) notify(); return ok },
+  const { SvelteMap } = await import('svelte/reactivity')
+  const state = new SvelteMap<string | symbol, unknown>()
+  const device = new Proxy({}, {
+    get: (_target, key) => state.get(key),
+    set(_target, key, value) { state.set(key, value); return true },
   })
-  return { device, serialTransport: {}, httpTransport: {}, getFirmwareVersion: vi.fn(), disconnect: vi.fn() }
+  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, awaitingButton: null, masters: [] })
+  return {
+    device, serialTransport: {}, httpTransport: {},
+    getFirmwareVersion: vi.fn(), disconnect: vi.fn(), refreshMasters: vi.fn(), forgetBridgeAuth: vi.fn(),
+  }
 })
 
 // beta.52 has no Heltec build, so the V4 keeps its last one.
@@ -41,8 +45,14 @@ async function showUsb(info: { version: string; board: string }) {
   await vi.waitFor(() => expect(text()).toMatch(/Bundled with this app\s*v/))
 }
 
+/** What the signer's identity list says, with a persona, which never says. */
+const lock = (locked: boolean) => Object.assign(device, { masters: [{ slot: 0, locked }, { slot: 0, persona: true }] })
+const REFUSES_UPDATES = 'Your signer is locked, so it refuses updates until it is unlocked.'
+
 beforeEach(() => {
-  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null })
+  Object.assign(device, { connected: true, mode: 'serial', relayStatus: null, masters: [] })
+  vi.mocked(refreshMasters).mockReset()
+  vi.mocked(forgetBridgeAuth).mockReset()
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(MANIFEST))))
 })
 afterEach(() => { vi.unstubAllGlobals() })
@@ -83,6 +93,59 @@ describe('OtaUpdate, where nothing is paused', () => {
 })
 
 const settled = () => new Promise((done) => setTimeout(done, 50))
+
+describe('OtaUpdate over USB, on a locked signer', () => {
+  const fileForm = () => screen.queryByRole('button', { name: /install a firmware file/ })
+
+  it.each([
+    // The small print stays: a re-flash does not go through the locked firmware.
+    ['an update', '0.18.0-beta.36', 'Update to v0.18.0-beta.39 →', ['Update over USB instead']],
+    ['a re-install', '0.18.0-beta.39', 'Re-install v0.18.0-beta.39', []],
+    ['a firmware file alone', '0.18.0-beta.45', null, []],
+  ])('offers %s only once it is unlocked', async (_what, version, offer, still) => {
+    lock(true)
+    await showUsb({ version, board: 'heltec-v4' })
+    expect(offers()).toEqual(still)
+    expect(fileForm()).toBeNull()
+    expect(text()).toContain(REFUSES_UPDATES)
+
+    // A phone can unlock it without Sapwood hearing of it.
+    await fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(refreshMasters).toHaveBeenCalledTimes(1)
+    lock(false)
+    await settled()
+    expect(offers()).toEqual(offer ? [offer, ...still] : still)
+    expect(fileForm()).toBeTruthy()
+    expect(text()).not.toMatch(/locked|Check again/)
+  })
+
+  it('still offers a board with one firmware slot its update, but takes no firmware file', async () => {
+    lock(true)
+    await showUsb({ version: '0.18.0-beta.50', board: 'tdisplay' })
+    expect(offers()).toEqual(['Update to v0.18.0-beta.52 over USB →'])
+    expect(text()).not.toContain('locked')
+    await fireEvent.click(fileForm()!)
+    // Not "until it is unlocked": with one slot it cannot take one then either.
+    expect(text()).toContain('Your signer is locked, so it refuses a firmware file.')
+    expect(document.querySelector('input[type=file]')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(refreshMasters).toHaveBeenCalledTimes(1)
+    lock(false)
+    await settled()
+    expect(text()).not.toContain('locked')
+    expect(document.querySelector('input[type=file]')).toBeTruthy()
+  })
+
+  it('leaves the lock out of it behind a bridge, which unlocks the board itself', async () => {
+    Object.assign(device, { mode: 'http' })
+    lock(true)
+    render(OtaUpdate)
+    await settled()
+    await fireEvent.click(fileForm()!)
+    expect(text()).toContain('Choose a firmware .bin file')
+    expect(text()).not.toContain('Your signer is locked')
+  })
+})
 
 describe('OtaUpdate, when the board is not known', () => {
   it('offers no firmware over a bridge, and says why', async () => {
@@ -317,6 +380,7 @@ describe('OtaUpdate over USB, after an install', () => {
     await bundled()
     for (let i = 0; i < 3; i++) await answer(null)
     expect(asked).toHaveLength(0)
+    expect(refreshMasters).not.toHaveBeenCalled()
     showsNone()
     expect(text()).toContain('Your signer has not answered since the update. Disconnect and connect again to see which firmware it runs.')
     expect(text()).not.toContain(RESTARTING)
@@ -335,6 +399,45 @@ describe('OtaUpdate over USB, after an install', () => {
     expect(offers()).toContain('Update to v0.18.0-beta.39 →')
     expect(asked).toHaveLength(0)
     expect(onreading).not.toHaveBeenCalled()
+    // It did not restart, so its lock and the USB session are as they were.
+    expect(refreshMasters).not.toHaveBeenCalled()
+    expect(forgetBridgeAuth).not.toHaveBeenCalled()
+  })
+
+  // A PIN or a vault key locks the signer again at every restart.
+  it('offers nothing more to a signer that came back locked', async () => {
+    vi.mocked(refreshMasters).mockImplementation(async () => { lock(true) })
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    // The restart ended the USB session. The list waits until the signer is back.
+    expect(forgetBridgeAuth).toHaveBeenCalledTimes(1)
+    expect(refreshMasters).not.toHaveBeenCalled()
+    await answer('0.18.0-beta.39')
+    expect(refreshMasters).toHaveBeenCalledTimes(1)
+    // A new list is no reason to ask for the version again.
+    expect(asked).toHaveLength(0)
+    shows('0.18.0-beta.39')
+    expect(text()).toContain('Your signer has restarted and reports v0.18.0-beta.39.')
+    expect(text()).toContain(REFUSES_UPDATES)
+    expect(offers()).toEqual([])
+  })
+
+  it('learns that the signer is locked when it refuses', async () => {
+    vi.mocked(refreshMasters).mockImplementation(async () => { lock(true) })
+    vi.mocked(streamOta).mockRejectedValue(new OtaRefused('It took no part in it.'))
+    render(OtaUpdate)
+    await answer('0.18.0-beta.36')
+    await bundled()
+    await vi.waitFor(() => expect(text()).toContain('It took no part in it.'))
+    await settled()
+    // It locks only by restarting, which ended the USB session too.
+    expect(forgetBridgeAuth).toHaveBeenCalledTimes(1)
+    expect(refreshMasters).toHaveBeenCalledTimes(1)
+    shows('0.18.0-beta.36')
+    expect(text()).toContain(REFUSES_UPDATES)
+    expect(offers()).toEqual(['Update over USB instead'])
   })
 
   it.each(['0.18.0-beta.40', null])('takes nothing from the old connection once the cable has gone (%s)', async (late) => {

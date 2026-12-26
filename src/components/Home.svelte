@@ -35,7 +35,7 @@
   import { identityKey } from '../lib/identity-key.js'
   import { identityName } from '../lib/identity-names.svelte.js'
   import { isUpgrade } from '../lib/version.js'
-  import { bundledFirmwareVersion } from '../lib/update-check.js'
+  import { bundledFirmwareVersion, updatesThroughFirmware } from '../lib/update-check.js'
   import { fetchFirmwareManifest, type FirmwareManifest } from '../lib/firmware-assets.js'
 
   type AdvancedTab = 'apps' | 'identity' | 'device' | 'logs'
@@ -233,13 +233,17 @@
     ? device.relayStatus?.board ?? null
     : fwUsbInfo?.board ?? null)
   const fwLatest = $derived(fwManifest ? bundledFirmwareVersion(fwManifest, fwBoard) : null)
+  // A locked signer refuses an update sent to its firmware. VaultUnlock's
+  // banner is what comes first.
+  const usbLocked = $derived(device.mode === 'serial' && device.masters.some((m) => m.locked === true))
   // Only nudge for a genuine upgrade. A plain `!==` fires in either direction,
   // so a signer running firmware NEWER than the bundled manifest — a locally
   // built image, or a manifest lagging a release — was told to install the
   // older one, silently reverting whatever the newer build fixed.
   const fwUpdateAvailable = $derived(
     (device.mode === 'serial' || device.mode === 'relay')
-    && isUpgrade(fwRunning, fwLatest),
+    && isUpgrade(fwRunning, fwLatest)
+    && !(usbLocked && fwManifest && updatesThroughFirmware(fwManifest, fwBoard)),
   )
 
   // One-click recovery from a USB hiccup (e.g. after pressing RESET): re-pick the

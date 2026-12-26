@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, fireEvent, screen, within, waitFor } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import Home from './Home.svelte'
-import { device, connectRelay, reconnectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
+import { device, connectRelay, getFirmwareVersion, reconnectRelay, refreshSlots, mgmtApproveSigning, mgmtClientUri, mgmtRevokeClient, mgmtUpdateClient } from '../lib/device.svelte.js'
 import { rememberDevice, setDeviceLabel } from '../lib/known-devices.js'
 import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
 import { copyText } from '../lib/clipboard.js'
@@ -406,6 +406,25 @@ describe('Home', () => {
       device.mode = 'relay'
       device.connected = true
     }
+  })
+})
+
+describe('Home: newer firmware for a signer over USB', () => {
+  it.each([
+    ['heltec-v4', false, true],
+    ['heltec-v4', true, false],
+    // Rewritten from outside its firmware, so the lock does not matter.
+    ['tdisplay', true, true],
+  ])('%s, locked %s: offered %s', async (board, locked, offered) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, label: 'master', npub: NPUB, locked }] })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': { ota: true }, tdisplay: { ota: false } } }))))
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.17.0', board })
+    render(Home)
+    await new Promise((done) => setTimeout(done, 50))
+    expect(!!screen.queryByText('Firmware v0.18.0 is available. Your signer runs v0.17.0.')).toBe(offered)
+    vi.mocked(getFirmwareVersion).mockResolvedValue(null)
+    vi.unstubAllGlobals()
+    device.mode = 'relay'
   })
 })
 

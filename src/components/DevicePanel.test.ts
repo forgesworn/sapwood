@@ -49,6 +49,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     setDisplayFlip: vi.fn(),
     getFirmwareVersion: vi.fn().mockResolvedValue(null),
     refreshMasters: vi.fn().mockResolvedValue(undefined),
+    forgetBridgeAuth: vi.fn(),
     sendVaultKeyOverRelay: vi.fn().mockResolvedValue(undefined),
     vaultRelayDevicePub: vi.fn(() => ''),
     listUnlockPhones: vi.fn(),
@@ -173,6 +174,22 @@ describe('DevicePanel: trying the list of bundled firmware again', () => {
     await fireEvent.click(await within(panel).findByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(row()).toContain('Up to date (v0.18.0)'))
     expect(panel.textContent).toContain('Your signer is up to date.')
+  })
+})
+
+describe('DevicePanel: an update for a signer over USB', () => {
+  it.each([
+    ['heltec-v4', false, true],
+    ['heltec-v4', true, false],
+    // Rewritten from outside its firmware, so the lock does not matter.
+    ['tdisplay', true, true],
+  ])('%s, locked %s: asks for attention %s', async (board, locked, card) => {
+    Object.assign(device, { mode: 'serial', masters: [{ slot: 0, locked, npub: NPUB }] })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '0.18.0', boards: { 'heltec-v4': { ota: true }, tdisplay: { ota: false } } }))))
+    vi.mocked(getFirmwareVersion).mockResolvedValue({ version: '0.17.0', board })
+    const { container } = render(DevicePanel)
+    await waitFor(() => expect(summaryRow(container, 'Firmware').textContent).toContain('Update available: v0.18.0'))
+    expect(container.querySelector('.attention-block')?.textContent?.includes('Update available') ?? false).toBe(card)
   })
 })
 

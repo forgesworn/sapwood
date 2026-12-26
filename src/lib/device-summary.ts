@@ -40,6 +40,8 @@ export interface DeviceSummaryInput {
   updateCheck: 'checking' | 'failed' | 'done'
   /** A newer firmware build than the one running. */
   updateAvailable: boolean
+  /** This board installs updates through its firmware, which refuses them while locked. */
+  updateThroughFirmware: boolean
   updateVersion: string | null
   /** The newest release has no build for this board, so "up to date" would mislead. */
   updatesPaused: boolean
@@ -54,8 +56,9 @@ export interface DeviceSummaryInput {
    *  at all. Distinguishes "update Sapwood" from "connect by USB to check". */
   atRestUnrecognised: boolean
   overUsb: boolean
-  /** The signer is locked over USB (VaultUnlock owns the unlock itself; this
-   *  only changes the After-a-power-cut row's status). */
+  /** The signer is locked over USB. VaultUnlock owns the unlock itself; this
+   *  changes the After-a-power-cut row's status, and holds back what a locked
+   *  signer refuses. */
   locked: boolean
   needsBackup: boolean
   lastExportAt: number | null
@@ -161,6 +164,8 @@ function notEncryptedAttention(input: DeviceSummaryInput): AttentionRow | null {
 
 function firmwareAttention(input: DeviceSummaryInput): AttentionRow | null {
   if (!input.updateAvailable || !input.updateVersion) return null
+  // The row still says there is one. VaultUnlock's banner is what comes first.
+  if (input.locked && input.updateThroughFirmware) return null
   return input.overUsb
     ? { id: 'firmware', dot: 'attention', label: 'Update available', text: `v${input.updateVersion} is ready to install.`, actionLabel: 'Update' }
     : { id: 'firmware', dot: 'attention', label: 'Update available', text: `v${input.updateVersion} is ready. Updates need the USB cable.`, actionLabel: 'How to update' }
