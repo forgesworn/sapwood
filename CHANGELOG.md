@@ -119,6 +119,9 @@ All notable changes to Sapwood are recorded here. Format loosely follows
   without a single reading, which is always the case over a bridge. It now says
   "No readings", and "Needs a look" after the signer restarted itself to recover
   or trimmed its report for lack of memory.
+- **The update screen says when its list of firmware did not load.** It said "No
+  bundled firmware was found" and pointed to installing your own file, both then
+  and while the list was still loading. There is now a button to try again.
 - **Disconnecting an app on a Pi disconnects that app.** Sapwood named it by its
   place in the list, which shifts when another app is approved or removed, so a
   list that had moved could cut off the wrong one.

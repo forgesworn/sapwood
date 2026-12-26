@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import OtaUpdate from './OtaUpdate.svelte'
 import { device, getFirmwareVersion } from '../lib/device.svelte.js'
+import { usbUpdate } from '../lib/usb-update.svelte.js'
 
 // Reactive, as in DevicePanel.test.ts, so a test can change the connection.
 vi.mock('../lib/device.svelte.js', async () => {
@@ -78,9 +79,9 @@ describe('OtaUpdate, where nothing is paused', () => {
   })
 })
 
-describe('OtaUpdate, when the board is not known', () => {
-  const settled = () => new Promise((done) => setTimeout(done, 50))
+const settled = () => new Promise((done) => setTimeout(done, 50))
 
+describe('OtaUpdate, when the board is not known', () => {
   it('offers no firmware over a bridge, and says why', async () => {
     Object.assign(device, { mode: 'http' })
     render(OtaUpdate)
@@ -133,6 +134,102 @@ describe('OtaUpdate, when the board is not known', () => {
     expect(text()).toContain('Your signer did not say which board it is')
     expect(text()).not.toMatch(/bridge|No bundled firmware|paused/)
     expect(screen.getByRole('link', { name: 'Flasher' }).getAttribute('href')).toBe('#/flash')
+  })
+})
+
+describe('OtaUpdate over USB, when the list of bundled firmware is not there', () => {
+  const LOADING = 'Checking for updates…'
+  const FAILED = 'The list of firmware bundled with this app did not load, so none is offered here.'
+  const NEITHER = /Checking for updates|did not load/
+  const unreachable = async () => { throw new TypeError('Failed to fetch') }
+  const retry = () => screen.queryByRole<HTMLButtonElement>('button', { name: 'Try again' })
+  const signer = (info: { version: string; board: string } | null) =>
+    vi.mocked(getFirmwareVersion).mockResolvedValue(info as Awaited<ReturnType<typeof getFirmwareVersion>>)
+
+  beforeEach(() => { signer({ version: '0.18.0-beta.36', board: 'heltec-v4' }) })
+
+  it('is still looking until the list arrives', async () => {
+    let arrive!: (list: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { arrive = resolve })))
+    render(OtaUpdate)
+    await settled()
+    expect(text()).toContain(LOADING)
+    expect(text()).not.toMatch(/did not load|No bundled firmware/)
+    expect(offers()).toEqual([])
+    arrive(new Response(JSON.stringify(MANIFEST)))
+    await vi.waitFor(() => expect(offers()).toContain('Update to v0.18.0-beta.39 →'))
+    expect(text()).not.toMatch(NEITHER)
+  })
+
+  it.each([
+    ['is out of reach', unreachable],
+    ['is missing', async () => new Response('', { status: 404 })],
+    ['turns out to be a web page', async () => new Response('<!doctype html>')],
+  ])('says the list did not load when it %s', async (_why, read) => {
+    vi.stubGlobal('fetch', vi.fn(read))
+    render(OtaUpdate)
+    await settled()
+    expect(text()).toContain(FAILED)
+    expect(text()).not.toMatch(/Checking for updates|No bundled firmware/)
+    expect(offers()).toEqual([])
+    expect(retry()).toBeTruthy()
+    // A file the owner picked is their own choice, and still goes through.
+    await fireEvent.click(screen.getByRole('button', { name: /install a firmware file/ }))
+    expect(text()).toContain('Choose a firmware .bin file')
+  })
+
+  it('tries again when asked, and says so to the page it is on', async () => {
+    const onretry = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(unreachable))
+    render(OtaUpdate, { props: { onretry } })
+    await settled()
+
+    let fail!: (why: Error) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((_, reject) => { fail = reject })))
+    await fireEvent.click(retry()!)
+    expect(text()).toContain(LOADING)
+    fail(new TypeError('Failed to fetch'))
+    await vi.waitFor(() => expect(text()).toContain(FAILED))
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(MANIFEST))))
+    await fireEvent.click(retry()!)
+    await vi.waitFor(() => expect(offers()).toContain('Update to v0.18.0-beta.39 →'))
+    expect(text()).not.toMatch(NEITHER)
+    expect(onretry).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not try again in the middle of an install', async () => {
+    vi.stubGlobal('fetch', vi.fn(unreachable))
+    render(OtaUpdate)
+    await settled()
+    expect(retry()?.disabled).toBe(false)
+    usbUpdate.status = 'uploading'
+    await vi.waitFor(() => expect(retry()?.disabled).toBe(true))
+    usbUpdate.status = 'idle'
+  })
+
+  it.each([
+    ['has not answered', () => { vi.mocked(getFirmwareVersion).mockReturnValue(new Promise(() => {})) }, 'Reading which firmware your signer has'],
+    ['did not name its board', () => { signer(null) }, 'Your signer did not say which board it is'],
+    ['is behind a bridge', () => { Object.assign(device, { mode: 'http' }) }, 'Sapwood cannot tell which board a bridge is using'],
+  ])('says the more useful thing about a signer that %s', async (_what, given, says) => {
+    for (const read of [unreachable, () => new Promise(() => {})]) {
+      document.body.replaceChildren()
+      vi.stubGlobal('fetch', vi.fn(read))
+      given()
+      render(OtaUpdate)
+      await settled()
+      expect(text()).toContain(says)
+      expect(text()).not.toMatch(NEITHER)
+    }
+  })
+
+  it('says there is none only when the list has nothing for the board', async () => {
+    signer({ version: '0.18.0-beta.36', board: 'heltec-v3' })
+    render(OtaUpdate)
+    await settled()
+    expect(text()).toContain('No bundled firmware was found. Use your own .bin below.')
+    expect(retry()).toBeNull()
   })
 })
 

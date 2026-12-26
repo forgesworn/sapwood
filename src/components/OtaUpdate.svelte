@@ -44,7 +44,9 @@
   // a signer that named its board.
   let suggestUsb = $state(false)
 
-  let available = $state<FirmwareManifest | null>(null)
+  // The list of firmware that ships with this app. Undefined while it loads,
+  // null if it did not.
+  let available = $state<FirmwareManifest | null | undefined>()
   // What the signer on the cable says it is. Undefined until it has answered,
   // null if it never did.
   let usbInfo = $state<{ version: string; board: string } | null | undefined>()
@@ -86,13 +88,15 @@
     !!running && !!latest && (compareVersions(running, latest) ?? 0) > 0,
   )
 
-  onMount(async () => {
-    // What firmware ships with this app…
+  async function loadList() {
+    available = undefined
     try {
       available = await fetchFirmwareManifest()
-    } catch { /* not bundled / offline — fall back to the manual picker */ }
-
-  })
+    } catch {
+      available = null
+    }
+  }
+  onMount(loadList)
 
   // What the connected device is running over USB (older firmware → null).
   // Re-read on every reconnect so a post-update replug turns the optimistic
@@ -245,8 +249,10 @@
   interface Props {
     /** False when nested under a parent heading (e.g. a collapsible section summary). */
     heading?: boolean
+    /** The owner asked for the list of bundled firmware again. */
+    onretry?: () => void
   }
-  let { heading = true }: Props = $props()
+  let { heading = true, onretry }: Props = $props()
 </script>
 
 {#snippet pausedNotice()}
@@ -325,6 +331,11 @@
         Your signer did not say which board it is, so no firmware is offered here. Disconnect and
         connect again, or choose your board in the <a href="#/flash">Flasher</a>.
       </p>
+    {:else if available === undefined}
+      <p class="hint">Checking for updates…</p>
+    {:else if !available}
+      <p class="hint">The list of firmware bundled with this app did not load, so none is offered here.</p>
+      <button class="btn btn-secondary btn-sm" disabled={busy} onclick={() => { void loadList(); onretry?.() }}>Try again</button>
     {:else if upToDate}
       {#if runningAhead}
         <p class="success-text fw-ok">
