@@ -4148,6 +4148,31 @@ describe('paged app list', () => {
     }
   })
 
+  it.each([
+    ['heltec-v4', 'Firmware updates for this board are paused, so manage its apps over USB.'],
+    ['tdisplay', 'Manage its apps over USB, or update its firmware so the list comes in pages.'],
+  ])('relay: says what a %s can do when its firmware cannot send the whole list', async (board, advice) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      version: '0.18.0-beta.53',
+      boards: { 'heltec-v4': { version: '0.18.0-beta.39' }, tdisplay: { version: '0.18.0-beta.53' } },
+    }))))
+    const { pubHex } = freshMaster()
+    resolveMock.mockResolvedValue(new Map())
+    relayRequestMock.mockImplementation(async (method: unknown) => {
+      if (method === 'get_status') return status(pubHex, { version: '0.18.0-beta.39', board, capabilities: ['sign_event'] })
+      if (method === 'get_network_config') return remoteNetworkResponse()
+      if (method === 'list_clients') throw new Error('client list too large for one reply (70000 bytes; the limit is 65535)')
+      return { ok: true }
+    })
+    await connectRelay(pubHex, ['wss://r.example'])
+    try {
+      expect(device.statusError).toBe(`The signer cannot send this app list over WiFi in one reply. ${advice}`)
+    } finally {
+      await disconnect()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('relay: a next that does not advance stops with an error and never loops', async () => {
     const { pubHex } = freshMaster()
     resolveMock.mockResolvedValue(new Map())

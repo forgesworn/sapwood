@@ -107,11 +107,17 @@ export function usbPage(payload: Uint8Array): RawSlotPage {
   throw new SlotPageError('Malformed USB slot list payload')
 }
 
+/** The refusal of a list that newer firmware would send in pages. */
+export const LIST_TOO_LARGE = /client list too large/i
+
 /** The owner-facing words for a refused relay `list_clients`, from the
- *  signer's error text. Anything unrecognised passes through unchanged. */
-export function relayListRefusal(message: string): string {
-  if (/client list too large/i.test(message)) {
-    return 'The signer cannot send this app list over WiFi in one reply. Manage its apps over USB, or update its firmware so the list comes in pages.'
+ *  signer's error text. Anything unrecognised passes through unchanged.
+ *  `paused` is for a board that has no newer firmware to install. */
+export function relayListRefusal(message: string, paused = false): string {
+  if (LIST_TOO_LARGE.test(message)) {
+    return `The signer cannot send this app list over WiFi in one reply. ${paused
+      ? 'Firmware updates for this board are paused, so manage its apps over USB.'
+      : 'Manage its apps over USB, or update its firmware so the list comes in pages.'}`
   }
   if (/low on memory/i.test(message)) {
     return 'The signer is low on memory, so it could not list its apps. Wait a moment and try again.'
