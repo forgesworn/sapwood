@@ -18,7 +18,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 }),
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], approvals: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 }),
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
@@ -215,6 +215,29 @@ describe('Home', () => {
     expect(mgmtRevokeClient).not.toHaveBeenCalled()
     await fireEvent.click(within(recovery).getByText('Close'))
     expect(screen.queryByRole('img', { name: 'Pairing QR code' })).toBeNull()
+  })
+
+  it('over a bridge, shows a device that waits for the owner, and the help says where to look', async () => {
+    const d = device as unknown as { mode: string; slots: unknown[]; approvals: unknown[] }
+    d.mode = 'http'
+    d.slots = [{
+      slot_index: 4, label: 'Notes', current_pubkey: 'c'.repeat(64), signing_approved: true,
+      allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT,
+    }]
+    render(Home)
+    expect(screen.queryByRole('heading', { name: 'Pending approval' })).toBeNull()
+    await fireEvent.click(screen.getByText('Reconnect app'))
+    const help = screen.getByRole('region', { name: 'Reconnect Notes' })
+    expect(within(help).getByText(/If your Heartwood is software with no board/).textContent).toContain('approve the new device here')
+    d.approvals = [{
+      id: 'a1', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes', master_slot: 0,
+      client_pubkey: 'a'.repeat(64), replaces_oldest: false, age_secs: 0,
+    }]
+    await tick()
+    expect(screen.getByRole('heading', { name: 'Pending approval' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+    d.mode = 'relay'
+    d.approvals = []
   })
 
   it('shows an app still to connect its link again, without the steps for one that has, and hides it', async () => {

@@ -2,7 +2,7 @@
 // activity, and the errors shown for it. It is changed by device.svelte.ts and the
 // files which that re-exports.
 import type { BridgeSigner } from './http.js'
-import type { ConnectSlot, MasterInfo } from './types.js'
+import type { ConnectSlot, MasterInfo, PendingApproval } from './types.js'
 import { bridgeSignerLocked } from './locked.js'
 import { kindLabel } from './kinds.js'
 import { markPairingBackupStale } from './pairing-backup.js'
@@ -126,7 +126,7 @@ export const device = $state({
    *  keeps the common same-session copy path instant. */
   slotUris: {} as Record<number, string>,
   pendingClients: [] as PendingClient[],
-  approvals: [] as Record<string, unknown>[],
+  approvals: [] as PendingApproval[],
   selectedSlot: 0,
   logs: [] as string[],
   signerActivity: [] as SignerActivityEntry[],

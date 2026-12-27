@@ -48,6 +48,9 @@
     <li>In the app, scan this QR code or paste the pairing link to reconnect to the same identity.</li>
     <li>If Heartwood shows <strong>ADD DEVICE</strong> (<strong>rebind</strong> on older firmware), hold its button to approve the new device.
       Stay beside Heartwood while pairing: automatic signing does not skip this approval.</li>
+    {#if device.mode === 'http'}
+      <li>If your Heartwood is software with no board, approve the new device here within a minute, under <strong>Pending approval</strong>.</li>
+    {/if}
     <li>Return to the app and retry the action that failed. Signing in alone does not prove it can decrypt.</li>
   </ol>
   <p>This reuses the existing connection and its permissions. You do not need to disconnect it first.</p>

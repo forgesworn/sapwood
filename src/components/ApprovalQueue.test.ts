@@ -1,22 +1,77 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { device, httpTransport } from '../lib/device.svelte.js'
+import type { PendingApproval } from '../lib/types.js'
 import ApprovalQueue from './ApprovalQueue.svelte'
 
 vi.mock('../lib/device.svelte.js', () => ({
-  device: { approvals: [] as Record<string, unknown>[] },
+  device: { approvals: [] as PendingApproval[] },
   httpTransport: { resolveApproval: vi.fn() },
 }))
 
 const resolveApproval = httpTransport.resolveApproval as unknown as ReturnType<typeof vi.fn>
 
+// As `list_approvals` in heartwoodd/src/backend/soft.rs writes them.
+const signature: PendingApproval = {
+  id: 'a1', method: 'sign_event', event_kind: 1, content_preview: 'Good morning', slot_label: 'Damus',
+  master_slot: 0, client_pubkey: 'd'.repeat(64), replaces_oldest: false, age_secs: 3,
+}
+const newDevice: PendingApproval = {
+  id: 'a2', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes',
+  master_slot: 0, client_pubkey: '1a2b3c4d' + '0'.repeat(48) + '5e6f7a8b', replaces_oldest: false, age_secs: 1,
+}
+const shown = () => document.querySelector('.card')?.textContent?.replace(/\s+/g, ' ') ?? ''
+
 beforeEach(() => {
   resolveApproval.mockReset()
-  device.approvals = [{ id: 'a1', method: 'sign_event', kind: 1, client_label: 'Test app' }]
+  device.approvals = [signature]
 })
 
 describe('ApprovalQueue', () => {
+  it('says what is to be signed, and for which app', () => {
+    render(ApprovalQueue)
+    expect(shown()).toContain('Note (1)')
+    expect(shown()).toContain('Damus')
+    expect(shown()).toContain('Good morning')
+  })
+
+  it('says which app a new device would join, and what approving it gives', () => {
+    device.approvals = [newDevice]
+    render(ApprovalQueue)
+    expect(shown()).toContain('New device for Notes')
+    expect(shown()).toContain('1a2b3c4d…5e6f7a8b')
+    expect(shown()).toContain('Approve it only if you are connecting it now')
+    expect(shown()).not.toMatch(/oldest|null|connect\b/)
+  })
+
+  it('warns when approving a device removes another', () => {
+    device.approvals = [{ ...newDevice, replaces_oldest: true }]
+    render(ApprovalQueue)
+    expect(shown()).toContain('This pairing is full, so approving it removes the oldest device.')
+  })
+
+  it('warns that a request from an app that is not paired can come from anyone', () => {
+    const warning = 'Anyone who knows your signer’s address can send this. Deny it unless you know what it is.'
+    render(ApprovalQueue)
+    expect(shown()).not.toContain(warning)
+    cleanup()
+    device.approvals = [{ ...signature, slot_label: '' }]
+    render(ApprovalQueue)
+    expect(shown()).toContain('Not paired')
+    expect(shown()).toContain('Good morning')
+    expect(shown()).toContain(warning)
+  })
+
+  it('shows a request from an older heartwoodd, which does not send the key', () => {
+    const { client_pubkey: _key, replaces_oldest: _oldest, ...older } = signature
+    device.approvals = [{ ...older, method: 'nip44_decrypt', event_kind: null, content_preview: '' }]
+    render(ApprovalQueue)
+    expect(shown()).toContain('nip44_decrypt')
+    expect(shown()).toContain('Damus')
+    expect(shown()).not.toMatch(/null|undefined/)
+  })
+
   it('shows the reason and keeps the card when deny fails, then allows a retry', async () => {
     resolveApproval.mockResolvedValueOnce({ ok: false, error: 'daemon is locked' })
     render(ApprovalQueue)

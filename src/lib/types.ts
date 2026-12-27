@@ -8,6 +8,24 @@ export interface ClientApproval {
   legacy_identity_tags: string[]
 }
 
+/** A request that heartwoodd's software signer holds until the owner answers
+ *  (matches `list_approvals` in heartwoodd/src/backend/soft.rs). */
+export interface PendingApproval {
+  id: string
+  /** `connect` when a new device asks to join a pairing already in use. */
+  method: string
+  event_kind: number | null
+  content_preview: string
+  /** Empty when the request came from an app that is not paired. */
+  slot_label: string
+  master_slot: number
+  age_secs: number
+  /** Not sent by a heartwoodd built before 27 December 2026. */
+  client_pubkey?: string
+  /** Approving this device removes the oldest one on its pairing. */
+  replaces_oldest?: boolean
+}
+
 /** A named connection slot (matches common/src/policy.rs::ConnectSlot). */
 export interface ConnectSlot {
   slot_index: number
