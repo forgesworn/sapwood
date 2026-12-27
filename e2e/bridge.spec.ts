@@ -101,6 +101,8 @@ test('an app is connected through a bridge, in step with the cards on its signer
   /** The card on the signer. While it is up, the bridge has no turn to give. */
   let card: 'backup' | 'update' | null = null
   let hold = () => {}
+  /** Another app's request reaches the signer just before the limits do. */
+  let overtaken = true
   const sent: unknown[] = []
   await connect(page, (path, route) => {
     const method = route.request().method()
@@ -109,7 +111,10 @@ test('an app is connected through a bridge, in step with the cards on its signer
       return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
     }
     if (!path.startsWith('/api/slots/0')) return
-    if (card) return answer(route, 423, { error: 'device busy -- signing in progress' })
+    if (card || (method === 'PUT' && overtaken)) {
+      if (!card) overtaken = false
+      return answer(route, 423, { error: 'device busy -- signing in progress' })
+    }
     if (method !== 'GET') sent.push([method, path, route.request().postDataJSON()])
     if (method === 'POST') { card = 'backup'; return answer(route, 201, { slot_index: 0, label: 'Notes', secret: '5'.repeat(64) }) }
     if (method === 'PUT') {
@@ -130,6 +135,8 @@ test('an app is connected through a bridge, in step with the cards on its signer
   const banner = page.locator('.pairing-banner')
   await expect(banner).toContainText('Your signer is busy. If it shows “Export backup?”')
   card = null
+  // A short press would refuse this card, so it is named however long the wait.
+  await expect.poll(() => card).toBe('update')
   await expect(banner).toContainText('When it shows “Update Notes?”, hold its button for 2 seconds to approve.')
   await expect(page.getByRole('button', { name: 'Waiting for your signer…' })).toBeVisible()
   hold()

@@ -1,7 +1,7 @@
 <script lang="ts">
   import UsbHandover from './components/UsbHandover.svelte'
   import ErrorNotice from './components/ErrorNotice.svelte'
-  import { BUSY_PROMPT } from './lib/button-prompt.js'
+  import { signerPrompt } from './lib/button-prompt.js'
   import StorageNotice from './components/StorageNotice.svelte'
   import ConnectionPicker from './components/ConnectionPicker.svelte'
   import ApiTokenPrompt from './components/ApiTokenPrompt.svelte'
@@ -41,7 +41,7 @@
   // operations (multi-master re-encryption, full wipe) can hold the ACK for
   // tens of seconds; a live counter is the difference between "working" and
   // "wedged".
-  const awaiting = $derived(device.signerBusy ? BUSY_PROMPT : device.awaitingButton)
+  const awaiting = $derived(signerPrompt(device.awaitingButton, device.signerBusy))
   let awaitingSince = $state<number | null>(null)
   let awaitingElapsed = $state(0)
   $effect(() => {
