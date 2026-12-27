@@ -183,6 +183,7 @@ httpTransport.on((event: HttpEvent) => {
       device.apiTokenRejected = false
       device.identitiesRead = false
       device.bridgeSigner = null
+      device.softwareSigner = event.software
       refreshMasters()
       break
     case 'disconnected':
@@ -199,6 +200,7 @@ httpTransport.on((event: HttpEvent) => {
         device.signerActivity = []
         device.bridgeInfo = null
         device.bridgeSigner = null
+        device.softwareSigner = false
       }
       break
     case 'frame':

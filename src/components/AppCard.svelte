@@ -30,6 +30,12 @@
         line: 'Its exact policy does not include signing. To let it sign, connect it again with a preset that names the event kinds.',
       }
     }
+    if (device.softwareSigner && !slot.auto_approve) {
+      return { badge: 'asks each time', line: 'Each request, reading messages included, waits for your approval in Sapwood.' }
+    }
+    if (device.softwareSigner && !slot.signing_approved) {
+      return { badge: 'paired', line: 'Each signature waits for your approval in Sapwood.' }
+    }
     if (!slot.signing_approved) {
       return { badge: 'paired', line: `Not allowed to sign yet.${slot.strict_permissions ? '' : ' The signer asks for its button when the app tries.'}` }
     }

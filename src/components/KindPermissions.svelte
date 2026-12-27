@@ -5,6 +5,7 @@
   // strict v2: listed = automatic/button according to auto_approve; unlisted = denied.
   // legacy:    listed = automatic/button; unlisted falls back to the device button.
   // When signing_approved is false (TOFU state), no signing is possible yet.
+  // A software signer has no button: where a board asks for it, the request waits for approval.
 
   interface Props {
     allowedKinds: number[]
@@ -14,13 +15,15 @@
     strictPermissions?: boolean
     /** Whether the exact method ceiling includes sign_event at all. */
     signingIncluded?: boolean
+    /** A signer with no board, and so no button. */
+    software?: boolean
     updating: boolean
     onchange: (kinds: number[] | null) => void
   }
 
   let {
     allowedKinds, unrestricted, signingApproved,
-    autoApprove = true, strictPermissions = false, signingIncluded = true,
+    autoApprove = true, strictPermissions = false, signingIncluded = true, software = false,
     updating, onchange,
   }: Props = $props()
 
@@ -121,6 +124,7 @@
   )
 
   type EffectiveKindState = 'auto' | 'button' | 'denied'
+  const asksFirst = $derived(software ? 'waits for your approval' : 'button required')
 
   function effectiveState(kind: number): EffectiveKindState {
     const listed = isAllowed(kind)
@@ -129,6 +133,7 @@
   }
 
   const summaryText = $derived.by(() => {
+    if (software && !autoApprove) return 'Every signature waits for your approval'
     if (unrestricted) return autoApprove ? 'All kinds auto-signed' : 'All kinds require button'
     if (strictPermissions) {
       return autoApprove
@@ -151,7 +156,7 @@
   {:else if !signingApproved}
     <div class="perms-tofu">
       <span class="perms-tofu-dot"></span>
-      <span class="perms-tofu-label">Awaiting first approval on device</span>
+      <span class="perms-tofu-label">{software ? 'Each signature waits for your approval' : 'Awaiting first approval on device'}</span>
     </div>
   {:else}
     <div class="perms-header">
@@ -159,7 +164,7 @@
         <span class="perms-chevron" class:open={expanded}>{'\u25B8'}</span>
         <span class="perms-label">Signing</span>
         {#if updating}
-          <span class="perms-waiting">Confirm on device…</span>
+          <span class="perms-waiting">{software ? 'Saving…' : 'Confirm on device…'}</span>
         {:else}
           <span class="perms-summary" class:restricted={!unrestricted}>{summaryText}</span>
         {/if}
@@ -175,7 +180,8 @@
           ? 'Allow all includes unknown and future kinds.'
           : strictPermissions
             ? 'Unknown or unlisted kinds are denied by this exact policy.'
-            : 'Unknown or unlisted kinds prompt on the signer.'}
+            : software ? 'Unknown or unlisted kinds wait for your approval.'
+              : 'Unknown or unlisted kinds prompt on the signer.'}
       </div>
 
       <div class="perms-grid">
@@ -189,7 +195,7 @@
               class:prompt={state === 'button'}
               class:denied={state === 'denied'}
               onclick={() => toggle(ki.kind)}
-              title="{ki.label} (kind {ki.kind}): {state === 'auto' ? 'auto-sign' : state === 'button' ? 'button required' : 'denied (exact policy)'}"
+              title="{ki.label} (kind {ki.kind}): {state === 'auto' ? 'auto-sign' : state === 'button' ? asksFirst : 'denied (exact policy)'}"
             >
               <span class="chip-dot" style="background: {state === 'auto' ? 'var(--green)' : state === 'button' ? 'var(--amber)' : 'var(--red)'}"></span>
               {ki.label}
@@ -202,7 +208,7 @@
             class="kind-chip allowed"
             class:prompt={state === 'button'}
             onclick={() => toggle(kind)}
-            title="{kindLabel(kind)}: {state === 'auto' ? 'auto-sign' : 'button required'}"
+            title="{kindLabel(kind)}: {state === 'auto' ? 'auto-sign' : asksFirst}"
           >
             <span class="chip-dot" style="background: {state === 'auto' ? 'var(--green)' : 'var(--amber)'}"></span>
             {kindLabel(kind)}
@@ -234,7 +240,7 @@
         {#if autoApprove}
           <span class="legend-item"><span class="legend-dot" style="background: var(--green)"></span>Auto-sign</span>
         {/if}
-        <span class="legend-item"><span class="legend-dot" style="background: var(--amber)"></span>Button required</span>
+        <span class="legend-item"><span class="legend-dot" style="background: var(--amber)"></span>{software ? 'Waits for your approval' : 'Button required'}</span>
         {#if strictPermissions && !unrestricted}
           <span class="legend-item"><span class="legend-dot" style="background: var(--red)"></span>Denied</span>
         {/if}

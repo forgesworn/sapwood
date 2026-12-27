@@ -36,7 +36,8 @@
   }
 
   const hex = $derived(masterHex(masterIdx))
-  const relays = $derived(hex ? relaysFor(hex) : [])
+  // The last flash was of a board, so its relays are not a software signer's.
+  const relays = $derived(hex && !device.softwareSigner ? relaysFor(hex) : [])
   const nameOk = $derived(name === '' || isValidNip05Name(name))
 
   const snippet = $derived.by(() => {
@@ -73,8 +74,9 @@
       {#if !device.connected || device.masters.length === 0}
         <p class="empty">Connect to your signer first: the file names its identity and relays.</p>
       {:else if relays.length === 0}
-        <p class="empty">This signer has no known relays. Discovery needs the WiFi relay list,
-          set in Device &gt; Network.</p>
+        <p class="empty">{device.softwareSigner
+          ? 'Sapwood does not know which relays this signer uses, and the file has to name them.'
+          : 'This signer has no known relays. Discovery needs the WiFi relay list, set in Device > Network.'}</p>
       {:else}
         {#if device.masters.length > 1}
           <label class="field">

@@ -5356,7 +5356,7 @@ describe('an error over a bridge', () => {
     frame: { type: masterSlot === undefined ? FrameType.PROVISION_LIST_RESPONSE : 0x43, payload: new TextEncoder().encode(JSON.stringify(entries)) },
   })
   const fail = (message: string, masterSlot?: number) => tell({ kind: 'read-failed', message, masterSlot })
-  const connect = () => tell({ kind: 'connected', port: 'HTTP http://bridge' })
+  const connect = (software = false) => tell({ kind: 'connected', port: 'HTTP http://bridge', software })
 
   beforeEach(() => { device.selectedSlot = 0; connect(); list() })
   afterEach(() => { tell({ kind: 'disconnected' }); device.error = device.statusError = null })
@@ -5384,6 +5384,17 @@ describe('an error over a bridge', () => {
     expect(device.statusError).toBe('no identities')
     list()
     expect(device.statusError).toBeNull()
+  })
+
+  it('knows a software signer until that connection ends', () => {
+    expect(device.softwareSigner).toBe(false)
+    connect(true)
+    expect(device.softwareSigner).toBe(true)
+    connect()
+    expect(device.softwareSigner).toBe(false)
+    connect(true)
+    tell({ kind: 'disconnected' })
+    expect(device.softwareSigner).toBe(false)
   })
 
   it('tells an identity list that was never read from an empty one', () => {
@@ -5864,6 +5875,15 @@ describe('a change the signer makes but cannot save', () => {
       expect(update).toHaveBeenCalledWith(0, 2, { allowed_kinds: [1] }, CLIENT)
       expect(prompt).toMatch(/“Update gossip\?”.*hold its button/)
       expect(device.awaitingButton).toBeNull()
+      expect(device.slots[0]?.allowed_kinds).toEqual([1])
+    })
+
+    it('asks for no button on a software signer, which has none', async () => {
+      const prompts: (string | null)[] = []
+      update.mockImplementation(async () => { prompts.push(device.awaitingButton); held = [limited]; return reply(FrameType.ACK) })
+      device.softwareSigner = true
+      try { expect(await mgmtUpdateClient(2, { allowed_kinds: [1] }, FP)).toBe(true) } finally { device.softwareSigner = false }
+      expect(prompts).toEqual([null])
       expect(device.slots[0]?.allowed_kinds).toEqual([1])
     })
 

@@ -560,7 +560,8 @@
   async function handleReset() {
     resetPending = true
     resetResult = null
-    device.awaitingButton = 'Hold the signer’s button to confirm the wipe. It then erases and verifies every region, which can take up to a minute.'
+    const software = device.softwareSigner
+    if (!software) device.awaitingButton = 'Hold the signer’s button to confirm the wipe. It then erases and verifies every region, which can take up to a minute.'
     try {
       const frame = overBridge
         ? await httpTransport.factoryReset()
@@ -569,9 +570,13 @@
             [FrameType.ACK, FrameType.NACK],
             60_000,
           )
-      resetResult = frame.type === FrameType.ACK
-        ? 'Factory reset complete. The device will reboot.'
-        : 'Factory reset rejected by the device.'
+      if (frame.type !== FrameType.ACK) resetResult = 'Factory reset rejected by the device.'
+      else if (software) {
+        // It is locked now, and a locked one lists nothing to replace these with.
+        device.masters = []
+        device.slots = []
+        resetResult = 'Everything is erased. The signer stays locked until it is given a new passphrase.'
+      } else resetResult = 'Factory reset complete. The device will reboot.'
     } catch (e) {
       resetResult = e instanceof Error ? e.message : 'Factory reset failed'
     } finally {
@@ -645,7 +650,7 @@
     overUsb,
     overBridge,
     locked: isLocked(device),
-    needsBackup: pairingBackup.needsBackup,
+    needsBackup: pairingBackup.needsBackup && !device.softwareSigner,
     lastExportAt: pairingBackup.lastExportAt,
     crash: !!lastReset?.crash,
     fragmented,
@@ -1008,37 +1013,39 @@
       </details>
     {/if}
 
-    <!-- Firmware -->
-    <details class="section-row" bind:this={firmwareSection} bind:open={firmwareOpen}>
-      <summary>
-        <h3 class="section-row-title">Firmware</h3>
-        <span class="section-row-state"><span class="dot dot-{firmwareDot}" aria-hidden="true"></span>{firmwareStateWord}</span>
-      </summary>
-      <OtaUpdate
-        heading={false}
-        onretry={() => { firmwareChecks++ }}
-        onreading={(info) => { usbHealth = info }}
-      />
-    </details>
+    {#if !device.softwareSigner}
+      <!-- Firmware -->
+      <details class="section-row" bind:this={firmwareSection} bind:open={firmwareOpen}>
+        <summary>
+          <h3 class="section-row-title">Firmware</h3>
+          <span class="section-row-state"><span class="dot dot-{firmwareDot}" aria-hidden="true"></span>{firmwareStateWord}</span>
+        </summary>
+        <OtaUpdate
+          heading={false}
+          onretry={() => { firmwareChecks++ }}
+          onreading={(info) => { usbHealth = info }}
+        />
+      </details>
 
-    <!-- Backup and restore app pairings -->
-    {#if overUsb}
-      <details class="section-row" bind:this={backupSection} bind:open={backupOpen}>
-        <summary>
-          <h3 class="section-row-title">Backup</h3>
-          <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
-        </summary>
-        <Backup heading={false} updatesPaused={!!updateInfo?.releaseWithoutBoard} />
-      </details>
-    {:else}
-      <details class="section-row" bind:open={backupOpen}>
-        <summary>
-          <h3 class="section-row-title">Backup</h3>
-          <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
-        </summary>
-        <p class="hint">App pairings and the bridge secret are backed up over USB. The signer asks
-          for a button press.</p>
-      </details>
+      <!-- Backup and restore app pairings -->
+      {#if overUsb}
+        <details class="section-row" bind:this={backupSection} bind:open={backupOpen}>
+          <summary>
+            <h3 class="section-row-title">Backup</h3>
+            <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
+          </summary>
+          <Backup heading={false} updatesPaused={!!updateInfo?.releaseWithoutBoard} />
+        </details>
+      {:else}
+        <details class="section-row" bind:open={backupOpen}>
+          <summary>
+            <h3 class="section-row-title">Backup</h3>
+            <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
+          </summary>
+          <p class="hint">App pairings and the bridge secret are backed up over USB. The signer asks
+            for a button press.</p>
+        </details>
+      {/if}
     {/if}
 
     <!-- Network mode -->
@@ -1047,7 +1054,7 @@
         <h3 class="section-row-title">Network</h3>
         <span class="section-row-state">{networkStateWord}</span>
       </summary>
-      <Connectivity heading={false} />
+      {#if !device.softwareSigner}<Connectivity heading={false} />{/if}
       <DefaultRelays />
       {#if overUsb && !locked}
         <details class="disclosure advanced-block">
@@ -1082,47 +1089,49 @@
       {/if}
     </details>
 
-    <!-- Display and light -->
-    <details class="section-row" bind:open={displayOpen}>
-      <summary>
-        <h3 class="section-row-title">Display and light</h3>
-        <span class="section-row-state">{displayStateWord}</span>
-      </summary>
-      <p class="hint">Screen orientation and the activity light's log detail.</p>
-      {#if device.mode === 'relay' && typeof device.relayStatus?.log_quiet === 'boolean'}
-        <div class="log-quiet">
-          <span class="lq-label">Activity light and log detail</span>
-          <TogglePair
-            label="Activity light and log detail"
-            onLabel="Detailed"
-            offLabel="Quiet"
-            value={!device.relayStatus.log_quiet}
-            pending={logQuietPending}
-            onchange={(detailed) => setLogQuiet(!detailed)}
-          />
-          <p class="hint-sm no-gap">The signer's blue activity light flashes with its log output. Quiet keeps
-            warnings only, so the light stays dark in normal use.</p>
-        </div>
-      {/if}
-      {#if locked}
-        <p class="hint-sm">The signer is locked. Unlock it above to change this.</p>
-      {:else if screenFlip !== null}
-        <div class="log-quiet">
-          <span class="lq-label">Screen orientation</span>
-          <TogglePair
-            label="Screen orientation"
-            onLabel="Upright"
-            offLabel="Flipped"
-            value={!screenFlip}
-            pending={flipPending}
-            onchange={(upright) => turnScreen(!upright)}
-          />
-          <p class="hint-sm no-gap">Turn the picture round if the signer sits the other way up, for the
-            other hand or a case. The button labels on its cards move with it. On the signer itself: hold its
-            button on the DEVICE page.</p>
-        </div>
-      {/if}
-    </details>
+    {#if !device.softwareSigner}
+      <!-- Display and light -->
+      <details class="section-row" bind:open={displayOpen}>
+        <summary>
+          <h3 class="section-row-title">Display and light</h3>
+          <span class="section-row-state">{displayStateWord}</span>
+        </summary>
+        <p class="hint">Screen orientation and the activity light's log detail.</p>
+        {#if device.mode === 'relay' && typeof device.relayStatus?.log_quiet === 'boolean'}
+          <div class="log-quiet">
+            <span class="lq-label">Activity light and log detail</span>
+            <TogglePair
+              label="Activity light and log detail"
+              onLabel="Detailed"
+              offLabel="Quiet"
+              value={!device.relayStatus.log_quiet}
+              pending={logQuietPending}
+              onchange={(detailed) => setLogQuiet(!detailed)}
+            />
+            <p class="hint-sm no-gap">The signer's blue activity light flashes with its log output. Quiet keeps
+              warnings only, so the light stays dark in normal use.</p>
+          </div>
+        {/if}
+        {#if locked}
+          <p class="hint-sm">The signer is locked. Unlock it above to change this.</p>
+        {:else if screenFlip !== null}
+          <div class="log-quiet">
+            <span class="lq-label">Screen orientation</span>
+            <TogglePair
+              label="Screen orientation"
+              onLabel="Upright"
+              offLabel="Flipped"
+              value={!screenFlip}
+              pending={flipPending}
+              onchange={(upright) => turnScreen(!upright)}
+            />
+            <p class="hint-sm no-gap">Turn the picture round if the signer sits the other way up, for the
+              other hand or a case. The button labels on its cards move with it. On the signer itself: hold its
+              button on the DEVICE page.</p>
+          </div>
+        {/if}
+      </details>
+    {/if}
 
     <!-- Diagnostics -->
     <details class="section-row" bind:this={diagnosticsSection} bind:open={diagnosticsOpen}>
@@ -1283,8 +1292,9 @@
       <div class="danger-row">
         <div class="danger-info">
           <span class="danger-name">Factory reset</span>
-          <span class="hint-sm">Erases all keys, apps, bridge secret and PIN. Irreversible.
-            The device asks for its button to confirm.</span>
+          <span class="hint-sm">{device.softwareSigner
+            ? 'Erases all keys and apps straight away. Irreversible. Nothing else will ask.'
+            : 'Erases all keys, apps, bridge secret and PIN. Irreversible. The device asks for its button to confirm.'}</span>
           {#if device.connected && !canReset}
             <span class="hint-sm">Not available over WiFi. Wiping the signer needs it in your
               hands. Plug it in over USB.</span>
@@ -1294,7 +1304,7 @@
           label="Factory reset"
           question="Erase everything on this signer?"
           confirmLabel="Yes, erase it all"
-          busyLabel="Waiting for the button…"
+          busyLabel={device.softwareSigner ? 'Erasing…' : 'Waiting for the button…'}
           busy={resetPending}
           disabled={!canReset}
           onconfirm={handleReset}

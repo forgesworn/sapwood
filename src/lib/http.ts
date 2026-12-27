@@ -6,7 +6,7 @@
 import { FrameType, slotListRefusal } from './frame.js'
 import { SlotCreateError } from './slot-create-error.js'
 import type { Frame, FrameTypeValue } from './frame.js'
-import type { PendingApproval } from './types.js'
+import type { ConnectSlot, MasterInfo, PendingApproval } from './types.js'
 
 /**
  * Read the API bearer token from the meta tag that older Heartwood bridges
@@ -93,7 +93,8 @@ export interface PendingClientInfo {
 }
 
 export type HttpEvent =
-  | { kind: 'connected'; port: string }
+  /** `software` when heartwoodd is the signer itself, with no board behind it. */
+  | { kind: 'connected'; port: string; software: boolean }
   | { kind: 'disconnected' }
   /** `masterSlot` says which identity an app list is for. `signer` comes with the
    *  identities, if the bridge passes it on. */
@@ -285,6 +286,7 @@ export class HttpTransport {
     this.baseUrl = url
     this.session += 1
     this.getsSignerBack = false
+    this.software = false
     // Load this origin's own token (operator-entered), or the meta token when
     // the target is the origin that served this page. A same-origin meta token
     // came FROM this origin, so it is trusted by construction.
@@ -321,6 +323,7 @@ export class HttpTransport {
             if (probe.tier !== undefined) {
               this.heartwooddMode = true
               this.piMode = false
+              this.software = probe.tier === 'soft'
               this.originTrusted = true
             }
           } catch { /* non-fatal */ }
@@ -354,7 +357,7 @@ export class HttpTransport {
       // Connected: any earlier auth prompt is resolved, so a later 401 (e.g.
       // the token was rotated) re-prompts rather than failing silently.
       this.authPrompted = false
-      this.emit({ kind: 'connected', port: `HTTP ${url}` })
+      this.emit({ kind: 'connected', port: `HTTP ${url}`, software: this.software })
 
       // Connect WebSocket for log streaming, unless the page turned this down.
       if (this._connected) this.connectLogSocket()
@@ -429,7 +432,9 @@ export class HttpTransport {
         const res = await this.fetch('/api/status')
         if (!res.ok) return await this.reportTrouble(emit, res)
         const data = await res.json()
-        const payload = new TextEncoder().encode(JSON.stringify(data.masters))
+        // Older software signers call an identity's number its index.
+        const masters = (data.masters as (MasterInfo & { index?: number })[]).map((m) => ({ ...m, slot: m.slot ?? m.index }))
+        const payload = new TextEncoder().encode(JSON.stringify(masters))
         const signer = bridgeSigner(data.signer)
         this.getsSignerBack = !!signer
         emit({
@@ -502,6 +507,9 @@ export class HttpTransport {
   /** True once we know the backend is heartwoodd (native daemon API). */
   private heartwooddMode = false
 
+  /** Whether that heartwoodd is a software signer, with no board behind it. */
+  private software = false
+
   /** The board's own words when heartwoodd answers 422 (a board NACK with a
    *  reason, passed through `{"error": "<reason>"}`), else null. Older
    *  heartwoodd answers 500 "ESP32 sent NACK" and gets null: unchanged. */
@@ -531,10 +539,14 @@ export class HttpTransport {
           return
         }
         if (!res.ok) return await this.reportTrouble(emit, res, slot)
-        const data = await res.json()
+        const data = await res.json() as ConnectSlot[]
+        // A software signer goes by the methods alone. The other two marks are a board's.
+        const apps = this.software
+          ? data.map((app) => ({ ...app, signing_approved: app.allowed_methods.includes('sign_event'), strict_permissions: false }))
+          : data
         emit({
           kind: 'frame',
-          frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(data)) },
+          frame: { type: 0x43 as FrameTypeValue, payload: new TextEncoder().encode(JSON.stringify(apps)) },
           masterSlot: slot,
         })
         return

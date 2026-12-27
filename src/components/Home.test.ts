@@ -8,6 +8,7 @@ import { rememberDevice, setDeviceLabel } from '../lib/known-devices.js'
 import { importOperatorMnemonic, peekOperatorPubHex } from '../lib/op-mgmt.js'
 import { DEFAULT_SIGNER_RELAYS, setDefaultSignerRelays } from '../lib/wizard.js'
 import { copyText } from '../lib/clipboard.js'
+import { markPairingBackupStale } from '../lib/pairing-backup.js'
 
 const HEX = 'c'.repeat(64)
 const NPUB = nip19.npubEncode(HEX)
@@ -18,7 +19,7 @@ const FINGERPRINT = 'f'.repeat(64)
 // are set in beforeEach instead.
 vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], approvals: [], vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 }),
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ connected: true, mode: 'relay', error: null, statusError: null, identitiesRead: false, masters: [], slots: [], approvals: [], softwareSigner: false, vaultUnlockRequest: null, vaultRelayTarget: null, vaultReconnect: null, connectionGeneration: 0 }),
   refreshSlots: vi.fn(),
   refreshMasters: vi.fn().mockResolvedValue(undefined),
   disconnect: vi.fn().mockResolvedValue(undefined),
@@ -151,6 +152,43 @@ describe('Home', () => {
     }
   })
 
+  it.each([
+    ['one still to connect', { current_pubkey: null, signing_approved: false }, 'waiting', 'Waiting for the app to connect with the link.'],
+    ['one whose signatures wait', { signing_approved: false }, 'paired', 'Each signature waits for your approval in Sapwood.'],
+    ['one that must ask for all', { signing_approved: false, auto_approve: false }, 'asks each time', 'Each request, reading messages included, waits for your approval in Sapwood.'],
+    ['one that may sign, but asks', { auto_approve: false }, 'asks each time', 'Each request, reading messages included, waits for your approval in Sapwood.'],
+    ['an automatic one', {}, 'automatic', 'Signs what it is allowed to without asking.'],
+  ])('says what an app on a software signer may do: %s', (_, more, badge, line) => {
+    Object.assign(device, { mode: 'http', softwareSigner: true, slots: [
+      { slot_index: 1, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: true, allowed_methods: [], allowed_kinds: [], auto_approve: true, ...more },
+    ] })
+    const { container } = render(Home)
+    expect(container.querySelector('.app-badge')?.textContent).toBe(badge)
+    expect([...container.querySelectorAll('.app-state')].map((el) => el.textContent)).toEqual([line])
+    Object.assign(device, { mode: 'relay', softwareSigner: false })
+  })
+
+  it('does not send the owner of a software signer for a cable or a backup it cannot have', async () => {
+    markPairingBackupStale(NPUB)
+    Object.assign(device, { mode: 'http', identitiesRead: true })
+    const { container } = render(Home)
+    expect(screen.getByText('Last backup: never')).toBeTruthy()
+    expect(screen.getByText('Back up your app pairings')).toBeTruthy()
+    device.softwareSigner = true
+    await tick()
+    expect(container.textContent).not.toMatch(/backup|Back up/)
+
+    device.masters = []
+    await tick()
+    expect(screen.getByText('This signer needs an identity')).toBeTruthy()
+    expect(container.textContent).toMatch(/Sapwood cannot add an identity to a software signer\./)
+    expect(container.textContent).not.toMatch(/cable|USB/)
+    device.softwareSigner = false
+    await tick()
+    expect(container.textContent).toMatch(/USB\s+cable/)
+    Object.assign(device, { mode: 'relay', identitiesRead: false })
+  })
+
   it('does not talk of disconnecting while it allows signing', async () => {
     ;(device as { slots: unknown[] }).slots = [
       { slot_index: 1, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: false, allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT },
@@ -228,7 +266,13 @@ describe('Home', () => {
     expect(screen.queryByRole('heading', { name: 'Pending approval' })).toBeNull()
     await fireEvent.click(screen.getByText('Reconnect app'))
     const help = screen.getByRole('region', { name: 'Reconnect Notes' })
-    expect(within(help).getByText(/If your Heartwood is software with no board/).textContent).toContain('approve the new device here')
+    expect(help.textContent).toContain('ADD DEVICE')
+    expect(help.textContent).not.toContain('Pending approval')
+    device.softwareSigner = true
+    await tick()
+    expect(help.textContent).toMatch(/Approve the new device here within a minute, under Pending approval\./)
+    expect(help.textContent).not.toMatch(/ADD DEVICE|button/)
+    device.softwareSigner = false
     d.approvals = [{
       id: 'a1', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes', master_slot: 0,
       client_pubkey: 'a'.repeat(64), replaces_oldest: false, age_secs: 0,

@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
 import { nip19 } from 'nostr-tools'
 import DevicePanel from './DevicePanel.svelte'
 import { tick } from 'svelte'
-import { device, getFirmwareVersion, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip, usbDisplayFlip } from '../lib/device.svelte.js'
+import { device, getFirmwareVersion, httpTransport, isRevokingAll, mgmtRevokeAll, relaySetLogQuiet, serialTransport, setDisplayFlip, usbDisplayFlip } from '../lib/device.svelte.js'
 import { FrameType } from '../lib/frame.js'
+import { markPairingBackupStale } from '../lib/pairing-backup.js'
 
 // device.svelte is mocked (no transport). UnlockPhones only needs
 // listUnlockPhones/PhoneUnlockAuthRequired/supportsPhoneEnrolRelay wired up;
@@ -461,6 +462,51 @@ describe('DevicePanel: a refused PIN change says why', () => {
     await clearPin(container)
 
     await waitFor(() => expect(screen.getByText('The device rejected the PIN change.')).toBeTruthy())
+  })
+})
+
+describe('DevicePanel over a bridge', () => {
+  const sections = (container: HTMLElement) => [...container.querySelectorAll('.section-row-title')].map((el) => el.textContent)
+  const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ') ?? ''
+  const show = (softwareSigner: boolean) => {
+    Object.assign(device, { mode: 'http', softwareSigner, masters: [{ slot: 0, npub: NPUB }], awaitingButton: null })
+    markPairingBackupStale(NPUB)
+    return render(DevicePanel).container
+  }
+  afterEach(() => { Object.assign(device, { softwareSigner: false, awaitingButton: null }) })
+
+  it('offers what rests on a board only when there is one', () => {
+    const board = show(false)
+    expect(sections(board)).toEqual(['Firmware', 'Backup', 'Network', 'Display and light', 'Diagnostics'])
+    expect(text(board.querySelector('.attention-block'))).toContain('The signer asks for a button press.')
+    cleanup()
+    const software = show(true)
+    expect(sections(software)).toEqual(['Network', 'Diagnostics'])
+    expect(text(software.querySelector('.section-group'))).not.toMatch(/button|cable|USB/)
+    expect(text(software.querySelector('.section-group'))).toContain('Default relays')
+    expect(software.querySelector('.attention-block')).toBeNull()
+  })
+
+  it.each([
+    [false, /asks for its button to confirm/, 'Waiting for the button…', /Hold the signer’s button/, 'Factory reset complete. The device will reboot.'],
+    [true, /straight away.*Nothing else will ask/, 'Erasing…', null, 'Everything is erased. The signer stays locked until it is given a new passphrase.'],
+  ])('says what a factory reset takes: software signer %s', async (software, before, busy, prompt, after) => {
+    let done!: () => void
+    vi.mocked(httpTransport.factoryReset).mockImplementationOnce(() => new Promise((resolve) => {
+      done = () => resolve({ type: FrameType.ACK, payload: new Uint8Array() })
+    }))
+    const container = show(software)
+    const danger = container.querySelector('.danger')!
+    expect(text(danger)).toMatch(before)
+    await fireEvent.click(screen.getByRole('button', { name: 'Factory reset' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Yes, erase it all' }))
+    expect(screen.getByRole('button', { name: busy })).toBeTruthy()
+    if (prompt) expect(device.awaitingButton).toMatch(prompt)
+    else expect(device.awaitingButton).toBeNull()
+    done()
+    expect(await screen.findByText(after)).toBeTruthy()
+    if (software) expect(text(danger)).not.toMatch(/button|PIN|reboot|device/i)
+    expect(device.masters).toHaveLength(software ? 0 : 1)
   })
 })
 

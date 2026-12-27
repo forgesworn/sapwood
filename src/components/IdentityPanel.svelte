@@ -297,8 +297,13 @@
             {#if confirmingSlot === master.slot}
               <div class="remove-confirm">
                 <p class="hint-sm">
-                  Without a recovery phrase or backup, <strong>{identityName(master) || master.npub.slice(0, 12) + '…'}</strong>
-                  is gone for good. Check the npub on the signer's screen, then hold its button to confirm.
+                  {#if device.softwareSigner}
+                    This deletes the key of <strong>{identityName(master) || master.npub.slice(0, 12) + '…'}</strong>
+                    straight away, and nothing else will ask. Without a copy of that key, it is gone for good.
+                  {:else}
+                    Without a recovery phrase or backup, <strong>{identityName(master) || master.npub.slice(0, 12) + '…'}</strong>
+                    is gone for good. Check the npub on the signer's screen, then hold its button to confirm.
+                  {/if}
                 </p>
                 {#if removeError}<p class="error-text">{removeError}</p>{/if}
                 <div class="remove-actions">
@@ -383,7 +388,12 @@
   <section>
     <details class="disclosure" open={device.mode === 'serial' && device.masters.length === 0}>
       <summary>Add an identity to this signer</summary>
-      <Provision />
+      {#if device.softwareSigner}
+        <p class="hint">Sapwood cannot add an identity to a software signer. Add one through heartwoodd’s
+          management API, and it appears here.</p>
+      {:else}
+        <Provision />
+      {/if}
     </details>
   </section>
 

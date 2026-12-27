@@ -651,7 +651,13 @@
                 <button
                   class="tag"
                   class:tag--green={slot.auto_approve}
-                  title={slot.auto_approve ? 'Signs without asking. Click to require the button per signature' : 'Each signature needs the button. Click to sign automatically'}
+                  title={device.softwareSigner
+                    ? slot.auto_approve
+                      ? 'Does what it is allowed to without asking. Click to have each request wait for your approval'
+                      : 'Each request waits for your approval. Click to let it do what it is allowed to without asking'
+                    : slot.auto_approve
+                      ? 'Signs without asking. Click to require the button per signature'
+                      : 'Each signature needs the button. Click to sign automatically'}
                   disabled={updatingSlot === slot.slot_index || reviewBusy}
                   onclick={() => handleUpdate(slot, { auto_approve: !slot.auto_approve })}
                 >
@@ -714,6 +720,7 @@
             autoApprove={slot.auto_approve}
             strictPermissions={slot.strict_permissions ?? false}
             signingIncluded={(slot.allowed_methods ?? []).includes('sign_event')}
+            software={device.softwareSigner}
             updating={updatingSlot === slot.slot_index || (reviewBusy && review?.slot.slot_index === slot.slot_index)}
             onchange={(kinds) => handleUpdate(slot, { allowed_kinds: kinds ?? [] })}
           />
@@ -788,7 +795,7 @@
                 {/if}
               {/if}
             </div>
-          {:else}
+          {:else if !device.softwareSigner}
             <p class="hint-sm km-guidance" role="status">Adding a preset needs a USB or WiFi connection. Connect over USB or WiFi to change this app's permissions.</p>
           {/if}
 

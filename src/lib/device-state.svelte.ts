@@ -119,6 +119,9 @@ export const device = $state({
   connected: false,
   mode: 'none' as TransportMode,
   portInfo: '',
+  /** heartwoodd with no board behind it. It has no button, screen or cable:
+   *  what it must ask about waits in Sapwood for approval. */
+  softwareSigner: false,
   masters: [] as MasterInfo[],
   slots: [] as ConnectSlot[],
   /** Bunker links captured at create time, keyed by slot index. Updated WiFi
