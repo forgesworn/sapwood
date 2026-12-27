@@ -201,7 +201,9 @@ describe('Home', () => {
     expect(mgmtClientUri).not.toHaveBeenCalled()
     await fireEvent.click(within(card).getByText('Reconnect app'))
     const recovery = screen.getByRole('region', { name: 'Reconnect Cambium' })
-    expect(within(recovery).getByText(/hold its button to approve the new device/)).toBeTruthy()
+    // The signer's card says ADD DEVICE since 0.18.0-beta.13, and said rebind before.
+    expect(within(recovery).getByText(/hold its button to approve the new device/).textContent)
+      .toContain('If Heartwood shows ADD DEVICE (rebind on older firmware), hold its button')
     await waitFor(() => expect(within(recovery).getByRole('img', { name: 'Pairing QR code' })).toBeTruthy())
     // To select by hand where a page may not write to the clipboard.
     expect(within(recovery).getByText('bunker://abc?relay=wss%3A%2F%2Fr&secret=secret')).toBeTruthy()
