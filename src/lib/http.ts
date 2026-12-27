@@ -103,6 +103,8 @@ export type HttpEvent =
   | { kind: 'read-failed'; message: string; masterSlot?: number }
   | { kind: 'pending-clients'; clients: PendingClientInfo[]; masterSlot: number }
   | { kind: 'log'; line: string }
+  /** Whether a request is waiting for the signer to finish another one. */
+  | { kind: 'busy'; busy: boolean }
   /** Why a connection could not be opened. */
   | { kind: 'error'; message: string }
   /** The bridge answered 401: it needs a token we do not have, or rejected the
@@ -127,6 +129,12 @@ const SIGNER_SILENT = 'The signer has stopped answering the bridge, so what is s
 /** Later ones get it back by themselves, as when it restarts for an update. */
 const SIGNER_RETURNING = 'The bridge is waiting for its signer to come back, so what is shown may be out of date. If this goes on, check the cable.'
 const SIGNER_REFUSES = 'The signer on the cable refuses this bridge’s secret, so the bridge cannot use it. Check that it is the right signer. If its secret has changed, set HEARTWOOD_BRIDGE_SECRET to match and restart heartwoodd.'
+
+const SIGNER_BUSY = 'The signer is busy with another request, so it did not get this one. Try again in a moment.'
+/** How long a request waits for a busy signer, whose cards stay up for 30 s,
+ *  and how soon it asks again. */
+const BUSY_WAIT_MS = 50_000
+const BUSY_RETRY_MS = 500
 
 /** HTTP transport to the bridge management API. */
 export class HttpTransport {
@@ -154,6 +162,8 @@ export class HttpTransport {
   private authPrompted = false
   /** The bridge gets a lost signer back by itself. */
   private getsSignerBack = false
+  /** How many requests are waiting for a busy signer. */
+  private waiting = 0
 
   constructor() {
     migrateLegacyToken()
@@ -527,12 +537,13 @@ export class HttpTransport {
     }
   }
 
-  async fetchSlots(slot: number): Promise<void> {
+  /** `inTurn` waits for a busy signer, which otherwise leaves the list as it was. */
+  async fetchSlots(slot: number, inTurn = false): Promise<void> {
     const emit = this.readEmitter()
     try {
       if (this.heartwooddMode) {
         // heartwoodd: /api/slots/{master} returns ConnectSlot[] directly.
-        const res = await this.fetch(`/api/slots/${slot}`)
+        const res = await (inTurn ? this.fetchInTurn(`/api/slots/${slot}`) : this.fetch(`/api/slots/${slot}`))
         const refused = await this.refusalReason(res)
         if (refused !== null) {
           emit({ kind: 'read-failed', message: slotListRefusal(new TextEncoder().encode(refused)), masterSlot: slot })
@@ -622,22 +633,6 @@ export class HttpTransport {
   }
 
   async createSlot(masterSlot: number, label: string): Promise<Record<string, unknown>> {
-    if (this.heartwooddMode) {
-      const res = await this.fetch(`/api/slots/${masterSlot}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label }),
-      })
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
-        // The board refused and said why: the same error the USB path throws.
-        if (res.status === 422 && typeof (err as Record<string, unknown>).error === 'string') {
-          throw new SlotCreateError((err as Record<string, string>).error)
-        }
-        throw new Error((err as Record<string, string>).error ?? `Create failed: ${res.status}`)
-      }
-      return res.json()
-    }
     if (this.piMode) {
       // Pi mode: create a pre-authorised connect slot with a secret.
       // The bunker auto-approves clients that connect with the matching secret.
@@ -653,13 +648,10 @@ export class HttpTransport {
       }
       return res.json()
     }
-    const res = await this.fetch(`/api/slots/${masterSlot}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label }),
-    })
-    if (!res.ok) throw new Error(`Create slot failed: ${res.status}`)
-    return res.json()
+    const res = await this.sendAppChange('POST', `/api/slots/${masterSlot}`, { label })
+    if (res.ok) return res.json()
+    // A refusal is the same error the USB path throws.
+    throw new SlotCreateError(new TextDecoder().decode((await this.appChangeReply(res)).payload))
   }
 
   /** Disconnect an app. Answers, and takes `pubkey`, as `updateSlot` does. */
@@ -708,7 +700,8 @@ export class HttpTransport {
    * that shifts as apps come and go.
    */
   async updateSlot(masterSlot: number, slotIndex: number, changes: Record<string, unknown>, pubkey?: string | null): Promise<Frame> {
-    const fields = this.piMode ? PI_APP_FIELDS : APP_FIELDS
+    // A bridge that names its signer also passes on which persona an app uses.
+    const fields = this.piMode ? PI_APP_FIELDS : this.getsSignerBack ? [...APP_FIELDS, 'bound_identity'] : APP_FIELDS
     if (Object.keys(changes).some((field) => !fields.includes(field))) {
       throw new Error('This bridge does not support that change, so nothing was changed.')
     }
@@ -726,7 +719,7 @@ export class HttpTransport {
 
   private async appChangeReply(res: Response): Promise<Frame> {
     if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
-    if (res.status === 423) throw new Error('The signer is busy with another request, so it did not get this one. Try again in a moment.')
+    if (res.status === 423) throw new Error(SIGNER_BUSY)
     if (res.status === 504) {
       throw new Error(`The signer did not answer, so the change may or may not have been made. ${this.getsSignerBack
         ? 'Check the app list once the bridge has it back.'
@@ -744,7 +737,7 @@ export class HttpTransport {
 
   private async sendAppChange(method: string, path: string, body?: unknown): Promise<Response> {
     try {
-      return await this.fetch(path, body === undefined ? { method }
+      return await this.fetchInTurn(path, body === undefined ? { method }
         : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     } catch (e) {
       // `fetch` fails with a TypeError when the connection does, which may be
@@ -780,9 +773,13 @@ export class HttpTransport {
   }
 
   async getSlotUri(masterSlot: number, slotIndex: number): Promise<string> {
-    const res = await this.fetch(`/api/slots/${masterSlot}/${slotIndex}/uri`)
-    const data = await res.json()
-    return data.bunker_uri as string
+    const res = await this.fetchInTurn(`/api/slots/${masterSlot}/${slotIndex}/uri`).catch((e: unknown) => {
+      throw e instanceof TypeError ? new Error(BRIDGE_LOST) : e
+    })
+    if (res.status === 423) throw new Error(SIGNER_BUSY)
+    const body = await res.json().catch(() => null) as { bunker_uri?: unknown; error?: unknown } | null
+    if (res.ok && typeof body?.bunker_uri === 'string' && body.bunker_uri) return body.bunker_uri
+    throw new Error(`The bridge could not get the link: ${typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`}.`)
   }
 
   async factoryReset(): Promise<Frame> {
@@ -858,6 +855,35 @@ export class HttpTransport {
       throw new Error('Not connected')
     }
     return this.apiFetch(`${this.baseUrl}${path}`, init)
+  }
+
+  /** `fetch`, but wait while the signer is busy. A bridge that says so has not
+   *  passed the request on, so it is safe to send again. heartwoodd has a board
+   *  ask for a backup after each change to an app, and until that card goes the
+   *  board takes nothing else. */
+  private async fetchInTurn(path: string, init?: RequestInit): Promise<Response> {
+    const session = this.session
+    const giveUp = Date.now() + BUSY_WAIT_MS
+    let res = await this.fetch(path, init)
+    // A Pi may say this because it is locked, and waiting does not unlock it.
+    if (res.status !== 423 || this.piMode) return res
+    this.countWaiting(1)
+    try {
+      while (res.status === 423 && Date.now() < giveUp) {
+        await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS))
+        // It was meant for the bridge it began with.
+        if (session !== this.session) throw new Error('The bridge connection changed before this was sent. Try again.')
+        res = await this.fetch(path, init)
+      }
+      return res
+    } finally {
+      this.countWaiting(-1)
+    }
+  }
+
+  private countWaiting(change: 1 | -1): void {
+    this.waiting += change
+    this.emit({ kind: 'busy', busy: this.waiting > 0 })
   }
 
   /** Raw fetch with auth headers merged and 401 surfaced as auth-required.

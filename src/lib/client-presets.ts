@@ -69,7 +69,7 @@ export const PERMISSION_PRESETS: readonly PermissionPreset[] = [
     id: 'sign-in',
     label: 'Sign in only',
     description:
-      'Prove who you are to a site that signs in with Signet, such as V4V or KithMoot. Nothing else is signed without a press on the device.',
+      'Prove who you are to a site that signs in with Signet, such as V4V or KithMoot. Nothing else is signed without your approval.',
     kinds: [21236],
     methods: ['get_public_key', 'sign_event'],
   },

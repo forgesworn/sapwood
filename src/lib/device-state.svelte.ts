@@ -143,6 +143,9 @@ export const device = $state({
   /** When set, the signer is waiting on a physical button hold and this is the
    *  instruction to show (e.g. the one-time USB pairing). Cleared when done. */
   awaitingButton: null as string | null,
+  /** A bridge: a request is waiting for the signer to finish another one, which
+   *  may need its button. */
+  signerBusy: false,
   /** A change the signer made but could not fully save. Kept apart from
    *  `error`, which the next app change clears: after a restart a
    *  disconnected app may have its access back. */

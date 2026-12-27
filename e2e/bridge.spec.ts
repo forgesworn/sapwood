@@ -95,6 +95,65 @@ test('a signer behind heartwoodd is updated through it, and is waited for while 
   await expect(page.getByText(/The bridge is waiting for its signer/)).toHaveCount(0)
 })
 
+test('an app is connected through a bridge, in step with the cards on its signer', async ({ page }) => {
+  const link = `bunker://${'c'.repeat(64)}?relay=wss://relay.example&secret=${'5'.repeat(64)}`
+  let apps: unknown[] = []
+  /** The card on the signer. While it is up, the bridge has no turn to give. */
+  let card: 'backup' | 'update' | null = null
+  let hold = () => {}
+  /** Another app's request reaches the signer just before the limits do. */
+  let overtaken = true
+  const sent: unknown[] = []
+  await connect(page, (path, route) => {
+    const method = route.request().method()
+    if (path === '/api/status') return answer(route, 200, { masters: [identity(false)], daemon: {}, signer: { board: 'heltec-v4', version: '9.0.0' } })
+    if (method === 'OPTIONS') {
+      return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
+    }
+    if (!path.startsWith('/api/slots/0')) return
+    if (card || (method === 'PUT' && overtaken)) {
+      if (!card) overtaken = false
+      return answer(route, 423, { error: 'device busy -- signing in progress' })
+    }
+    if (method !== 'GET') sent.push([method, path, route.request().postDataJSON()])
+    if (method === 'POST') { card = 'backup'; return answer(route, 201, { slot_index: 0, label: 'Notes', secret: '5'.repeat(64) }) }
+    if (method === 'PUT') {
+      card = 'update'
+      return new Promise<void>((resolve) => { hold = resolve }).then(() => {
+        apps = [{ slot_index: 0, label: 'Notes', secret: '', current_pubkey: null, allowed_methods: ['get_public_key'], allowed_kinds: [1], auto_approve: true, signing_approved: false }]
+        card = 'backup'
+        return answer(route, 200, { ok: true })
+      })
+    }
+    return answer(route, 200, path.endsWith('/uri') ? { bunker_uri: link } : apps)
+  })
+
+  await page.getByRole('button', { name: /Connect an app/ }).click()
+  await page.getByPlaceholder('e.g. Damus on my phone').fill('Notes')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Create connection' }).click()
+  const banner = page.locator('.pairing-banner')
+  await expect(banner).toContainText('Your signer is busy. If it shows “Export backup?”')
+  card = null
+  // A short press would refuse this card, so it is named however long the wait.
+  await expect.poll(() => card).toBe('update')
+  await expect(banner).toContainText('When it shows “Update Notes?”, hold its button for 2 seconds to approve.')
+  await expect(page.getByRole('button', { name: 'Waiting for your signer…' })).toBeVisible()
+  hold()
+  // The app would get no answer while the signer has a card up.
+  await expect(banner).toContainText('Your signer is busy.')
+  await expect(page.getByText('Connection ready')).toHaveCount(0)
+  card = null
+  await expect(page.getByText('Connection ready')).toBeVisible()
+  await expect(page.locator('.copy-uri')).toHaveText(link)
+  await expect(banner).toHaveCount(0)
+  await expect(page.locator('.app-card')).toContainText('Notes')
+  expect(sent).toEqual([
+    ['POST', '/api/slots/0', { label: 'Notes' }],
+    ['PUT', '/api/slots/0/0', { allowed_methods: ['get_public_key', 'sign_event'], allowed_kinds: [1, 5, 6, 7, 30023, 30078], auto_approve: true }],
+  ])
+})
+
 /** As a software signer lists an identity (`list_masters` in heartwoodd's soft.rs). */
 const softIdentity = (index: number, label: string) => ({
   index, label, npub: nip19.npubEncode(String(index + 1).repeat(64)), pubkey: String(index + 1).repeat(64), mode: 'soft', slot_count: 1,

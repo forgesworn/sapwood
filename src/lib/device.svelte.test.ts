@@ -48,6 +48,7 @@ vi.mock('./http.js', () => ({
   httpTransport: {
     on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
     revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchStatus: vi.fn(), fetchSlots: vi.fn(), clearClients: vi.fn(),
+    createSlot: vi.fn(), getSlotUri: vi.fn(),
   },
   HttpTransport: class {},
 }))
@@ -5928,6 +5929,84 @@ describe('a change the signer makes but cannot save', () => {
       update.mockResolvedValueOnce(reply(FrameType.NACK, heldUntilRestart('permission change')))
       await mgmtUpdateClient(2, { label: 'Gossip' }, FP)
       expect(device.storageNotice?.message).toMatch(/^gossip has its new name for now/)
+    })
+  })
+
+  describe('connecting an app over a bridge', () => {
+    const bridge = vi.mocked(httpTransport)
+    const reply = (type: typeof FrameType.ACK | typeof FrameType.NACK, reason = '') => ({ type, payload: bytes(reason) })
+    const policy = { allowed_methods: ['get_public_key', 'sign_event'], allowed_kinds: [1], auto_approve: true }
+    const link = `bunker://${'a'.repeat(64)}?relay=wss://r&secret=s3`
+    /** What the bridge was asked for, in order, and what the owner was told to do. */
+    let asked: unknown[][]
+    let prompts: (string | null)[]
+    const answers = <T>(name: string, answer: () => T | Promise<T>) => async (...args: unknown[]): Promise<T> => {
+      asked.push([name, ...args.filter((arg) => arg != null)])
+      prompts.push(device.awaitingButton)
+      return answer()
+    }
+
+    beforeEach(() => {
+      device.mode = 'http'; device.connected = true; device.selectedSlot = 0
+      device.masters = [freshMaster().master]
+      device.slots = []
+      asked = []; prompts = []
+      bridge.createSlot.mockReset().mockImplementation(answers('create', () => ({ slot_index: 4, label: 'Notes', secret: '' })))
+      bridge.getSlotUri.mockReset().mockImplementation(answers('link', () => link))
+      bridge.updateSlot.mockReset().mockImplementation(answers('limit', () => reply(FrameType.ACK)))
+      bridge.revokeSlot.mockReset().mockImplementation(answers('remove', () => reply(FrameType.ACK)))
+      bridge.fetchSlots.mockReset().mockImplementation(answers('list', () => undefined))
+    })
+    afterEach(() => { device.softwareSigner = false })
+
+    it.each([[true, null], [false, expect.stringMatching(/“Update Notes\?”.*hold its button/)]])(
+      'limits it before giving out its link, once the signer is free: software signer %s', async (software, prompt) => {
+        device.softwareSigner = software
+        await expect(mgmtCreateClient('Notes', policy)).resolves
+          .toEqual({ bunker_uri: link, secret: 's3', signing_approved: software, slot_index: 4 })
+        expect(asked).toEqual([['create', 0, 'Notes'], ['link', 0, 4], ['limit', 0, 4, policy], ['list', 0], ['list', 0, true]])
+        expect(prompts).toEqual([null, null, prompt, null, null])
+      })
+
+    it('removes it again when the signer refuses the limits, or cannot save them', async () => {
+      const removed = () => asked.filter(([name]) => name !== 'list').at(-1)
+      // The list was read in between, and is not to be had again yet.
+      device.slots = [app(2, 'gossip')]
+      bridge.updateSlot.mockImplementationOnce(answers('limit', () => { device.slots = [...device.slots, { ...app(4, 'Notes'), current_pubkey: null }]; return reply(FrameType.NACK) }))
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/^Not approved on the signer.*short press refuses\.$/)
+      expect(removed()).toEqual(['remove', 0, 4])
+      expect(device.slots.map((slot) => slot.label)).toEqual(['gossip'])
+      bridge.updateSlot.mockImplementationOnce(answers('limit', () => reply(FrameType.NACK, heldUntilRestart('permission change'))))
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/could not save this app’s permissions, so the app was not connected/)
+      expect(removed()).toEqual(['remove', 0, 4])
+      expect(device.storageNotice).toBeNull()
+    })
+
+    it('removes it again when its link does not come, and says so if it cannot', async () => {
+      bridge.getSlotUri.mockRejectedValue(new Error('No link.'))
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/^No link\.$/)
+      bridge.revokeSlot.mockRejectedValueOnce(new Error('No answer.'))
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/^No link\. “Notes” may still be in the app list/)
+      expect(asked.map(([name]) => name)).toEqual(['create', 'remove', 'list', 'create', 'list'])
+    })
+
+    it('never removes an app from the signer that was connected next', async () => {
+      bridge.updateSlot.mockImplementationOnce(answers('limit', () => { device.connectionGeneration++; return reply(FrameType.NACK) }))
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/connection changed/)
+      expect(asked.map(([name]) => name)).toEqual(['create', 'link', 'limit'])
+    })
+
+    it('records the persona it is for, and names that in the link', async () => {
+      const persona = 'b'.repeat(64)
+      const made = await mgmtCreateClient('Notes', policy, persona)
+      expect(asked[2]).toEqual(['limit', 0, 4, { ...policy, bound_identity: persona }])
+      expect(made.bunker_uri).toBe(link.replace('a'.repeat(64), persona))
+    })
+
+    it('is not begun on a Pi, where the app could do everything until it was limited', async () => {
+      device.masters = [{ ...device.masters[0]!, instanceName: 'personal' }]
+      await expect(mgmtCreateClient('Notes', policy)).rejects.toThrow(/cannot limit an app before it connects/)
+      expect(asked).toEqual([])
     })
   })
 })

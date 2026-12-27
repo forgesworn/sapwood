@@ -1,6 +1,7 @@
 <script lang="ts">
   import UsbHandover from './components/UsbHandover.svelte'
   import ErrorNotice from './components/ErrorNotice.svelte'
+  import { signerPrompt } from './lib/button-prompt.js'
   import StorageNotice from './components/StorageNotice.svelte'
   import ConnectionPicker from './components/ConnectionPicker.svelte'
   import ApiTokenPrompt from './components/ApiTokenPrompt.svelte'
@@ -40,11 +41,12 @@
   // operations (multi-master re-encryption, full wipe) can hold the ACK for
   // tens of seconds; a live counter is the difference between "working" and
   // "wedged".
+  const awaiting = $derived(signerPrompt(device.awaitingButton, device.signerBusy))
   let awaitingSince = $state<number | null>(null)
   let awaitingElapsed = $state(0)
   $effect(() => {
-    if (device.awaitingButton && awaitingSince === null) awaitingSince = Date.now()
-    if (!device.awaitingButton) awaitingSince = null
+    if (awaiting && awaitingSince === null) { awaitingSince = Date.now(); awaitingElapsed = 0 }
+    if (!awaiting) awaitingSince = null
   })
   $effect(() => {
     if (awaitingSince === null) return
@@ -134,10 +136,10 @@
 
   <!-- What must not scroll out of sight. One stack, so none covers another. -->
   <div class="notices">
-    {#if device.awaitingButton}
+    {#if awaiting}
       <div class="pairing-banner" role="status" aria-live="polite">
         <span class="pairing-dot"></span>
-        <p>{device.awaitingButton} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
+        <p>{awaiting} <span class="pairing-elapsed">{awaitingElapsed}s</span></p>
       </div>
     {/if}
     <ErrorNotice />

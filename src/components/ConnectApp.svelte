@@ -49,13 +49,15 @@
   let created = $state<{ bunker_uri: string; secret: string } | null>(null)
   let copied = $state(false)
 
-  const overUsb = $derived(device.mode === 'serial')
+  /** A signer with a button, on this computer's cable or a bridge's. */
+  const asksForHold = $derived(device.mode === 'serial' || (device.mode === 'http' && !device.softwareSigner))
   const locked = $derived(isLocked(device))
   // Which identity the new connection is ADDRESSED to — selectable on every
   // transport, personas included (D2): a persona row shares its owner's slot
   // table, so picking one keeps the owning master as the management target
-  // and re-addresses only the pairing endpoint.
-  const identities = $derived(device.masters ?? [])
+  // and re-addresses only the pairing endpoint. A bridge too old to name its
+  // signer would lose which one the app uses, so none is offered over it.
+  const identities = $derived((device.masters ?? []).filter((m) => !m.persona || device.mode !== 'http' || device.bridgeSigner))
   const identityCount = $derived(identities.length)
   let chosenKey = $state<string | null>(null)
   const activeIdentity = $derived(
@@ -352,8 +354,10 @@
         {#if customKindError}<p class="error-text">{customKindError}</p>{/if}
       {/if}
 
-      {#if overUsb}
+      {#if asksForHold}
         <p class="hint-sm flow-note">Your signer asks you to approve this. When it shows “{updateCard(name.trim())}”, hold its button for 2 seconds. The app's first signature is approved the same way.</p>
+      {:else if device.softwareSigner}
+        <p class="hint-sm flow-note">Your signer does this without asking you. Anything else the app asks for waits for your approval in Sapwood.</p>
       {/if}
       {#if identityCount > 1 && activeIdentity}
         <!-- Echo the choice made on the first step so it is visible at the
@@ -364,7 +368,7 @@
       <div class="flow-actions">
         <button class="btn btn-ghost" onclick={() => { error = null; step = 'name' }} disabled={creating}>Back</button>
         <button class="btn btn-primary" onclick={create} disabled={creating}>
-          {creating ? (device.awaitingButton ? 'Waiting for your signer…' : 'Creating…') : 'Create connection'}
+          {creating ? (device.awaitingButton || device.signerBusy ? 'Waiting for your signer…' : 'Creating…') : 'Create connection'}
         </button>
       </div>
 
