@@ -135,4 +135,24 @@ describe('KindPermissions', () => {
     expect(screen.getByText(/Reconnect it with a signing preset/)).toBeTruthy()
     expect(screen.queryByText(/Awaiting first approval/)).toBeNull()
   })
+
+  it.each([
+    [true, /button|on device|on the signer/i, /waits? for your approval/i],
+    [false, /waits? for your approval/i, /button|on device|on the signer/i],
+  ])('says who is asked: software signer %s', async (software, never, asked) => {
+    const props = { allowedKinds: [1], unrestricted: false, signingApproved: true, updating: false, software, onchange: () => {} }
+    const { container, rerender } = render(KindPermissions, { props })
+    /** All it says, with what each kind says when pointed at. */
+    const said = () => [container.textContent, ...[...container.querySelectorAll('[title]')].map((el) => el.getAttribute('title'))].join(' ')
+    await fireEvent.click(screen.getByText('Signing'))
+    expect(said()).toMatch(asked)
+    expect(said()).not.toMatch(never)
+    for (const change of [{ autoApprove: false }, { allowedKinds: [], unrestricted: true, autoApprove: false }, { signingApproved: false }]) {
+      await rerender({ ...props, ...change })
+      expect(said()).toMatch(asked)
+      expect(said()).not.toMatch(never)
+    }
+    await rerender({ ...props, updating: true })
+    expect(said()).toContain(software ? 'Saving…' : 'Confirm on device…')
+  })
 })

@@ -3,6 +3,7 @@
   // button to ask with. Shows nothing when nothing waits.
   import { device, httpTransport } from '../lib/device.svelte.js'
   import { kindLabel } from '../lib/kinds.js'
+  import { identityName } from '../lib/identity-names.svelte.js'
 
   let errors = $state<Record<string, string>>({})
 
@@ -24,6 +25,7 @@
     <h3 class="section-label section-label--amber">Pending approval</h3>
     {#each device.approvals as req (req.id)}
       {@const joining = req.method === 'connect'}
+      {@const identity = device.masters.length > 1 && device.masters.find((m) => m.slot === req.master_slot)}
       <div class="approval-card">
         <div class="approval-info">
           <span class="approval-method">{joining ? `New device for ${req.slot_label || 'an app'}` : req.method}</span>
@@ -32,6 +34,9 @@
           {/if}
           {#if !joining}
             <span class="approval-client">{req.slot_label || 'Not paired'}</span>
+          {/if}
+          {#if identity}
+            <span class="approval-client">as {identityName(identity) || `${identity.npub.slice(0, 12)}…`}</span>
           {/if}
           {#if req.client_pubkey}
             <span class="approval-client" title={req.client_pubkey}>{req.client_pubkey.slice(0, 8)}…{req.client_pubkey.slice(-8)}</span>

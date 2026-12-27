@@ -137,6 +137,43 @@ it.each(['relay', 'http'] as const)('says where a persona is managed when it can
   expect(screen.getAllByRole('button', { name: 'Rename…' })).toHaveLength(2)
 })
 
+describe('IdentityPanel over a bridge', () => {
+  const add = () => screen.getByText('Add an identity to this signer').closest('details')!
+  afterEach(() => { device.softwareSigner = false })
+
+  it.each([
+    [false, /Check the npub on the signer's screen, then hold its button to confirm\./],
+    [true, /This deletes the key of default straight away, and nothing else will ask\./],
+  ])('says what removing an identity takes, and asks about that one alone: software signer %s', async (software, words) => {
+    device.mode = 'http'
+    device.identitiesRead = true
+    device.softwareSigner = software
+    device.masters = [
+      { slot: 0, label: 'default', npub: NPUB },
+      { slot: 1, label: 'work', npub: 'npub1work' },
+    ] as typeof device.masters
+    render(IdentityPanel)
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Remove…' })[0]!)
+    const [asked, ...others] = document.querySelectorAll('.remove-confirm')
+    expect(others).toEqual([])
+    const said = asked!.textContent!.replace(/\s+/g, ' ')
+    expect(said).toMatch(words)
+    expect(said).toContain('gone for good')
+    if (software) expect(said).not.toMatch(/screen|button|phrase/)
+  })
+
+  it('sends the owner of a software signer to heartwoodd for another identity, not to a cable', async () => {
+    device.mode = 'http'
+    device.softwareSigner = true
+    render(IdentityPanel)
+    expect(add().textContent).toContain('Sapwood cannot add an identity to a software signer.')
+    expect(add().textContent).not.toMatch(/USB|cable/)
+    device.softwareSigner = false
+    await tick()
+    expect(add().textContent).toMatch(/USB cable/)
+  })
+})
+
 describe('IdentityPanel for a signer over USB that is locked', () => {
   const rows = (locked: boolean) => [
     { slot: 0, label: 'default', mode: 0, modeLabel: 'USB', npub: NPUB, ...(locked ? { locked } : {}) },

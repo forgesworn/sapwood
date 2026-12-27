@@ -139,7 +139,7 @@
     pairingBackup.lastExportAt ? `Last backup: ${pairingBackupRelativeTime(pairingBackup.lastExportAt)}` : 'Last backup: never',
   )
   const showPairingBackupNudge = $derived(
-    hasIdentity && !locked && pairingBackup.needsBackup && !pairingBackupSnoozed,
+    hasIdentity && !locked && !device.softwareSigner && pairingBackup.needsBackup && !pairingBackupSnoozed,
   )
 
   // --- Firmware nudge ---
@@ -383,9 +383,14 @@
       <section class="card card--warn needs-usb">
         <h2 class="state-title amber">This signer needs an identity</h2>
         <p class="hint no-gap">
-          It doesn't have one yet. Creating it hands over the master key, so it only happens down a
-          cable you can hold, never over the network. Plug the device into a computer with a USB
-          cable, connect over USB, and the setup step appears here.
+          {#if device.softwareSigner}
+            Sapwood cannot add an identity to a software signer. Add one through heartwoodd’s
+            management API, and it appears here.
+          {:else}
+            It doesn't have one yet. Creating it hands over the master key, so it only happens down a
+            cable you can hold, never over the network. Plug the device into a computer with a USB
+            cable, connect over USB, and the setup step appears here.
+          {/if}
         </p>
       </section>
     {/if}
@@ -416,7 +421,9 @@
         <p class="signer-addr"><span class="addr-tag">address</span>{address}</p>
         <p class="signer-hint">This is your signer's public address, safe to share.</p>
       {/if}
-      <p class="signer-backup" class:signer-backup-warn={!pairingBackup.lastExportAt}>{pairingBackupLine}</p>
+      {#if !device.softwareSigner}
+        <p class="signer-backup" class:signer-backup-warn={!pairingBackup.lastExportAt}>{pairingBackupLine}</p>
+      {/if}
       <div class="signer-foot">
         <span class="signer-conn">Connected over {transportLabel}</span>
         <button class="btn btn-danger btn-sm" onclick={() => disconnect()}>Disconnect</button>

@@ -2,11 +2,11 @@ import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/sv
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { device, httpTransport } from '../lib/device.svelte.js'
-import type { PendingApproval } from '../lib/types.js'
+import type { MasterInfo, PendingApproval } from '../lib/types.js'
 import ApprovalQueue from './ApprovalQueue.svelte'
 
 vi.mock('../lib/device.svelte.js', () => ({
-  device: { approvals: [] as PendingApproval[] },
+  device: { approvals: [] as PendingApproval[], masters: [] as MasterInfo[] },
   httpTransport: { resolveApproval: vi.fn() },
 }))
 
@@ -43,6 +43,21 @@ describe('ApprovalQueue', () => {
     expect(shown()).toContain('1a2b3c4d…5e6f7a8b')
     expect(shown()).toContain('Approve it only if you are connecting it now')
     expect(shown()).not.toMatch(/oldest|null|connect\b/)
+  })
+
+  it('says which identity a request is for, when there is more than one', () => {
+    const masters = [{ slot: 0, label: 'personal', npub: 'npub1a' }, { slot: 2, label: 'work', npub: 'npub1b' }, { slot: 5, label: '', npub: 'npub1cdefghijklmnop' }]
+    device.approvals = [{ ...signature, master_slot: 2 }, { ...newDevice, master_slot: 5 }]
+    device.masters = masters.slice(1, 2)
+    render(ApprovalQueue)
+    expect(shown()).not.toContain('work')
+    cleanup()
+    device.masters = masters
+    render(ApprovalQueue)
+    expect([...document.querySelectorAll('.approval-info')].map((el) => el.textContent?.replace(/\s+/g, ' ')))
+      .toEqual([expect.stringContaining('as work'), expect.stringContaining('as npub1cdefghi…')])
+    expect(shown()).not.toContain('personal')
+    device.masters = []
   })
 
   it('warns when approving a device removes another', () => {

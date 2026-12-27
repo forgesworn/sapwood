@@ -95,31 +95,74 @@ test('a signer behind heartwoodd is updated through it, and is waited for while 
   await expect(page.getByText(/The bridge is waiting for its signer/)).toHaveCount(0)
 })
 
-test('a new device waits on Home for the owner of a software signer', async ({ page }) => {
+/** As a software signer lists an identity (`list_masters` in heartwoodd's soft.rs). */
+const softIdentity = (index: number, label: string) => ({
+  index, label, npub: nip19.npubEncode(String(index + 1).repeat(64)), pubkey: String(index + 1).repeat(64), mode: 'soft', slot_count: 1,
+})
+const softApp = (label: string) => ({
+  slot_index: 0, label, secret: '', current_pubkey: 'd'.repeat(64), allowed_methods: ['nip44_decrypt'], allowed_kinds: [], auto_approve: true, signing_approved: false,
+})
+
+test('a software signer: what waits for its owner, and which identity it is for', async ({ page }) => {
+  let identities = [softIdentity(0, 'personal'), softIdentity(1, 'work')]
   let waiting = [{
-    id: 'a1', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes', master_slot: 0,
+    id: 'a1', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes', master_slot: 1,
     client_pubkey: `1a2b3c4d${'0'.repeat(48)}5e6f7a8b`, replaces_oldest: true, age_secs: 1,
   }]
-  const answers: unknown[] = []
+  const sent: unknown[] = []
+  let finishChange = () => {}
   await connect(page, (path, route) => {
+    const method = route.request().method()
     if (path === '/api/info') return answer(route, 200, { tier: 'soft', locked: false, relays: [], uptime_secs: 1 })
-    if (path === '/api/status') return answer(route, 200, { masters: [identity(false)], daemon: {} })
-    if (path === '/api/slots/0') {
-      return answer(route, 200, [{ slot_index: 0, label: 'Notes', secret: '', current_pubkey: 'd'.repeat(64), allowed_methods: ['nip44_decrypt'], allowed_kinds: [], auto_approve: true, signing_approved: false }])
-    }
+    if (path === '/api/status') return answer(route, 200, { masters: identities, daemon: {} })
     if (path === '/api/approvals') return answer(route, 200, waiting)
-    if (path === '/api/approvals/a1' && route.request().method() === 'POST') {
-      answers.push(route.request().postDataJSON())
-      waiting = []
-      return answer(route, 200, { ok: true })
+    if (method !== 'GET' && method !== 'OPTIONS') sent.push([method, path, route.request().postDataJSON()])
+    if (path === '/api/approvals/a1' && method === 'POST') { waiting = []; return answer(route, 200, { ok: true }) }
+    if (path === '/api/masters/1' && method === 'DELETE') { identities = identities.slice(0, 1); return answer(route, 200, { ok: true }) }
+    if (path === '/api/slots/1/0' && method === 'PUT') {
+      return new Promise<void>((resolve) => { finishChange = resolve }).then(() => answer(route, 200, softApp('Diary')))
     }
-    if (path === '/api/approvals/a1') return answer(route, 200, {})
+    if (method === 'OPTIONS') {
+      return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
+    }
+    if (path === '/api/slots/0') return answer(route, 200, [softApp('Notes')])
+    if (path === '/api/slots/1') return answer(route, 200, [softApp('Diary')])
   })
 
   const list = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Pending approval' }) })
   await expect(list).toContainText('New device for Notes')
+  await expect(list).toContainText('as work')
   await expect(list).toContainText('This pairing is full, so approving it removes the oldest device.')
   await list.getByRole('button', { name: 'Approve' }).click()
   await expect(list).toHaveCount(0)
-  expect(answers).toEqual([{ action: 'approve' }])
+  expect(sent.splice(0)).toEqual([['POST', '/api/approvals/a1', { action: 'approve' }]])
+
+  // The second identity has apps of its own.
+  const app = page.locator('.app-card')
+  await expect(app).toContainText('Each signature waits for your approval in Sapwood.')
+  await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+  await page.getByLabel('Identity apps sign as').selectOption({ label: 'work' })
+  await expect(app.getByRole('textbox').first()).toHaveValue('Diary')
+  await expect(page.getByLabel('Identity apps sign as')).toHaveValue('1')
+
+  // Nothing says to hold a button while a change is on its way.
+  const automatic = app.getByRole('button', { name: 'AUTO' })
+  await automatic.click()
+  await expect(automatic).toBeDisabled()
+  expect(await page.getByText(/hold its button/).count()).toBe(0)
+  finishChange()
+  await expect(automatic).toBeEnabled()
+  expect(sent.splice(0)).toEqual([['PUT', '/api/slots/1/0', { auto_approve: false }]])
+
+  // Removing one asks about that one, and says that nothing else will.
+  await page.getByRole('button', { name: 'Identity', exact: true }).click()
+  const work = page.locator('.id-card').filter({ hasText: 'work' })
+  await expect(work).toContainText('SLOT 1')
+  await work.getByRole('button', { name: 'Remove…' }).click()
+  await expect(page.locator('.remove-confirm')).toHaveCount(1)
+  await expect(work).toContainText('This deletes the key of work straight away, and nothing else will ask.')
+  await work.getByRole('button', { name: 'Remove it' }).click()
+  await expect(page.locator('.id-card')).toHaveCount(1)
+  await expect(page.locator('.id-card')).toContainText('personal')
+  expect(sent).toEqual([['DELETE', '/api/masters/1', null]])
 })

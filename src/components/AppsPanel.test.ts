@@ -30,6 +30,7 @@ vi.mock('../lib/device.svelte.js', async () => ({
     pendingClients: [],
     approvals: [],
     relays: [],
+    softwareSigner: false,
   }),
   refreshSlots: vi.fn(),
   httpTransport: { createSlot: vi.fn(), getSlotUri: vi.fn(), approveClient: vi.fn() },
@@ -401,6 +402,25 @@ describe('AppsPanel app changes over a bridge', () => {
     await fireEvent.click(screen.getByText('AUTO'))
     expect(mgmtUpdateClient).toHaveBeenCalledTimes(2)
     expect(device.error).toBeNull()
+  })
+
+  it.each([
+    [true, [/signature waits for your approval/, /request wait for your approval/, /request waits for your approval/], /button|device|USB|WiFi/],
+    [false, [/Awaiting first approval on device/, /button per signature/, /needs the button/], /waits? for your approval/],
+  ])('says who is asked before an app may do more: software signer %s', async (software, asked, never) => {
+    device.softwareSigner = software
+    // An app may sign, may not, and must ask each time.
+    device.slots = [
+      legacySignedSlot(),
+      legacySignedSlot({ slot_index: 2, signing_approved: false, allowed_methods: ['nip44_decrypt'] }),
+      legacySignedSlot({ slot_index: 3, auto_approve: false }),
+    ] as never
+    const { container } = render(AppsPanel)
+    const said = [...container.querySelectorAll('.app-card')].flatMap((card) =>
+      [card.textContent, ...[...card.querySelectorAll('[title]')].map((el) => el.getAttribute('title'))]).join(' ').replace(/\s+/g, ' ')
+    for (const words of asked) expect(said).toMatch(words)
+    expect(said).not.toMatch(never)
+    device.softwareSigner = false
   })
 
   it('a rename goes the same way, and a refused name does not stay in the box', async () => {

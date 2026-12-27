@@ -335,6 +335,51 @@ describe('HttpTransport', () => {
       })
     })
 
+    describe('a software signer behind heartwoodd', () => {
+      let transport: HttpTransport
+      let events: HttpEvent[]
+      const open = async (info: unknown, status = 200) => {
+        mockFetch.mockReset().mockResolvedValueOnce(jsonResponse(info, status))
+        await transport.connect('bridge:3100')
+      }
+      /** What the first list to arrive holds. */
+      const rows = () => JSON.parse(new TextDecoder().decode(
+        (events.find((e) => e.kind === 'frame') as Extract<HttpEvent, { kind: 'frame' }>).frame.payload)) as Record<string, unknown>[]
+      beforeEach(() => {
+        events = []
+        transport = new HttpTransport()
+        transport.on((e) => events.push(e))
+      })
+
+      it('is told from a board, on each connection', async () => {
+        await open({ tier: 'soft', locked: true })
+        await open({ tier: 'hard' })
+        await open({ tier: 'soft' })
+        mockFetch.mockReset().mockResolvedValueOnce(jsonResponse({}, 404)).mockResolvedValueOnce(jsonResponse({ running: true }))
+        await transport.connect('pi:3100')
+        expect(events.filter((e) => e.kind === 'connected').map((e) => e.software)).toEqual([true, false, true, false])
+      })
+
+      it('has its identities numbered, though older ones call the number an index', async () => {
+        await open({ tier: 'soft' })
+        mockFetch.mockResolvedValueOnce(jsonResponse({ masters: [{ index: 0, label: 'a' }, { index: 3, label: 'b' }, { index: 9, slot: 4, label: 'c' }] }))
+        await transport.fetchStatus()
+        expect(rows().map((row) => row.slot)).toEqual([0, 3, 4])
+      })
+
+      const app = (allowed_methods: string[]) => ({ slot_index: 0, allowed_methods, signing_approved: false, strict_permissions: true })
+      it.each([
+        // It never reads the two marks a board goes by.
+        ['soft', [[false, false], [true, false]]],
+        ['hard', [[false, true], [false, true]]],
+      ])('says which apps sign without asking, from what decides it there: %s', async (tier, marks) => {
+        await open({ tier })
+        mockFetch.mockResolvedValueOnce(jsonResponse([app(['nip44_decrypt']), app(['nip44_decrypt', 'sign_event'])]))
+        await transport.fetchSlots(0)
+        expect(rows().map((row) => [row.signing_approved, row.strict_permissions])).toEqual(marks)
+      })
+    })
+
     describe('reading the lists', () => {
       let transport: HttpTransport
       let events: HttpEvent[]

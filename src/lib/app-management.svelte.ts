@@ -417,8 +417,9 @@ async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promi
   const asAsked = (slot?: ConnectSlot) => !!slot && Object.entries(changes)
     .every(([field, value]) => JSON.stringify(slot[field as keyof ClientUpdate]) === JSON.stringify(value))
   const before = listed()
-  const resp = await sendOverBridge(() => whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), () =>
-    httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey)))
+  const send = () => httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey)
+  const resp = await sendOverBridge(device.softwareSigner ? send
+    : () => whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), send))
   assertSameConnection(generation)
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
