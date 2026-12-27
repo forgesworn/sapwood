@@ -222,6 +222,9 @@ httpTransport.on((event: HttpEvent) => {
     case 'log':
       addLog(event.line)
       break
+    case 'busy':
+      device.signerBusy = event.busy
+      break
     case 'error':
       transportError('http', event.message)
       break

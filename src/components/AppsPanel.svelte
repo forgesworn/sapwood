@@ -240,7 +240,11 @@
         // fetch the full URI from the slot endpoint.
         if (!uri && result.slot_index !== undefined) {
           try { uri = await httpTransport.getSlotUri(selectedSlot, result.slot_index as number) }
-          catch { /* non-fatal */ }
+          catch (e) {
+            if (!current()) return
+            newLabel = ''
+            throw new Error(`“${label}” was created, but its link did not arrive. ${e instanceof Error ? e.message : ''} Once it is in the list below, choose “Show QR and link”.`)
+          }
           if (!current()) return
         }
         created = { bunker_uri: uri, secret: result.secret as string | undefined }
@@ -345,13 +349,14 @@
     try {
       const uri = await mgmtClientUri(slot.slot_index, slot.secret_fingerprint)
       if (request === uriRequest) uriValue = uri
-    } catch {
+    } catch (e) {
       if (request !== uriRequest) return
       // Older WiFi firmware may not be able to re-show a link after a reload.
       // Current firmware can reissue it because the slot secret is reusable.
-      uriError = slot.current_pubkey
-        ? 'This firmware could not reissue the link. Update the signer, or create a fresh connection for this app.'
-        : 'This pending link could not be fetched from the signer. Create a fresh one to finish pairing.'
+      uriError = overBridge && e instanceof Error ? e.message
+        : slot.current_pubkey
+          ? 'This firmware could not reissue the link. Update the signer, or create a fresh connection for this app.'
+          : 'This pending link could not be fetched from the signer. Create a fresh one to finish pairing.'
     }
   }
 
@@ -515,7 +520,8 @@
       {/if}
       {#if created.signing_approved === false}
         <p class="warn-text">Signing is not allowed yet. The app can connect, but its first signature needs
-          {overUsb ? 'a 2-second hold of the button on the signer' : 'approval (use “Allow signing” below)'}.</p>
+          {canApprove ? 'approval (use “Allow signing” below)'
+            : device.softwareSigner ? 'your approval in Sapwood' : 'a 2-second hold of the button on the signer'}.</p>
       {/if}
     {:else}
       <form class="create-form" onsubmit={(e) => { e.preventDefault(); handleCreate() }}>
@@ -528,7 +534,7 @@
           disabled={creating}
         />
         <button type="submit" class="btn btn-primary" disabled={creating || !newLabel.trim()}>
-          {creating ? (device.awaitingButton ? 'Waiting for your signer…' : 'Creating…') : 'New connection'}
+          {creating ? (device.awaitingButton || device.signerBusy ? 'Waiting for your signer…' : 'Creating…') : 'New connection'}
         </button>
       </form>
       <p class="hint-bytes">{labelCounter(newLabel)}</p>

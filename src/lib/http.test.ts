@@ -261,7 +261,6 @@ describe('HttpTransport', () => {
       })
 
       it.each<[string, () => Promise<Response>, RegExp]>([
-        ['is busy', async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423), /busy with another request, so it did not get this one/],
         ['does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer did not answer, so the change may or may not have been made. Restart the bridge program/],
         ['is on its way back', async () => jsonResponse({ error: 'why', reconnecting: true }, 503), /^The bridge is waiting for its signer to come back, so this change was not sent/],
         ['is cut off', async () => { throw new TypeError('Failed to fetch') }, /^The connection to the bridge was lost, so the change may or may not have been made/],
@@ -278,6 +277,21 @@ describe('HttpTransport', () => {
       it('updateSlot: refuses a field heartwoodd would drop and still answer yes to', async () => {
         await expect(transport.updateSlot(0, 1, { escalate: true })).rejects.toThrow(/does not support that change, so nothing was changed/)
         expect(mockFetch).not.toHaveBeenCalled()
+      })
+
+      it('updateSlot: names a persona only to a bridge that passes it on', async () => {
+        await expect(transport.updateSlot(0, 1, { bound_identity: 'ab' })).rejects.toThrow(/does not support that change/)
+        mockFetch.mockResolvedValueOnce(jsonResponse({ masters: [], signer: { board: 'heltec-v4', version: '0.18.0' } }))
+        await transport.fetchStatus()
+        mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
+        expect((await transport.updateSlot(0, 1, { bound_identity: 'ab' })).type).toBe(0x06)
+      })
+
+      it('getSlotUri: says why there is no link', async () => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 422))
+        await expect(transport.getSlotUri(0, 1)).rejects.toThrow('The bridge could not get the link: not found.')
+        mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        await expect(transport.getSlotUri(0, 1)).rejects.toThrow(/^The bridge stopped answering/)
       })
 
       it('revokeSlot: a 422 carries the reason, an older 500 stays bare, success is ACK', async () => {
@@ -300,7 +314,7 @@ describe('HttpTransport', () => {
         expect((await transport.factoryReset()).type).toBe(0x06)
       })
 
-      it('createSlot: a 422 throws the SlotCreateError USB throws; an older 500 throws as before; success returns', async () => {
+      it('createSlot: a 422 throws the SlotCreateError USB throws, an older 500 one without a reason; success returns', async () => {
         mockFetch.mockResolvedValueOnce(refused('slots full'))
         const full = await transport.createSlot(0, 'app').catch((e: unknown) => e)
         expect(full).toBeInstanceOf(SlotCreateError)
@@ -311,8 +325,8 @@ describe('HttpTransport', () => {
         expect((long as Error).message).toMatch(/64 bytes/)
         mockFetch.mockResolvedValueOnce(older())
         const bare = await transport.createSlot(0, 'app').catch((e: unknown) => e)
-        expect(bare).not.toBeInstanceOf(SlotCreateError)
-        expect((bare as Error).message).toBe('ESP32 sent NACK')
+        expect(bare).toBeInstanceOf(SlotCreateError)
+        expect((bare as Error).message).toBe('The signer refused the connection.')
         mockFetch.mockResolvedValueOnce(jsonResponse({ slot_index: 2, secret: 'ab' }))
         expect((await transport.createSlot(0, 'app')).slot_index).toBe(2)
       })
@@ -332,6 +346,63 @@ describe('HttpTransport', () => {
         mockFetch.mockResolvedValueOnce(jsonResponse([]))
         await transport.fetchSlots(0)
         expect(events.map((e) => e.frame?.type)).toEqual([0x43])
+      })
+    })
+
+    describe('a signer that is busy', () => {
+      const busy = async () => jsonResponse({ error: 'device busy -- signing in progress' }, 423)
+      /** What was said of it: whether a request is waiting. */
+      let told: boolean[]
+
+      beforeEach(async () => {
+        vi.useFakeTimers()
+        mockFetch.mockResolvedValueOnce(jsonResponse({ tier: 'hard' }))
+        transport = new HttpTransport()
+        await transport.connect('bridge:3100')
+        mockFetch.mockReset()
+        told = []
+        transport.on((e) => { if (e.kind === 'busy') told.push(e.busy) })
+      })
+      afterEach(() => { vi.useRealTimers() })
+
+      it.each<[string, unknown, () => Promise<unknown>]>([
+        ['a new connection', { slot_index: 2 }, () => transport.createSlot(0, 'app')],
+        ['its link', { bunker_uri: 'bunker://x' }, () => transport.getSlotUri(0, 2)],
+        ['a change', { ok: true }, () => transport.updateSlot(0, 2, { label: 'x' })],
+        ['a disconnect', { ok: true }, () => transport.revokeSlot(0, 2)],
+        ['the app list, when asked to', [], () => transport.fetchSlots(0, true)],
+      ])('is waited for: %s', async (_what, answer, ask) => {
+        mockFetch.mockImplementationOnce(busy).mockImplementationOnce(busy).mockImplementationOnce(async () => jsonResponse(answer))
+        let done = false
+        void ask().then(() => { done = true })
+        await vi.advanceTimersByTimeAsync(600)
+        expect([done, told]).toEqual([false, [true]])
+        await vi.advanceTimersByTimeAsync(500)
+        expect([done, told]).toEqual([true, [true, false]])
+        const [first, ...again] = mockFetch.mock.calls
+        expect(again).toEqual([first, first])
+      })
+
+      it('is not waited for without end', async () => {
+        mockFetch.mockImplementation(busy)
+        const failed = Promise.all([transport.updateSlot(0, 2, { label: 'x' }), transport.getSlotUri(0, 2)]
+          .map((request) => request.catch((e: Error) => e.message)))
+        await vi.advanceTimersByTimeAsync(40_000) // a card stays up for 30 s
+        expect(told).not.toContain(false)
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(await failed).toEqual(Array(2).fill('The signer is busy with another request, so it did not get this one. Try again in a moment.'))
+        expect(told.at(-1)).toBe(false)
+      })
+
+      it('never has another bridge sent what was waiting for it', async () => {
+        mockFetch.mockImplementation(busy)
+        const failed = transport.revokeSlot(0, 2).catch((e: Error) => e.message)
+        await vi.advanceTimersByTimeAsync(100)
+        mockFetch.mockReset().mockImplementation(async () => jsonResponse({ tier: 'hard' }))
+        await transport.connect('other:3100')
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(await failed).toMatch(/connection changed before this was sent/)
+        expect(mockFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([])
       })
     })
 
@@ -651,6 +722,11 @@ describe('HttpTransport', () => {
       answer = () => jsonResponse({ error: 'failed to save client list' }, 500)
       await expect(transport.updateSlot(0, 0, { label: 'x' }, APP)).rejects.toThrow(/could not confirm the change: failed to save client list/)
       await expect(transport.revokeSlot(0, 0, APP)).rejects.toThrow(/could not confirm the change: failed to save client list/)
+      // A Pi may be locked when it says this, so it is not asked again.
+      answer = () => jsonResponse({}, 423)
+      sent = []
+      await expect(transport.revokeSlot(0, 0, APP)).rejects.toThrow(/^The signer is busy/)
+      expect(sent).toHaveLength(1)
     })
   })
 

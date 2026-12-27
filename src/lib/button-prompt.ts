@@ -9,6 +9,10 @@ export function holdPrompt(card: string): string {
   return `Look at your signer. When it shows “${card}”, hold its button for 2 seconds to approve. A short press refuses.`
 }
 
+/** What to do while a request waits for the signer to finish another one. A
+ *  bridge asks a board for a backup after each change to an app. */
+export const BUSY_PROMPT = 'Your signer is busy. If it shows “Export backup?”, the bridge is asking for one: hold its button for 2 seconds to allow that, or press it briefly to skip.'
+
 /** The title of the signer's card for a change to an app. The firmware keeps
  *  the first 12 characters of the name. */
 export function updateCard(label: string): string {

@@ -398,7 +398,11 @@ async function httpRevokeClient(slotIndex: number, master: number, app: ListedAp
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
   const noted = !saved && noteUnsaved(reason, app.npub, `${app.label} is disconnected`, app)
-  if (saved) noteSaved(app.npub)
+  if (saved) {
+    noteSaved(app.npub)
+    // A board that now asks for a backup gives no new list until that is answered.
+    if (listed()) device.slots = device.slots.filter((s) => s.slot_index !== slotIndex)
+  }
   await refreshSlots()
   if (!saved && !noted) {
     // An app that has left the list is off all the same.
@@ -409,17 +413,19 @@ async function httpRevokeClient(slotIndex: number, master: number, app: ListedAp
 }
 
 /** Update a client slot over a bridge. False as for `serialUpdateClient`. */
-async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promise<boolean> {
+async function httpUpdateClient(slotIndex: number, changes: ClientUpdate, label?: string, master = device.selectedSlot): Promise<boolean> {
   const generation = device.connectionGeneration
-  const master = device.selectedSlot
-  const app = listedApp(slotIndex)
-  const listed = () => device.slots.find((s) => s.slot_index === slotIndex)
+  const app = listedApp(slotIndex, master)
+  if (label) app.label = label
+  /** Undefined while the list on screen is not this identity's. */
+  const listed = () => (device.connectionGeneration === generation && device.selectedSlot === master
+    ? device.slots.find((s) => s.slot_index === slotIndex) : undefined)
   const asAsked = (slot?: ConnectSlot) => !!slot && Object.entries(changes)
     .every(([field, value]) => JSON.stringify(slot[field as keyof ClientUpdate]) === JSON.stringify(value))
   const before = listed()
   const send = () => httpTransport.updateSlot(master, slotIndex, changes, before?.current_pubkey)
   const resp = await sendOverBridge(device.softwareSigner ? send
-    : () => whileAwaitingHold(holdPrompt(updateCard(before?.label ?? `slot ${slotIndex}`)), send))
+    : () => whileAwaitingHold(holdPrompt(updateCard(label ?? before?.label ?? `slot ${slotIndex}`)), send))
   assertSameConnection(generation)
   const reason = new TextDecoder().decode(resp.payload).trim()
   const saved = resp.type === FrameType.ACK
@@ -429,12 +435,55 @@ async function httpUpdateClient(slotIndex: number, changes: ClientUpdate): Promi
   await refreshSlots()
   if (!saved && !noted) {
     // An app now listed as asked was changed all the same.
-    const sameList = device.connectionGeneration === generation && device.selectedSlot === master
-    const tookHold = sameList && !asAsked(before) && asAsked(listed())
+    const tookHold = !asAsked(before) && asAsked(listed())
     if (reason || !tookHold) throw new Error(holdRefusal(resp.payload))
     noteUnexplained(app.npub, change)
   }
   return saved
+}
+
+/** After a restart the app would be back on the signer's wider defaults. */
+const LIMITS_NOT_SAVED = 'The signer could not save this app’s permissions, so the app was not connected.'
+
+/** Pair an app over a bridge: make the connection, limit it, and only then give
+ *  out its link. It is taken back if the limits are refused.
+ *
+ *  heartwoodd has a board ask for a backup after each change to an app. Until
+ *  that card goes the board takes nothing else, and an app that calls then gets
+ *  no answer. So each step waits its turn, and so does the link at the end. */
+async function httpCreateClient(
+  label: string, policy: ExactClientPolicy, identityHex: string | undefined, master: number,
+): Promise<{ bunker_uri: string; secret: string; signing_approved: boolean; slot_index: number }> {
+  // Until it is approved again with limits, a Pi lets an app do everything.
+  if (device.masters.some((m) => m.instanceName)) {
+    throw new Error('This bridge cannot limit an app before it connects. Create the connection under Advanced › Apps, and limit it there once the app has connected.')
+  }
+  const generation = device.connectionGeneration
+  const { slot_index: slotIndex } = await httpTransport.createSlot(master, label)
+  assertSameConnection(generation)
+  if (typeof slotIndex !== 'number') throw new Error('The bridge did not say which connection it made. Check the app list before trying again.')
+  let uri: string
+  try {
+    uri = await httpTransport.getSlotUri(master, slotIndex)
+    assertSameConnection(generation)
+    const limits = { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }
+    if (!await httpUpdateClient(slotIndex, limits, label, master)) throw new Error(LIMITS_NOT_SAVED)
+  } catch (error) {
+    // Slot numbers name other apps on another signer.
+    assertSameConnection(generation)
+    try { await httpRevokeClient(slotIndex, master, { ...listedApp(slotIndex, master), label }) }
+    catch {
+      throw new Error(`${error instanceof Error ? error.message : 'The connection could not be finished.'} “${label}” may still be in the app list. If it is, disconnect it.`)
+    }
+    throw error
+  }
+  await httpTransport.fetchSlots(master, true)
+  return {
+    bunker_uri: uri,
+    secret: new URLSearchParams(uri.split('?')[1]).get('secret') ?? '',
+    signing_approved: device.softwareSigner && policy.allowed_methods.includes('sign_event'),
+    slot_index: slotIndex,
+  }
 }
 
 /** A change that fails without the signer's answer may still have been made, so
@@ -524,23 +573,24 @@ export async function mgmtCreateClient(
       // A persona is recorded on the slot under the same hold, as the relay
       // path does, or nothing could later say which one the app uses.
       const saved = await serialUpdateClient(res.slot_index, { ...policy, ...(identityHex ? { bound_identity: identityHex } : {}) }, label, master)
-      // After a restart the app would be back on the signer's wider defaults.
-      if (!saved) throw new Error('The signer could not save this app’s permissions, so the app was not connected.')
+      if (!saved) throw new Error(LIMITS_NOT_SAVED)
     } catch (error) {
       // A refused hold can only be rolled back on the original signer.
       assertSameConnection(generation)
       try { await serialRevokeClient(res.slot_index, master) } catch { /* leave no visible credential */ }
       throw error
     }
-    // Persona-addressed pairing over the cable (D2): the slot is
-    // endpoint-agnostic, so re-address the link locally — works on any
-    // firmware, exactly the hand-built URI the CP2 bench proved.
-    if (identityHex && res.bunker_uri) {
-      res = { ...res, bunker_uri: bunkerUriWithEndpoint(res.bunker_uri, identityHex) }
-    }
+  } else if (device.mode === 'http') {
+    res = await httpCreateClient(label, policy, identityHex, master)
   }
   else throw new Error('not connected')
   assertSameConnection(generation)
+  // Persona-addressed pairing over the cable or a bridge (D2): the slot is
+  // endpoint-agnostic, so re-address the link locally — works on any
+  // firmware, exactly the hand-built URI the CP2 bench proved.
+  if (device.mode !== 'relay' && identityHex && res.bunker_uri) {
+    res = { ...res, bunker_uri: bunkerUriWithEndpoint(res.bunker_uri, identityHex) }
+  }
   if (device.selectedSlot !== master) {
     throw new Error('The identity changed while the connection was being created. Check the original identity’s app list.')
   }

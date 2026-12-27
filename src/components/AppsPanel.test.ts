@@ -449,6 +449,44 @@ describe('AppsPanel app changes over a bridge', () => {
     expect(device.error).toBeNull()
   })
 
+  it('says why a link did not come, and keeps the app when a fresh one does not either', async () => {
+    device.slots = [strictSignedSlot({ current_pubkey: null }) as never]
+    vi.mocked(mgmtClientUri).mockRejectedValueOnce(new Error('The signer is busy.'))
+    vi.mocked(mgmtCreateClient).mockRejectedValueOnce(new Error('The signer is still busy.'))
+    render(AppsPanel)
+    await fireEvent.click(screen.getByText('Show QR and link'))
+    expect(await screen.findByText('The signer is busy.')).toBeTruthy()
+    await fireEvent.click(screen.getByText('Replace with a fresh link'))
+    expect(await screen.findByText('The signer is still busy.')).toBeTruthy()
+    expect(mgmtRevokeClient).not.toHaveBeenCalled()
+  })
+
+  it('says where to find the link of a new connection when it did not come', async () => {
+    vi.mocked(httpTransport.createSlot).mockResolvedValueOnce({ slot_index: 2 })
+    vi.mocked(httpTransport.getSlotUri).mockRejectedValueOnce(new Error('The signer is busy.'))
+    render(AppsPanel)
+    const name = screen.getByPlaceholderText(/Name this connection/) as HTMLInputElement
+    await fireEvent.input(name, { target: { value: 'Notes' } })
+    await fireEvent.click(screen.getByText('New connection'))
+    expect(await screen.findByText(/^“Notes” was created, but its link did not arrive\. The signer is busy\. Once it is in the list below/)).toBeTruthy()
+    expect(name.value).toBe('')
+    expect(screen.queryByText(/names no relay/)).toBeNull()
+  })
+
+  it.each([[true, /needs\s+your approval in Sapwood/], [false, /needs\s+a 2-second hold of the button on the signer/]])(
+    'says how a replaced app is first allowed to sign: software signer %s', async (software, says) => {
+      device.softwareSigner = software
+      device.slots = [strictSignedSlot({ current_pubkey: null }) as never]
+      vi.mocked(mgmtClientUri).mockRejectedValueOnce(new Error('No link.'))
+      vi.mocked(mgmtCreateClient).mockResolvedValueOnce({ slot_index: 2, bunker_uri: 'bunker://x?relay=wss://r&secret=s', secret: 's', signing_approved: false })
+      const { container } = render(AppsPanel)
+      await fireEvent.click(screen.getByText('Show QR and link'))
+      await fireEvent.click(await screen.findByText('Replace with a fresh link'))
+      await screen.findByText('Connection ready')
+      expect(container.textContent).toMatch(says)
+      device.softwareSigner = false
+    })
+
   it('says so when the bridge does not approve a waiting app', async () => {
     device.slots = []
     device.pendingClients = [{ pubkey: 'b'.repeat(64), firstSeen: '', lastSeen: '', attempts: 1 }]

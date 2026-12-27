@@ -10,7 +10,7 @@ import {
 // Mock the transport layer; the flow logic (connect-flow + client-presets) is real.
 vi.mock('../lib/device.svelte.js', async () => ({
   forgetSlotsUnless: vi.fn(),
-  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ mode: 'relay', connected: true, error: null, relays: ['wss://relay.trotters.cc'], masters: [], selectedSlot: 0 }),
+  device: (await import('../lib/reactive-mock.svelte.js')).reactive({ mode: 'relay', connected: true, error: null, relays: ['wss://relay.trotters.cc'], masters: [], selectedSlot: 0, softwareSigner: false, bridgeSigner: null }),
   mgmtCreateClient: vi.fn(),
   mgmtNostrconnect: vi.fn(),
   supportsPairingIdentity: vi.fn(() => false),
@@ -248,6 +248,34 @@ describe('ConnectApp approval signpost', () => {
   it('does not ask for a hold over WiFi, where none is needed', async () => {
     await toPermissions()
     expect(screen.queryByText(/hold its button/)).toBeNull()
+  })
+})
+
+describe('ConnectApp over a bridge', () => {
+  afterEach(() => { Object.assign(device, { masters: [], softwareSigner: false, bridgeSigner: null }) })
+
+  it.each([
+    [false, /“Update Damus\?”, hold its button for 2 seconds/, /waits for your approval/],
+    [true, /Anything else the app asks for waits for your approval in Sapwood/, /button/],
+  ])('says how its signer asks: software signer %s', async (softwareSigner, says, never) => {
+    Object.assign(device, { mode: 'http', softwareSigner })
+    const { container } = render(ConnectApp)
+    await fireEvent.click(screen.getByText('Connect an app'))
+    await fireEvent.input(container.querySelector('input')!, { target: { value: 'Damus' } })
+    await fireEvent.click(screen.getByText('Continue'))
+    expect(container.textContent).toMatch(says)
+    expect(container.textContent).not.toMatch(never)
+  })
+
+  it('offers a persona only where the bridge can record which one the app uses', async () => {
+    const identity = (label: string, key: string, persona = false) => ({ slot: 0, label, npub: nip19.npubEncode(key.repeat(64)), persona })
+    Object.assign(device, { mode: 'http', masters: [identity('family', 'a'), identity('Ada', 'c', true)] })
+    const { container } = render(ConnectApp)
+    await fireEvent.click(screen.getByText('Connect an app'))
+    expect(container.querySelector('select')).toBeNull()
+    Object.assign(device, { bridgeSigner: { board: 'heltec-v4', version: '0.18.0' } })
+    await tick()
+    expect(container.querySelector('select')!.textContent).toContain('Ada')
   })
 })
 
