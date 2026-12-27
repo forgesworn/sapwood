@@ -41,8 +41,11 @@
           <p class="approval-more">It has the app’s pairing link. Approve it only if you are connecting it now:
             it can then do all that the app is allowed to do.
             {#if req.replaces_oldest}<strong>This pairing is full, so approving it removes the oldest device.</strong>{/if}</p>
-        {:else if req.content_preview}
-          <p class="approval-more">“{req.content_preview}”</p>
+        {:else}
+          {#if req.content_preview}<p class="approval-more">“{req.content_preview}”</p>{/if}
+          {#if !req.slot_label}
+            <p class="approval-more"><strong>Anyone who knows your signer’s address can send this. Deny it unless you know what it is.</strong></p>
+          {/if}
         {/if}
         <div class="approval-actions">
           <button class="btn btn-primary btn-sm" onclick={() => resolve(req.id, 'approve')}>Approve</button>

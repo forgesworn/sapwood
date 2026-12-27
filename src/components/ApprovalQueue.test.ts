@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { device, httpTransport } from '../lib/device.svelte.js'
@@ -51,12 +51,23 @@ describe('ApprovalQueue', () => {
     expect(shown()).toContain('This pairing is full, so approving it removes the oldest device.')
   })
 
-  it('shows a request from an app that is not paired, and one from an older heartwoodd', () => {
+  it('warns that a request from an app that is not paired can come from anyone', () => {
+    const warning = 'Anyone who knows your signer’s address can send this. Deny it unless you know what it is.'
+    render(ApprovalQueue)
+    expect(shown()).not.toContain(warning)
+    cleanup()
+    device.approvals = [{ ...signature, slot_label: '' }]
+    render(ApprovalQueue)
+    expect(shown()).toContain('Not paired')
+    expect(shown()).toContain('Good morning')
+    expect(shown()).toContain(warning)
+  })
+
+  it('shows a request from an older heartwoodd, which does not send the key', () => {
     const { client_pubkey: _key, replaces_oldest: _oldest, ...older } = signature
-    device.approvals = [{ ...signature, method: 'nip44_decrypt', event_kind: null, content_preview: '', slot_label: '' }, { ...older, id: 'a3' }]
+    device.approvals = [{ ...older, method: 'nip44_decrypt', event_kind: null, content_preview: '' }]
     render(ApprovalQueue)
     expect(shown()).toContain('nip44_decrypt')
-    expect(shown()).toContain('Not paired')
     expect(shown()).toContain('Damus')
     expect(shown()).not.toMatch(/null|undefined/)
   })
