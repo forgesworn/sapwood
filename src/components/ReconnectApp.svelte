@@ -46,7 +46,7 @@
     Heartwood may still show the old device as automatic while refusing the new one.</p>
   <ol>
     <li>In the app, scan this QR code or paste the pairing link to reconnect to the same identity.</li>
-    <li>If Heartwood shows <strong>rebind '{slot.label || 'app'}'</strong>, hold its button to approve the new device.
+    <li>If Heartwood shows <strong>ADD DEVICE</strong> (<strong>rebind</strong> on older firmware), hold its button to approve the new device.
       Stay beside Heartwood while pairing: automatic signing does not skip this approval.</li>
     <li>Return to the app and retry the action that failed. Signing in alone does not prove it can decrypt.</li>
   </ol>
