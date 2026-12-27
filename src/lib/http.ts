@@ -6,6 +6,7 @@
 import { FrameType, slotListRefusal } from './frame.js'
 import { SlotCreateError } from './slot-create-error.js'
 import type { Frame, FrameTypeValue } from './frame.js'
+import type { PendingApproval } from './types.js'
 
 /**
  * Read the API bearer token from the meta tag that older Heartwood bridges
@@ -806,7 +807,7 @@ export class HttpTransport {
   }
 
   /** Fetch pending approval requests. */
-  async fetchApprovals(): Promise<Record<string, unknown>[]> {
+  async fetchApprovals(): Promise<PendingApproval[]> {
     if (!this.heartwooddMode) return []
     try {
       const res = await this.fetch('/api/approvals')

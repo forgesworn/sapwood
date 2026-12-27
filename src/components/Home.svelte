@@ -22,6 +22,7 @@
   } from '../lib/pairing-backup.js'
   import { DEFAULT_SIGNER_RELAYS, defaultSignerRelays } from '../lib/wizard.js'
   import AppCard from './AppCard.svelte'
+  import ApprovalQueue from './ApprovalQueue.svelte'
   import ConnectApp from './ConnectApp.svelte'
   import FirstIdentity from './FirstIdentity.svelte'
   import PhoneHandoff from './PhoneHandoff.svelte'
@@ -496,6 +497,9 @@
       <button class="btn btn-secondary btn-sm" onclick={() => onadvanced?.('device')}>Update it →</button>
     </div>
   {/if}
+
+  <!-- A software signer asks here, and gives up after a minute. -->
+  <ApprovalQueue />
 
   <!-- What is connected. Apps live per identity, so with several identities a
        switcher scopes this list (and shares its selection with the connect

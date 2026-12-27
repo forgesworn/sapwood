@@ -94,3 +94,32 @@ test('a signer behind heartwoodd is updated through it, and is waited for while 
   await expect(card).toHaveCount(0)
   await expect(page.getByText(/The bridge is waiting for its signer/)).toHaveCount(0)
 })
+
+test('a new device waits on Home for the owner of a software signer', async ({ page }) => {
+  let waiting = [{
+    id: 'a1', method: 'connect', event_kind: null, content_preview: '', slot_label: 'Notes', master_slot: 0,
+    client_pubkey: `1a2b3c4d${'0'.repeat(48)}5e6f7a8b`, replaces_oldest: true, age_secs: 1,
+  }]
+  const answers: unknown[] = []
+  await connect(page, (path, route) => {
+    if (path === '/api/info') return answer(route, 200, { tier: 'soft', locked: false, relays: [], uptime_secs: 1 })
+    if (path === '/api/status') return answer(route, 200, { masters: [identity(false)], daemon: {} })
+    if (path === '/api/slots/0') {
+      return answer(route, 200, [{ slot_index: 0, label: 'Notes', secret: '', current_pubkey: 'd'.repeat(64), allowed_methods: ['nip44_decrypt'], allowed_kinds: [], auto_approve: true, signing_approved: false }])
+    }
+    if (path === '/api/approvals') return answer(route, 200, waiting)
+    if (path === '/api/approvals/a1' && route.request().method() === 'POST') {
+      answers.push(route.request().postDataJSON())
+      waiting = []
+      return answer(route, 200, { ok: true })
+    }
+    if (path === '/api/approvals/a1') return answer(route, 200, {})
+  })
+
+  const list = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Pending approval' }) })
+  await expect(list).toContainText('New device for Notes')
+  await expect(list).toContainText('This pairing is full, so approving it removes the oldest device.')
+  await list.getByRole('button', { name: 'Approve' }).click()
+  await expect(list).toHaveCount(0)
+  expect(answers).toEqual([{ action: 'approve' }])
+})
