@@ -189,6 +189,31 @@ describe('Home', () => {
     Object.assign(device, { mode: 'relay', identitiesRead: false })
   })
 
+  it('goes by the backups a bridge makes itself', async () => {
+    markPairingBackupStale(NPUB)
+    const onadvanced = vi.fn()
+    Object.assign(device, { mode: 'http', identitiesRead: true, bridgeBackup: { passphrase: 'none', madeAt: null } })
+    const { container } = render(Home, { onadvanced })
+    const text = () => container.textContent!.replace(/\s+/g, ' ')
+    expect(text()).toContain('Last backup: never')
+    expect(text()).toContain('App pairings changed, and the bridge makes no backups until it has a passphrase.')
+    expect(text()).not.toMatch(/this browser has never recorded|fresh export|USB|cable/)
+    await fireEvent.click(screen.getByRole('button', { name: /^Set a passphrase/ }))
+    expect(onadvanced).toHaveBeenCalledWith('device')
+
+    Object.assign(device, { bridgeBackup: { passphrase: 'unreadable', madeAt: null } })
+    await tick()
+    expect(text()).toContain('cannot read its backup passphrase, so it makes no backups.')
+    expect(screen.getByRole('button', { name: /^How to fix it/ })).toBeTruthy()
+
+    // The browser's own mark is cleared only by an export over USB.
+    Object.assign(device, { bridgeBackup: { passphrase: 'set', madeAt: Date.UTC(2026, 11, 28, 12) } })
+    await tick()
+    expect(text()).toMatch(/Last backup: .*2026/)
+    expect(screen.queryByText('Back up your app pairings')).toBeNull()
+    Object.assign(device, { mode: 'relay', identitiesRead: false, bridgeBackup: null })
+  })
+
   it('does not talk of disconnecting while it allows signing', async () => {
     ;(device as { slots: unknown[] }).slots = [
       { slot_index: 1, label: 'Primal', current_pubkey: 'p'.repeat(64), signing_approved: false, allowed_methods: ['sign_event'], allowed_kinds: [], auto_approve: true, secret_fingerprint: FINGERPRINT },

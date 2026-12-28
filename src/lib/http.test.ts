@@ -371,6 +371,7 @@ describe('HttpTransport', () => {
         ['a change', { ok: true }, () => transport.updateSlot(0, 2, { label: 'x' })],
         ['a disconnect', { ok: true }, () => transport.revokeSlot(0, 2)],
         ['the app list, when asked to', [], () => transport.fetchSlots(0, true)],
+        ['a backup', { version: 1 }, () => transport.backUpNow()],
       ])('is waited for: %s', async (_what, answer, ask) => {
         mockFetch.mockImplementationOnce(busy).mockImplementationOnce(busy).mockImplementationOnce(async () => jsonResponse(answer))
         let done = false
@@ -403,6 +404,101 @@ describe('HttpTransport', () => {
         await vi.advanceTimersByTimeAsync(5_000)
         expect(await failed).toMatch(/connection changed before this was sent/)
         expect(mockFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([])
+      })
+    })
+
+    describe('the backups heartwoodd makes itself', () => {
+      let transport: HttpTransport
+      const open = async (info: unknown, status = 200) => {
+        mockFetch.mockReset().mockResolvedValueOnce(jsonResponse(info, status))
+        await transport.connect('bridge:3100')
+        mockFetch.mockClear()
+      }
+      beforeEach(async () => {
+        transport = new HttpTransport()
+        await open({ tier: 'hard' })
+      })
+
+      it.each([
+        [{ passphrase_state: 'none', version: null, last_modified: null }, { passphrase: 'none', madeAt: null }],
+        [{ passphrase_state: 'set', version: 1, last_modified: 1_700_000_000 }, { passphrase: 'set', madeAt: 1_700_000_000_000 }],
+        // Its computer could not date the file.
+        [{ passphrase_state: 'unreadable', version: 1, last_modified: 0 }, { passphrase: 'unreadable', madeAt: null }],
+      ])('are read: %j', async (said, backup) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(said))
+        expect(await transport.fetchBackup()).toEqual(backup)
+      })
+
+      it('are asked about once if the bridge is too old to say, and never of a Pi or a software signer', async () => {
+        for (const older of [jsonResponse({ error: 'no backup exists yet' }, 404), jsonResponse({ version: 1, last_modified: 1_700_000_000 })]) {
+          await open({ tier: 'hard' })
+          mockFetch.mockResolvedValueOnce(older)
+          expect([await transport.fetchBackup(), await transport.fetchBackup()]).toEqual([null, null])
+          expect(mockFetch).toHaveBeenCalledOnce()
+        }
+        mockFetch.mockReset().mockResolvedValueOnce(jsonResponse({}, 404)).mockResolvedValueOnce(jsonResponse({ running: true }))
+        await transport.connect('pi:3100')
+        expect(await transport.fetchBackup()).toBeNull()
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        await open({ tier: 'soft' })
+        expect(await transport.fetchBackup()).toBeNull()
+        expect(mockFetch).not.toHaveBeenCalled()
+      })
+
+      it('are asked about again after a failure, and of the next bridge whatever the last one says late', async () => {
+        mockFetch.mockResolvedValueOnce(jsonResponse({}, 500))
+        await expect(transport.fetchBackup()).rejects.toThrow('HTTP 500')
+        let answer = (_: Response) => {}
+        mockFetch.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+        const late = transport.fetchBackup()
+        await open({ tier: 'hard' })
+        answer(jsonResponse({ error: 'no backup exists yet' }, 404))
+        expect(await late).toBeNull()
+        mockFetch.mockResolvedValueOnce(jsonResponse({ passphrase_state: 'set', last_modified: null }))
+        expect(await transport.fetchBackup()).toEqual({ passphrase: 'set', madeAt: null })
+      })
+
+      it('get a first passphrase without an old one, and a new one with it', async () => {
+        mockFetch.mockImplementation(async () => jsonResponse({ ok: true }))
+        await transport.setBackupPassphrase(' as typed ')
+        await transport.setBackupPassphrase('the next', ' as typed ')
+        expect(mockFetch.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
+          ['http://bridge:3100/api/backup/passphrase', 'PUT', { new_passphrase: ' as typed ' }],
+          ['http://bridge:3100/api/backup/passphrase', 'PUT', { old_passphrase: ' as typed ', new_passphrase: 'the next' }],
+        ])
+      })
+
+      it.each<[string, () => Promise<Response>, RegExp]>([
+        ['a wrong one', async () => jsonResponse({ error: 'old passphrase does not match' }, 500), /^That is not the current passphrase, so nothing was changed\.$/],
+        // Not the owner's mistake: the file is from before a passphrase that was lost.
+        ['a backup it cannot open', async () => jsonResponse({ error: 'wrong passphrase or corrupted ciphertext' }, 500), /^The last backup was made with another passphrase.*“Back up now”/],
+        ['another reason', async () => jsonResponse({ error: 'disk full' }, 500), /^The bridge could not save the passphrase: disk full\.$/],
+        ['no answer', async () => { throw new TypeError('Failed to fetch') }, /may or may not have been saved/],
+      ])('keep their passphrase after %s', async (_what, reply, message) => {
+        mockFetch.mockImplementationOnce(reply)
+        await expect(transport.setBackupPassphrase('the next', 'the last')).rejects.toThrow(message)
+      })
+
+      it('are made when asked for, unless the signer refuses', async () => {
+        const reason = async (reply: Response) => {
+          mockFetch.mockResolvedValueOnce(reply)
+          const { type, payload } = await transport.backUpNow()
+          return [type, new TextDecoder().decode(payload)]
+        }
+        expect(await reason(jsonResponse({ version: 1, ciphertext: 'x' }))).toEqual([0x06, ''])
+        expect(mockFetch).toHaveBeenLastCalledWith('http://bridge:3100/api/backup/export', expect.objectContaining({ method: 'POST' }))
+        expect(await reason(jsonResponse({ error: 'declined' }, 422))).toEqual([0x15, 'declined'])
+        expect(await reason(jsonResponse({ error: 'ESP32 sent NACK' }, 500))).toEqual([0x15, ''])
+      })
+
+      it.each<[string, () => Promise<Response>, RegExp]>([
+        ['its signer has gone', async () => jsonResponse({ error: 'why', reconnecting: true }, 503), /^The bridge is waiting for its signer to come back/],
+        ['its signer does not answer', async () => jsonResponse({ error: 'device did not respond' }, 504), /^The signer has stopped answering the bridge/],
+        ['it cannot save them', async () => jsonResponse({ error: 'write backup: disk full' }, 500), /^The bridge could not make it: write backup: disk full\.$/],
+        ['it has gone', async () => { throw new TypeError('Failed to fetch') }, /^The bridge stopped answering/],
+      ])('are not made when %s', async (_why, reply, message) => {
+        mockFetch.mockImplementationOnce(reply)
+        await expect(transport.backUpNow()).rejects.toThrow(message)
       })
     })
 

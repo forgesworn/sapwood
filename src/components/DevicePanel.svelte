@@ -35,6 +35,7 @@
   import UnlockPhones from './UnlockPhones.svelte'
   import OtaUpdate from './OtaUpdate.svelte'
   import Backup from './Backup.svelte'
+  import BridgeBackup from './BridgeBackup.svelte'
   import PasswordReveal from './PasswordReveal.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
   import VaultUnlock from './VaultUnlock.svelte'
@@ -652,6 +653,7 @@
     locked: isLocked(device),
     needsBackup: pairingBackup.needsBackup && !device.softwareSigner,
     lastExportAt: pairingBackup.lastExportAt,
+    bridgeBackup: device.bridgeBackup,
     crash: !!lastReset?.crash,
     fragmented,
     recovering: !!recoveryReason,
@@ -1028,24 +1030,20 @@
       </details>
 
       <!-- Backup and restore app pairings -->
-      {#if overUsb}
-        <details class="section-row" bind:this={backupSection} bind:open={backupOpen}>
-          <summary>
-            <h3 class="section-row-title">Backup</h3>
-            <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
-          </summary>
+      <details class="section-row" bind:this={backupSection} bind:open={backupOpen}>
+        <summary>
+          <h3 class="section-row-title">Backup</h3>
+          <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
+        </summary>
+        {#if overUsb}
           <Backup heading={false} updatesPaused={!!updateInfo?.releaseWithoutBoard} />
-        </details>
-      {:else}
-        <details class="section-row" bind:open={backupOpen}>
-          <summary>
-            <h3 class="section-row-title">Backup</h3>
-            <span class="section-row-state"><span class="dot dot-{backupDot}" aria-hidden="true"></span>{backupStateWord}</span>
-          </summary>
+        {:else if device.bridgeBackup}
+          <BridgeBackup backup={device.bridgeBackup} />
+        {:else}
           <p class="hint">App pairings and the bridge secret are backed up over USB. The signer asks
             for a button press.</p>
-        </details>
-      {/if}
+        {/if}
+      </details>
     {/if}
 
     <!-- Network mode -->

@@ -183,6 +183,7 @@ httpTransport.on((event: HttpEvent) => {
       device.apiTokenRejected = false
       device.identitiesRead = false
       device.bridgeSigner = null
+      device.bridgeBackup = null
       device.softwareSigner = event.software
       refreshMasters()
       break
@@ -200,6 +201,7 @@ httpTransport.on((event: HttpEvent) => {
         device.signerActivity = []
         device.bridgeInfo = null
         device.bridgeSigner = null
+        device.bridgeBackup = null
         device.softwareSigner = false
       }
       break
@@ -645,6 +647,7 @@ export async function connectHttp(address: string) {
   try {
     device.bridgeInfo = await httpTransport.bridgeInfo()
   } catch { /* non-fatal */ }
+  void refreshBridgeBackup()
 
   // Poll for state changes every 3 seconds while connected via HTTP.
   if (pollTimer) clearInterval(pollTimer)
@@ -657,8 +660,19 @@ export async function connectHttp(address: string) {
       await refreshMasters()
       await refreshSlots()
       device.approvals = await httpTransport.fetchApprovals()
+      await refreshBridgeBackup()
     } catch { /* non-fatal */ }
   }, 3000)
+}
+
+/** Read what the bridge says of its own backups. If it does not answer, what it
+ *  said last stays. */
+export async function refreshBridgeBackup(): Promise<void> {
+  const generation = device.connectionGeneration
+  try {
+    const backup = await httpTransport.fetchBackup()
+    if (device.connectionGeneration === generation) device.bridgeBackup = backup
+  } catch { /* the next poll asks again */ }
 }
 
 /** Save an operator-entered API token and reconnect with it. A wrong token

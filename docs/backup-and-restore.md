@@ -148,6 +148,33 @@ At the command line: `sapwood backup export` writes the encrypted file, and
 `sapwood backup import <file>` restores it. Both are button-confirmed on the device.
 `--without-personas` restores the pairings without the personas in the file.
 
+### Behind a bridge
+
+If a hardware signer is plugged into a `heartwoodd` bridge, the bridge can keep a backup
+of its pairings: an encrypted file in the same format, `backup.json` in the bridge's data
+folder (`/var/lib/heartwood` unless another was chosen). It makes none until it has a
+passphrase. Set one in Sapwood, connected through the bridge, under **Device › Backup**.
+If that shows only how to back up over USB, the bridge is too old: update it first.
+
+From then on the signer shows "Export backup?" after each change to an app, and when you
+press **Back up now**. Hold its button for 2 seconds, or the last backup stays as it is.
+
+The bridge stores the passphrase, so use one you use nowhere else. Keep a copy of it, and
+of the file, somewhere other than the bridge's own computer: a backup that is only there
+is lost with it.
+
+To restore, copy `backup.json` to the computer you use Sapwood on, connect the signer by
+USB, and restore it as above. The passphrase is the one the bridge had when it last sealed
+the file. Changing it there seals the last backup again, but not copies made before. If
+the signer is going back to that bridge, tick **Also install the USB pairing saved in this
+backup**, and hold the button for "Replace bridge secret?" too. Otherwise the bridge can no
+longer use the signer.
+
+Sapwood offers no such backup for a software signer, because it would not help. Its
+pairings are in the same encrypted file as its keys, `keystore.json` in its data folder,
+and a pairing backup goes back only on keys the signer still has. Keep a copy of that file
+instead, and of the passphrase that unlocks it.
+
 ## What is not backed up
 
 - **Bearer notes.** Deliberately excluded: a bearer note restored onto two signers
@@ -158,7 +185,8 @@ At the command line: `sapwood backup export` writes the encrypted file, and
   backup. (The bridge secret *is* included in the app-pairing backup above.)
 - **Anything, after the fact.** Key secrets cannot be read back off the signer over
   any interface. Every key backup above is made at creation or import time. Plan for
-  it then. (App-pairing backup is the exception: it can be taken any time over USB.)
+  it then. (App-pairing backup is the exception: it can be taken any time, over USB or
+  by a [bridge](#behind-a-bridge).)
 
 ## Managing the signer from another computer
 

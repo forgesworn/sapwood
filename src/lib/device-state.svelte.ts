@@ -1,7 +1,7 @@
 // The connected signer as every screen sees it: one reactive object, its log, its
 // activity, and the errors shown for it. It is changed by device.svelte.ts and the
 // files which that re-exports.
-import type { BridgeSigner } from './http.js'
+import type { BridgeBackup, BridgeSigner } from './http.js'
 import type { ConnectSlot, MasterInfo, PendingApproval } from './types.js'
 import { bridgeSignerLocked } from './locked.js'
 import { kindLabel } from './kinds.js'
@@ -162,6 +162,8 @@ export const device = $state({
   bridgeInfo: null as Record<string, unknown> | null,
   /** What the bridge says its signer is. Null if it does not. */
   bridgeSigner: null as BridgeSigner | null,
+  /** What the bridge says of the backups it makes of its board. Null if it does not. */
+  bridgeBackup: null as BridgeBackup | null,
   /** A bridge: whether this connection has read the identities yet. Until it
    *  has, none listed does not mean the signer has none. */
   identitiesRead: false,
