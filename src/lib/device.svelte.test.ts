@@ -48,7 +48,7 @@ vi.mock('./http.js', () => ({
   httpTransport: {
     on: (fn: (event: unknown) => void) => { httpListeners.push(fn) }, connect: vi.fn(), disconnect: vi.fn(),
     revokeSlot: vi.fn(), updateSlot: vi.fn(), fetchStatus: vi.fn(), fetchSlots: vi.fn(), clearClients: vi.fn(),
-    createSlot: vi.fn(), getSlotUri: vi.fn(),
+    createSlot: vi.fn(), getSlotUri: vi.fn(), fetchBackup: vi.fn().mockResolvedValue(null),
   },
   HttpTransport: class {},
 }))
@@ -125,11 +125,11 @@ import {
   refreshMasters, refreshSlots, forgetSlotsUnless, getFirmwareVersion, clientSlotLimit,
   ensureBridgeAuth, forgetBridgeAuth, serialCreateClient, serialGetUri, serialRevokeClient, serialUpdateClient,
   replaceUsbPairing, adoptUsbPairing, USB_HANDOVER_LOCKED, USB_HANDOVER_NOT_HELD, USB_HANDOVER_REFUSED_AT_ONCE,
-  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, removeIdentity,
+  setUsbMoveRequiresOperator, USB_MOVE_WRONG_OPERATOR, askQuietSigner, connectHttp, connectSerial, refreshBridgeBackup, removeIdentity,
   sendVaultKeyOverRelay, cancelVaultReconnect, relaySetLogQuiet, forgetCable,
 } from './device.svelte.js'
 import { importOperator } from './op-mgmt.js'
-import { httpTransport } from './http.js'
+import { httpTransport, type BridgeBackup } from './http.js'
 import { RelayTransport } from './relay-transport.js'
 import { storeVaultKey, VaultAnnouncementWatcher } from './vault.js'
 import { SimplePool } from 'nostr-tools/pool'
@@ -4163,6 +4163,25 @@ describe('one connection at a time', () => {
     plugIn()
     expect(httpTransport.disconnect).toHaveBeenCalledOnce()
     expect([...now(), device.masters]).toEqual(['serial', true, []])
+  })
+
+  it('keeps what a bridge says of its backups to the connection it was asked on', async () => {
+    const backup = { passphrase: 'set', madeAt: null } as const
+    vi.mocked(httpTransport.fetchBackup).mockResolvedValueOnce(backup)
+    await connectHttp('http://bridge')
+    await vi.waitFor(() => expect(device.bridgeBackup).toEqual(backup))
+    vi.mocked(httpTransport.fetchBackup).mockRejectedValueOnce(new Error('HTTP 500'))
+    await refreshBridgeBackup()
+    expect(device.bridgeBackup).toEqual(backup)
+
+    let answer = (_: BridgeBackup) => {}
+    vi.mocked(httpTransport.fetchBackup).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    const late = refreshBridgeBackup()
+    plugIn()
+    expect(device.bridgeBackup).toBeNull()
+    answer(backup)
+    await late
+    expect(device.bridgeBackup).toBeNull()
   })
 
   it.each([['the cable', plugIn], ['WiFi', go]])('stops asking for a bridge\'s token once %s has connected', async (_what, connect) => {

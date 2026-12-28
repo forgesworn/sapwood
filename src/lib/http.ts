@@ -121,6 +121,15 @@ function bridgeSigner(said: unknown): BridgeSigner | undefined {
   return typeof board === 'string' && board && typeof version === 'string' && version ? { board, version } : undefined
 }
 
+/** What heartwoodd says of the backups it makes of its board's app pairings. */
+export interface BridgeBackup {
+  /** It makes one after each change to an app, but none until it has a
+   *  passphrase for them, or while it cannot read the one it has. */
+  passphrase: 'set' | 'none' | 'unreadable'
+  /** When it made the last one, in ms by its own clock, or null. */
+  madeAt: number | null
+}
+
 const BRIDGE_LOST = 'The bridge stopped answering. Check that it is running, then connect again.'
 const BRIDGE_LOCKED = 'The bridge is locked. It needs its passphrase, which Sapwood cannot send.'
 /** heartwoodd from before it could say which signer it has. After a timeout, or
@@ -162,6 +171,8 @@ export class HttpTransport {
   private authPrompted = false
   /** The bridge gets a lost signer back by itself. */
   private getsSignerBack = false
+  /** The bridge is too old to say whether it makes backups. */
+  private silentOnBackups = false
   /** How many requests are waiting for a busy signer. */
   private waiting = 0
 
@@ -296,6 +307,7 @@ export class HttpTransport {
     this.baseUrl = url
     this.session += 1
     this.getsSignerBack = false
+    this.silentOnBackups = false
     this.software = false
     // Load this origin's own token (operator-entered), or the meta token when
     // the target is the origin that served this page. A same-origin meta token
@@ -848,6 +860,55 @@ export class HttpTransport {
     }
   }
 
+  // --- The backups heartwoodd makes itself ---
+
+  /** Null if the bridge makes none, or is too old to say. Null for a software
+   *  signer too: it keeps its pairings in the same file as its keys, and a backup
+   *  goes back only on keys it still has, so one is no use once that is lost. */
+  async fetchBackup(): Promise<BridgeBackup | null> {
+    if (!this.heartwooddMode || this.software || this.silentOnBackups) return null
+    const session = this.session
+    const res = await this.fetch('/api/backup/status')
+    if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`)
+    const said = await res.json().catch(() => null) as { passphrase_state?: unknown; last_modified?: unknown } | null
+    const [passphrase, made] = [said?.passphrase_state, said?.last_modified]
+    if (passphrase !== 'set' && passphrase !== 'none' && passphrase !== 'unreadable') {
+      if (session === this.session) this.silentOnBackups = true
+      return null
+    }
+    return { passphrase, madeAt: typeof made === 'number' && made > 0 ? made * 1000 : null }
+  }
+
+  /** Set the passphrase, or change it from `current`. */
+  async setBackupPassphrase(passphrase: string, current?: string): Promise<void> {
+    const res = await this.fetch('/api/backup/passphrase', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old_passphrase: current, new_passphrase: passphrase }),
+    }).catch((e: unknown) => {
+      throw e instanceof TypeError ? new Error('The connection to the bridge was lost, so the passphrase may or may not have been saved. Connect again to see.') : e
+    })
+    if (res.ok) return
+    const { why } = await this.whyNot(res)
+    throw new Error(why === 'old passphrase does not match' ? 'That is not the current passphrase, so nothing was changed.'
+      : why.startsWith('wrong passphrase') ? 'The last backup was made with another passphrase, so it cannot be moved to a new one, and nothing was changed. Press “Back up now” to replace it, then try again.'
+      : `The bridge could not save the passphrase: ${why}.`)
+  }
+
+  /** Have the bridge make a backup now. A NACK is the signer's own refusal, as
+   *  for `updateSlot`. */
+  async backUpNow(): Promise<Frame> {
+    const res = await this.fetchInTurn('/api/backup/export', { method: 'POST' }).catch((e: unknown) => {
+      throw e instanceof TypeError ? new Error(BRIDGE_LOST) : e
+    })
+    if (res.ok) return { type: FrameType.ACK as FrameTypeValue, payload: new Uint8Array(0) }
+    if (res.status === 423) throw new Error(SIGNER_BUSY)
+    const { why, trouble } = await this.whyNot(res)
+    if (res.status === 422) return this.nackWith(why)
+    if (why === 'ESP32 sent NACK') return this.nackWith(null)
+    throw new Error(trouble ?? `The bridge could not make it: ${why}.`)
+  }
+
   // --- Internal ---
 
   private async fetch(path: string, init?: RequestInit): Promise<Response> {
@@ -931,14 +992,21 @@ export class HttpTransport {
    *  does not offer. */
   private async reportTrouble(emit: (event: HttpEvent) => boolean, res: Response, masterSlot?: number): Promise<void> {
     if ([401, 404, 423].includes(res.status)) return
+    const { why, trouble } = await this.whyNot(res)
+    emit({ kind: 'read-failed', message: trouble ?? `The bridge could not read the signer: ${why}.`, masterSlot })
+  }
+
+  /** What heartwoodd gives as its reason, and what that comes to if it cannot
+   *  use its signer. */
+  private async whyNot(res: Response): Promise<{ why: string; trouble: string | null }> {
     const body = await res.json().catch(() => null) as { error?: unknown; reconnecting?: unknown } | null
     const why = typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`
     const lost = this.getsSignerBack || body?.reconnecting === true ? SIGNER_RETURNING : SIGNER_SILENT
-    const message = res.status === 503 && why.includes('locked') ? BRIDGE_LOCKED
+    const trouble = res.status === 503 && why.includes('locked') ? BRIDGE_LOCKED
       : res.status === 503 && why.includes('refuses') ? SIGNER_REFUSES
       : res.status === 503 || res.status === 504 || why.startsWith('serial ') ? lost
-      : `The bridge could not read the signer: ${why}.`
-    emit({ kind: 'read-failed', message, masterSlot })
+      : null
+    return { why, trouble }
   }
 }
 

@@ -97,6 +97,11 @@ export function markPairingBackupExported(scope: string, slotCount?: number): vo
   })
 }
 
+/** The date and time of a backup, for one dated by another computer's clock. */
+export function backupTime(at: number): string {
+  return new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
 /** "3m ago", "2h ago", "5d ago" -- coarse on purpose, matches the app's other
  *  relative-time readouts (see AppsPanel's timeAgo). */
 export function pairingBackupRelativeTime(at: number): string {

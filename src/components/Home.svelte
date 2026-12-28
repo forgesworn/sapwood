@@ -17,7 +17,7 @@
   import { isOperatorBackedUp, markOperatorBackedUp } from '../lib/op-mgmt.js'
   import { operatorFor } from '../lib/signer-operator.js'
   import {
-    PAIRING_BACKUP_EVENT, pairingBackupStatus, pairingBackupRelativeTime,
+    PAIRING_BACKUP_EVENT, backupTime, pairingBackupStatus, pairingBackupRelativeTime,
     type PairingBackupStatus,
   } from '../lib/pairing-backup.js'
   import { DEFAULT_SIGNER_RELAYS, defaultSignerRelays } from '../lib/wizard.js'
@@ -116,7 +116,9 @@
   // buried in Advanced › Device › Backup), plus a dismissible nudge once app
   // pairings have changed since the last confirmed export. "Later" hides the
   // nudge for this session only -- it reappears next visit until an export is
-  // taken, and never blocks anything.
+  // taken, and never blocks anything. Behind a bridge that makes backups itself,
+  // those are what the line shows, and once it has a passphrase for them it asks
+  // for one after each change, so there is nothing to nudge about.
   const pairingBackupScope = $derived(device.masters
     .filter((m) => !m.persona)
     .map((m) => m.npub.trim().toLowerCase())
@@ -135,11 +137,15 @@
     window.addEventListener(PAIRING_BACKUP_EVENT, refresh)
     return () => window.removeEventListener(PAIRING_BACKUP_EVENT, refresh)
   })
-  const pairingBackupLine = $derived(
-    pairingBackup.lastExportAt ? `Last backup: ${pairingBackupRelativeTime(pairingBackup.lastExportAt)}` : 'Last backup: never',
-  )
+  const lastBackup = $derived.by(() => {
+    if (!device.bridgeBackup) return pairingBackup.lastExportAt && pairingBackupRelativeTime(pairingBackup.lastExportAt)
+    // The date by the bridge's own clock, which need not agree with this one's.
+    const { madeAt } = device.bridgeBackup
+    return madeAt && backupTime(madeAt)
+  })
   const showPairingBackupNudge = $derived(
-    hasIdentity && !locked && !device.softwareSigner && pairingBackup.needsBackup && !pairingBackupSnoozed,
+    hasIdentity && !locked && !device.softwareSigner && device.bridgeBackup?.passphrase !== 'set'
+      && pairingBackup.needsBackup && !pairingBackupSnoozed,
   )
 
   // --- Firmware nudge ---
@@ -422,7 +428,7 @@
         <p class="signer-hint">This is your signer's public address, safe to share.</p>
       {/if}
       {#if !device.softwareSigner}
-        <p class="signer-backup" class:signer-backup-warn={!pairingBackup.lastExportAt}>{pairingBackupLine}</p>
+        <p class="signer-backup" class:signer-backup-warn={!lastBackup}>Last backup: {lastBackup || 'never'}</p>
       {/if}
       <div class="signer-foot">
         <span class="signer-conn">Connected over {transportLabel}</span>
@@ -478,15 +484,24 @@
         <h3 class="backup-title">Back up your app pairings</h3>
         <button class="btn-link backup-later" onclick={() => (pairingBackupSnoozed = true)}>Later</button>
       </div>
-      <p class="hint">
-        {#if pairingBackup.lastExportAt}
-          App pairings changed after this browser's last recorded backup ({pairingBackupRelativeTime(pairingBackup.lastExportAt)}).
-        {:else}
-          App pairings changed and this browser has never recorded a completed encrypted backup.
-        {/if}
-        Without a fresh export, a factory reset or reflash means every connected app has to pair again.
-      </p>
-      <button class="btn btn-warn" onclick={() => onadvanced?.('device')}>Export a backup now →</button>
+      {#if device.bridgeBackup}
+        {@const unset = device.bridgeBackup.passphrase === 'none'}
+        <p class="hint">
+          App pairings changed, and the bridge {unset ? 'makes no backups until it has a passphrase' : 'cannot read its backup passphrase, so it makes no backups'}.
+          Without a backup, every connected app has to pair again if the signer is reset or lost.
+        </p>
+        <button class="btn btn-warn" onclick={() => onadvanced?.('device')}>{unset ? 'Set a passphrase' : 'How to fix it'} →</button>
+      {:else}
+        <p class="hint">
+          {#if pairingBackup.lastExportAt}
+            App pairings changed after this browser's last recorded backup ({pairingBackupRelativeTime(pairingBackup.lastExportAt)}).
+          {:else}
+            App pairings changed and this browser has never recorded a completed encrypted backup.
+          {/if}
+          Without a fresh export, a factory reset or reflash means every connected app has to pair again.
+        </p>
+        <button class="btn btn-warn" onclick={() => onadvanced?.('device')}>Export a backup now →</button>
+      {/if}
     </section>
   {/if}
 

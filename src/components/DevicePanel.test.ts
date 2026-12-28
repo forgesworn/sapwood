@@ -41,6 +41,7 @@ vi.mock('../lib/device.svelte.js', async () => {
     device,
     serialTransport: { sendAndReceive: vi.fn() },
     httpTransport: { clearClients: vi.fn(), factoryReset: vi.fn() },
+    refreshBridgeBackup: vi.fn(),
     whileAwaitingHold: (_prompt: string, run: () => Promise<unknown>) => run(),
     bridgeRestart: vi.fn(),
     mgmtRevokeAll: vi.fn(),
@@ -473,7 +474,23 @@ describe('DevicePanel over a bridge', () => {
     markPairingBackupStale(NPUB)
     return render(DevicePanel).container
   }
-  afterEach(() => { Object.assign(device, { softwareSigner: false, awaitingButton: null }) })
+  afterEach(() => { Object.assign(device, { softwareSigner: false, awaitingButton: null, bridgeBackup: null }) })
+
+  it('has the bridge\'s own backups set up here, if it says that it makes them', async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    ;(device as { bridgeBackup: unknown }).bridgeBackup = { passphrase: 'none', madeAt: null }
+    const container = show(false)
+    expect(text(summaryRow(container, 'Backup'))).toContain('Off: no passphrase set')
+    expect(text(container)).not.toMatch(/backed up over USB|Connect by USB to back up/)
+    await fireEvent.click(within(container.querySelector<HTMLElement>('.attention-block')!).getByRole('button', { name: 'Set a passphrase' }))
+    expect(summaryRow(container, 'Backup').closest('details')!.open).toBe(true)
+    expect(screen.getByLabelText('New passphrase')).toBeTruthy()
+
+    ;(device as { bridgeBackup: unknown }).bridgeBackup = { passphrase: 'set', madeAt: null }
+    await tick()
+    expect(text(summaryRow(container, 'Backup'))).toContain('None made yet')
+    expect(container.querySelector('.attention-block')).toBeNull()
+  })
 
   it('offers what rests on a board only when there is one', () => {
     const board = show(false)

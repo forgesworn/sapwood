@@ -154,6 +154,79 @@ test('an app is connected through a bridge, in step with the cards on its signer
   ])
 })
 
+test('a bridge is given a passphrase for its backups, and then asked for one', async ({ page }) => {
+  // As heartwoodd keeps it (`put_backup_passphrase` in its api.rs).
+  let kept: string | null = null
+  let damaged = false
+  let madeAt: number | null = null
+  let press: 'hold' | 'short' = 'short'
+  let busy = 1
+  await connect(page, (path, route) => {
+    const method = route.request().method()
+    if (method === 'OPTIONS') {
+      return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
+    }
+    if (path === '/api/status') return answer(route, 200, { masters: [identity(false)], daemon: {}, signer: { board: 'heltec-v4', version: '9.0.0' } })
+    if (path === '/api/slots/0') return answer(route, 200, [])
+    if (path === '/api/backup/status') {
+      const state = damaged ? 'unreadable' : kept ? 'set' : 'none'
+      return answer(route, 200, { passphrase_state: state, version: madeAt && 1, last_modified: madeAt })
+    }
+    if (path === '/api/backup/passphrase') {
+      const asked = route.request().postDataJSON()
+      if (kept && asked.old_passphrase !== kept) return answer(route, 500, { error: 'old passphrase does not match' })
+      kept = asked.new_passphrase
+      return answer(route, 200, { ok: true })
+    }
+    if (path === '/api/backup/export') {
+      if (busy-- > 0) return answer(route, 423, { error: 'device busy -- signing in progress' })
+      if (press === 'short') return answer(route, 422, { error: 'declined' })
+      madeAt = Date.UTC(2026, 11, 28, 12) / 1000
+      return answer(route, 200, { version: 1 })
+    }
+  })
+  await expect(page.locator('.signer-backup')).toHaveText('Last backup: never')
+  await page.getByRole('button', { name: 'Advanced ⚙', exact: true }).click()
+  await page.getByRole('button', { name: 'Device', exact: true }).click()
+
+  const section = page.locator('details.section-row').filter({ has: page.locator('.section-row-title', { hasText: 'Backup' }) })
+  await expect(section.locator('summary')).toContainText('Off: no passphrase set')
+  await section.locator('summary').click()
+  await section.getByLabel('New passphrase', { exact: true }).fill('the first one')
+  // Longer than the poll, which must not clear what is being typed.
+  await page.waitForTimeout(3500)
+  await section.getByLabel('Confirm new passphrase').fill('the first one')
+  await section.getByLabel('Confirm new passphrase').press('Enter')
+  await expect(section).toContainText('Passphrase set. Press “Back up now”')
+  await expect(section.locator('summary')).toContainText('None made yet')
+  expect(kept).toBe('the first one')
+
+  await section.getByRole('button', { name: 'Back up now' }).click()
+  await expect(section.getByRole('alert')).toContainText('There is no new backup. ')
+  press = 'hold'
+  await section.getByRole('button', { name: 'Back up now' }).click()
+  await expect(section).toContainText('Backup made.')
+  await expect(section.locator('summary')).toContainText('Last backup')
+
+  const change = async (current: string) => {
+    await section.getByLabel('Current passphrase').fill(current)
+    await section.getByLabel('New passphrase', { exact: true }).fill('the second one')
+    await section.getByLabel('Confirm new passphrase').fill('the second one')
+    await section.getByRole('button', { name: 'Change passphrase' }).click()
+  }
+  await change('not that one')
+  await expect(section.getByRole('alert')).toHaveText('That is not the current passphrase, so nothing was changed.')
+  expect(kept).toBe('the first one')
+  await change('the first one')
+  await expect(section).toContainText('Passphrase changed.')
+  expect(kept).toBe('the second one')
+
+  damaged = true
+  await expect(section.locator('summary')).toContainText('Off: passphrase unreadable')
+  await expect(section).toContainText('delete backup-passphrase.json')
+  await expect(section.getByRole('textbox')).toHaveCount(0)
+})
+
 /** As a software signer lists an identity (`list_masters` in heartwoodd's soft.rs). */
 const softIdentity = (index: number, label: string) => ({
   index, label, npub: nip19.npubEncode(String(index + 1).repeat(64)), pubkey: String(index + 1).repeat(64), mode: 'soft', slot_count: 1,

@@ -3,6 +3,7 @@
 // handful of concerns that need a decision). Pure so the wording and ordering
 // are unit-tested without a rendered component.
 
+import type { BridgeBackup } from './http.js'
 import type { UnlockMode } from './phone-unlock.js'
 
 /** "unknown" is a neutral, muted state: not good, not bad, just not knowable
@@ -62,8 +63,12 @@ export interface DeviceSummaryInput {
    *  changes the After-a-power-cut row's status, and holds back what a locked
    *  signer refuses. */
   locked: boolean
+  /** This browser's own record: whether apps have changed since its last
+   *  export over USB, and when that was. */
   needsBackup: boolean
   lastExportAt: number | null
+  /** What a bridge says of the backups it makes itself, if it does. */
+  bridgeBackup: BridgeBackup | null
   /** The signer's last restart was a crash. */
   crash: boolean
   /** The signer's heap is fragmented. */
@@ -132,6 +137,15 @@ function powerCutRow(input: DeviceSummaryInput): SummaryRow {
 
 function backupRow(input: DeviceSummaryInput): SummaryRow {
   const label = 'Backup'
+  if (input.bridgeBackup) {
+    const { passphrase, madeAt } = input.bridgeBackup
+    if (passphrase === 'none') return { id: 'backup', label, dot: 'attention', text: 'Off: no passphrase set' }
+    if (passphrase === 'unreadable') return { id: 'backup', label, dot: 'attention', text: 'Off: passphrase unreadable' }
+    // Not green: a backup that was not approved on the signer is not reported.
+    return madeAt
+      ? { id: 'backup', label, dot: 'unknown', text: `Last backup ${formatDate(madeAt)}` }
+      : { id: 'backup', label, dot: 'attention', text: 'None made yet' }
+  }
   if (!input.overUsb) {
     return input.needsBackup
       ? { id: 'backup', label, dot: 'attention', text: 'Backup needed' }
@@ -175,6 +189,15 @@ function firmwareAttention(input: DeviceSummaryInput): AttentionRow | null {
 
 function backupAttention(input: DeviceSummaryInput): AttentionRow | null {
   if (!input.needsBackup) return null
+  if (input.bridgeBackup) {
+    // With one set, the bridge asks for a backup after each change itself.
+    if (input.bridgeBackup.passphrase === 'set') return null
+    return {
+      id: 'backup', dot: 'attention', label: 'Back up your app pairings', ...(input.bridgeBackup.passphrase === 'none'
+        ? { text: 'The bridge makes no backups until it has a passphrase.', actionLabel: 'Set a passphrase' }
+        : { text: 'The bridge cannot read its backup passphrase, so it makes no backups.', actionLabel: 'How to fix it' }),
+    }
+  }
   if (!input.overUsb) {
     return {
       id: 'backup', dot: 'attention', label: 'Back up your app pairings',

@@ -17,6 +17,7 @@ function base(overrides: Partial<DeviceSummaryInput> = {}): DeviceSummaryInput {
     locked: false,
     needsBackup: false,
     lastExportAt: Date.parse('2026-09-01T00:00:00Z'),
+    bridgeBackup: null,
     crash: false,
     fragmented: false,
     recovering: false,
@@ -147,6 +148,19 @@ describe('deviceSummaryRows', () => {
       id: 'backup', label: 'Backup', dot: 'unknown', text: 'Connect by USB to back up',
     })
   })
+
+  it.each([
+    [{ passphrase: 'none', madeAt: Date.parse('2026-09-02T12:00:00Z') }, 'attention', /^Off: no passphrase set$/],
+    [{ passphrase: 'unreadable', madeAt: null }, 'attention', /^Off: passphrase unreadable$/],
+    [{ passphrase: 'set', madeAt: null }, 'attention', /^None made yet$/],
+    // Never green: nothing says whether it holds the latest change.
+    [{ passphrase: 'set', madeAt: Date.parse('2026-09-02T12:00:00Z') }, 'unknown', /^Last backup .*2026/],
+  ] as const)('goes by what a bridge says of its own backups: %j', (bridgeBackup, dot, text) => {
+    for (const needsBackup of [true, false]) {
+      const row = deviceSummaryRows(base({ overUsb: false, overBridge: true, needsBackup, bridgeBackup })).find((r) => r.id === 'backup')!
+      expect([row.dot, row.text]).toEqual([dot, expect.stringMatching(text)])
+    }
+  })
 })
 
 describe('attentionRows', () => {
@@ -217,6 +231,16 @@ describe('attentionRows', () => {
       id: 'backup', dot: 'attention', label: 'Back up your app pairings',
       text: 'Connect by USB to back up. The signer asks for a button press.', actionLabel: null,
     }])
+  })
+
+  it('asks for a passphrase when apps change behind a bridge without one, and leaves the rest to the bridge', () => {
+    const over = (passphrase: 'set' | 'none' | 'unreadable', needsBackup = true) =>
+      attentionRows(base({ overUsb: false, overBridge: true, needsBackup, bridgeBackup: { passphrase, madeAt: null } }))
+        .map(({ text, actionLabel }) => [text, actionLabel])
+    expect(over('none')).toEqual([['The bridge makes no backups until it has a passphrase.', 'Set a passphrase']])
+    expect(over('unreadable')).toEqual([['The bridge cannot read its backup passphrase, so it makes no backups.', 'How to fix it']])
+    expect(over('set')).toEqual([])
+    expect(over('none', false)).toEqual([])
   })
 
   it('shows the storage percentage, and problem dot only when full', () => {
